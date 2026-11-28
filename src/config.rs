@@ -33,6 +33,9 @@ use ::serde::{Deserialize, Deserializer, Serialize};
 /// The file's name in the repo's directory.
 pub const FILE: &str = "config.toml";
 
+/// The copies a block settles at, members half full, unless said.
+pub const COPIES: usize = 2;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -241,6 +244,42 @@ impl Config {
         Ok(config)
     }
 
+    /// As TOML, to read or to start a file from: `[node]`, each key of
+    /// `unsaid` under what it's for, commented out as what it is unless
+    /// said if this doesn't say it; then the rest, and, of `[mesh]`,
+    /// `[[mount]]` and `[[serve]]` not said, an example commented out.
+    /// What it says is read back as this.
+    pub fn show(&self, unsaid: &[Unsaid]) -> Result<String, String> {
+        use std::fmt::Write as _;
+        let said = toml::to_string(&self.node).map_err(|e| e.to_string())?;
+        let mut said: Vec<(&str, &str)> = said.lines().filter_map(|line| line.split_once(" = ").map(|(key, _)| (key, line))).collect();
+        let mut out = String::from("[node]");
+        for unsaid in unsaid {
+            let line = said.iter().position(|(key, _)| *key == unsaid.key).map_or_else(|| format!("# {} = {}", unsaid.key, unsaid.value), |at| said.remove(at).1.to_owned());
+            let _ = write!(out, "\n\n# {}\n{line}", unsaid.note);
+        }
+        out.push('\n');
+        for (_, line) in said {
+            out.push_str(line);
+            out.push('\n');
+        }
+        let rest = toml::to_string(&Self { node: Node::default(), ..self.clone() }).map_err(|e| e.to_string())?;
+        if !rest.is_empty() {
+            out.push('\n');
+            out.push_str(&rest);
+        }
+        let examples = [
+            (self.mesh.is_empty(), "# [mesh.work]          # the node of `--mesh work`, over [node]\n# listen = \"/ip4/0.0.0.0/tcp/4111\"\n"),
+            (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
+            (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n"),
+        ];
+        for (_, example) in examples.into_iter().filter(|(unsaid, _)| *unsaid) {
+            out.push('\n');
+            out.push_str(example);
+        }
+        Ok(out)
+    }
+
     /// The node of a mesh: `[node]`, and over it the mesh's own, but for
     /// where `[node]` says to listen, which is the main mesh's alone.
     pub fn node(&self, mesh: &str) -> Node {
@@ -283,6 +322,21 @@ impl Node {
             amino_gateway_requests: self.amino_gateway_requests.or(base.amino_gateway_requests),
             amino_server: self.amino_server.or(base.amino_server),
         }
+    }
+}
+
+/// A key of `[node]` as `Config::show` shows it unsaid: what it is
+/// unless said, as TOML, and what it's for.
+#[derive(Debug, Clone)]
+pub struct Unsaid {
+    pub key: &'static str,
+    pub value: String,
+    pub note: &'static str,
+}
+
+impl Unsaid {
+    pub fn new(key: &'static str, value: impl Into<toml::Value>, note: &'static str) -> Self {
+        Self { key, value: value.into().to_string(), note }
     }
 }
 
@@ -375,6 +429,19 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_its_read_back_as_it_was_with_whats_unsaid_commented_out() {
+        let config = Config::parse("[node]\ncopies = 3\nlow-water = \"1G\"\n\n[[mount]]\ndir = \"~/soup\"").expect("parse");
+        let unsaid = [Unsaid::new("copies", 2, "how many"), Unsaid::new("ttl", "7d", "how long")];
+        let shown = config.show(&unsaid).expect("show");
+        assert!(shown.contains("# how many\ncopies = 3\n"), "{shown}");
+        assert!(shown.contains("# how long\n# ttl = \"7d\"\n"), "{shown}");
+        assert!(shown.contains("low-water = \"1G\""), "what's said and not listed is shown too: {shown}");
+        assert!(shown.contains("# [[serve]]") && !shown.contains("# [[mount]]"), "{shown}");
+        assert_eq!(Config::parse(&shown), Ok(config));
+        assert_eq!(Config::parse(&Config::default().show(&unsaid).expect("show")), Ok(Config::default()));
+    }
 
     #[test]
     fn a_file_says_over_defaults_and_a_mesh_over_node() {

@@ -700,7 +700,9 @@ struct RunArgs {
 enum ConfigCommand {
     /// Print where the configuration is, whether or not it's there yet
     Path,
-    /// Print the configuration as it's understood, or why it isn't
+    /// Print the configuration as it's understood, or why it isn't: every
+    /// key, those unsaid commented out as what they are unless said, so a
+    /// file can be started from it (`hk config show > <hk config path>`)
     Show,
 }
 
@@ -1658,10 +1660,47 @@ fn config(repo: &Path, command: ConfigCommand) -> anyhow::Result<()> {
             if config == holokeep::config::Config::default() {
                 eprintln!("nothing's configured: the defaults throughout");
             }
-            out!("{}", toml::to_string(&config)?.trim_end());
+            out!("{}", config.show(&unsaid()).map_err(anyhow::Error::msg)?.trim_end());
         },
     }
     Ok(())
+}
+
+/// The keys of `[node]` as `hk config show` shows them unsaid: what each
+/// is unless said, and what it's for.
+#[cfg(feature = "net")]
+fn unsaid() -> Vec<holokeep::config::Unsaid> {
+    use holokeep::config::{Unsaid, duration_text};
+    use holokeep::net::{amino, daemon};
+    let tunables = holokeep::net::node::Tunables::default();
+    let strings = |list: &[&str]| list.iter().map(|item| toml::Value::from(*item)).collect::<Vec<_>>();
+    vec![
+        Unsaid::new("listen", daemon::LISTEN, "where to listen for members (--listen)"),
+        Unsaid::new("copies", i64::try_from(holokeep::config::COPIES).unwrap_or(i64::MAX), "the failures to lose a block it settles at, members half full (--copies)"),
+        Unsaid::new("target", "50G", "the most to keep here, which fullness is of (--target); unsaid, none, and fullness is of stored and free together"),
+        Unsaid::new("copy-loss", holokeep::balance::PRIOR, "the chance of a copy being lost (--copy-loss)"),
+        Unsaid::new("ttl", duration_text(holokeep::net::durability::TTL), "how long a member may be away before its copies are made again"),
+        Unsaid::new("collect", true, "collect garbage (--no-collect if false)"),
+        Unsaid::new("lost-scan", true, "look daily for what's lost (--no-lost-scan if false)"),
+        Unsaid::new("shared", false, "let the host's other users connect (--shared)"),
+        Unsaid::new("clients", false, "listen for clients: true for port 4012, or a multiaddr (--clients)"),
+        Unsaid::new("door", false, "open a door: true for port 4013, or a multiaddr (--door)"),
+        Unsaid::new("ping", duration_text(tunables.ping), "how often a connection's pinged, and an answer waited for"),
+        Unsaid::new("idle", duration_text(tunables.idle), "how long a connection with nothing going on stays open"),
+        Unsaid::new("relay", tunables.relay, "relay between members which can't reach each other"),
+        Unsaid::new("gateway", false, "serve what's public over HTTP: true for 127.0.0.1:4014, or where (--gateway)"),
+        Unsaid::new("amino", false, "take part in Amino, public IPFS: true for port 4015, or a multiaddr (--amino)"),
+        Unsaid::new("amino-bootstrap", strings(&amino::BOOTSTRAP), "the peers Amino's joined by; [] for none"),
+        Unsaid::new("amino-routers", strings(amino::routers::ROUTERS), "asked who has what a fetch is stalled on; [] for none"),
+        Unsaid::new("amino-gateway-requests", i64::try_from(amino::GATEWAY_REQUESTS).unwrap_or(i64::MAX), "the most blocks wanted at once of an HTTP gateway; 0 for none"),
+        Unsaid::new("amino-server", false, "be a server of Amino's DHT whatever this is seen as"),
+    ]
+}
+
+/// With no mesh, no node to say anything of.
+#[cfg(not(feature = "net"))]
+const fn unsaid() -> Vec<holokeep::config::Unsaid> {
+    Vec::new()
 }
 
 /// Mount the soup at `dir`, as this repo's owner sees it, until
@@ -2293,7 +2332,7 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
         let bootstrap = tuned.amino_bootstrap.map(|peers| peers.iter().map(|addr| addr.parse()).collect::<Result<Vec<_>, _>>()).transpose().context("amino-bootstrap: not a multiaddr")?;
         holokeep::net::amino::open(&place.repo, amino.parse().context("not a multiaddr")?, bootstrap, tuned.amino_routers, tuned.amino_gateway_requests.unwrap_or(holokeep::net::amino::GATEWAY_REQUESTS), tuned.amino_server.unwrap_or(false))?;
     }
-    let copies = copies.or(tuned.copies).unwrap_or(2);
+    let copies = copies.or(tuned.copies).unwrap_or(holokeep::config::COPIES);
     if low_water.or(tuned.low_water).or(high_water).or(tuned.high_water).is_some() {
         eprintln!("warning: low-water and high-water no longer do anything: copies are weighed against what space costs, under target if there is one");
     }
@@ -2994,7 +3033,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
 /// the running node, asking as said; with the copies wanted where no keep
 /// says, and whether copies here count.
 fn copies_known(dir: &Path, cids: &[Link], ask: AskArgs) -> anyhow::Result<(health::Known, usize, bool)> {
-    let copies = holokeep::config::Config::load(dir)?.node("main").copies.unwrap_or(2);
+    let copies = holokeep::config::Config::load(dir)?.node("main").copies.unwrap_or(holokeep::config::COPIES);
     #[cfg(feature = "net")]
     {
         use holokeep::net::check::Asking;

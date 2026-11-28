@@ -7,7 +7,15 @@ Each key mirrors a flag of `hk node run`. A flag says over the file,
 and the file over the default. A key not understood, or a value that
 doesn't parse, is an error when anything reads the file, so a typo
 stops a service at start rather than being ignored. `hk config show`
-prints the file as it's understood, or why it isn't.
+prints the file as it's understood, or why it isn't: every key of
+`[node]` under a comment saying what it's for, those the file doesn't
+say commented out as what they are unless said, and an example of each
+other section the file hasn't, commented out. What it prints reads back
+as what it was, so a file can be started from it:
+
+```sh
+hk config show > ~/.holokeep/config.toml
+```
 
 ```toml
 [node]              # the main mesh's node, and every other's defaults

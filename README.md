@@ -479,6 +479,7 @@ Checklist:
   - [x] Checking how safe blocks are: where each one's copies are and what they risk, against its target, from sightings or asking members (`hk block where`, `hk dag health`, `hk fs stat --copies`, `--ask`)
   - [ ] Proving copies: members answering a challenge with a hash of the block, for media that don't look after their own integrity
   - [x] Configuration beyond the command line: a node's tunables, such as how often it pings and how long it waits, so tests can run them short and nodes in one mesh can differ; and the mounts a node keeps, so it runs as a service (`config.toml`, `hk config`, `hk node service`)
+  - [x] `hk config show` lists every key, those unsaid commented out as their defaults, so a file can be started from it (`hk config show > ~/.holokeep/config.toml`; a unit test reads what it shows back as what it was)
 - [ ] Public Amino DHT
   - [x] `Public` claims, in `serve` or `announce` mode, and what each reaches kept as blocks arrive, so whether a block's public is one lookup; a kept file's whole CID is public if its layout is (`hk public add/rm/ls/check`)
   - [x] Public anchors and groups: what an anchor is now, with what it mounts, or a group's members, kept by unit as they change (`hk public add --tag`)
