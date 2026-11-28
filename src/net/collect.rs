@@ -48,7 +48,8 @@ use super::mesh::Result;
 
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/holokeep/condemn/1.0.0");
 
-/// How long a block stays condemned before it may be let go of.
+/// How long a block stays condemned before it may be let go of, unless
+/// the node's set otherwise: as long as a sighting's believed in.
 pub const GRACE: Duration = super::durability::TTL;
 
 /// The most blocks in a batch, and so asked of in one request.

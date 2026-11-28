@@ -135,6 +135,7 @@ scenario_write_read() {
     two_peer=$(on two hk node id)
     wait_for "one to measure two's clock" sh_on one "hk node clocks | grep -q '^$two_peer'"
     sh_on one 'hk node status' | grep -q '^clock	' || fail "one's status doesn't say how far its clock is"
+    sh_on one 'hk node status' | grep -q '^ttl	7d$' || fail "one's status doesn't say how long sightings last"
 }
 
 # An anchor two serves from a 9P server is read and written through one's
@@ -211,15 +212,27 @@ scenario_copies() {
 
 # A file kept whole on one, of which two has nothing, is read on two by its
 # whole CID, as DASL and ATproto name files: asked for it, one says what
-# it's the same as, and two fetches that, block by block
+# it's the same as, and two fetches that, block by block. Two's away while
+# one adds them, or one copies them to it before it's asked
 scenario_whole() {
     local root whole sum
+    local -A roots wholes
     sh_on one 'head -c 3000000 /dev/urandom > /tmp/whole && head -c 2000000 /dev/urandom > /tmp/mounted'
+    cut_off two
+    wait_for "one to see two's gone" sh_on one 'hk node peers | grep -q -- "	-	"'
     for file in whole mounted; do
         root=$(sh_on one "hk add -q /tmp/$file | tail -1")
         whole=$(on one hk same ls "$root" | awk -F'\t' '$1 == "unixfs" { print $2 }')
         [ -n "$whole" ] || fail "one doesn't say what $root is the same as"
         [ -z "$(on two hk same ls "$root")" ] || fail "two knew what $root is the same as already"
+        roots[$file]=$root
+        wholes[$file]=$whole
+    done
+    put_back two
+    wait_for "one and two to reconnect" sh_on one '! hk node peers | grep -q -- "	-	"'
+    for file in whole mounted; do
+        root=${roots[$file]}
+        whole=${wholes[$file]}
         sum=$(sh_on one "sha256sum < /tmp/$file")
         if [ "$file" = whole ]; then
             [ "$(sh_on two "hk cat $whole | sha256sum")" = "$sum" ] || fail "two can't read $whole"

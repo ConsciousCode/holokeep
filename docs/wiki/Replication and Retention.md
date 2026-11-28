@@ -59,9 +59,15 @@ computes the same answer without coordinating. A target that doesn't
 keep what it's sent is passed over for the next.
 
 **Sightings** (beliefs about others' copies) are kept apart from the
-node's own placement, expire after a week by the node's own clock
-unless the peer has stayed connected, and are refreshed by advertising a
-block once its sightings pass half their life.
+node's own placement, expire after `ttl` (a week unless set; see
+[[Configuration]]) by the node's own clock unless the peer has stayed
+connected, and are refreshed by advertising a block once its sightings
+pass half their life. So `ttl` is how long a member may be away before
+what it holds is copied again elsewhere: a laptop that's away for a
+fortnight wants one longer than that, or its copies are made again
+while it's gone and trimmed when it's back. The trickle samples every
+block about eight times in a sighting's life, so a shorter `ttl` audits
+more each tick.
 
 **The audit trickle.** Each tick audits what arrived since the last plus
 a random sample, sized so every block comes up about every 21 hours. A
@@ -214,12 +220,12 @@ The node asks every member whether a keep of theirs reaches what's
 condemned (`condemn`). A member that keeps it pardons it, as does a
 reference arriving here. A condemned block goes only once:
 
-1. it has been condemned for the grace period (a week),
+1. it has been condemned for the grace period (`ttl`, a week unless set),
 2. every member has answered since, keeping none of it, and
 3. nothing here references it still.
 
 What it linked to is then condemned as of when it was, so a DAG goes a
-level per round of answers, a week after its root was condemned,
+level per round of answers, the grace period after its root was condemned,
 however deep. Blocks condemned together are answered for as a batch.
 Condemned blocks aren't audited, and don't count as held when another
 member trims. Keeping again what was tombed takes a new keep (`n` + 1).

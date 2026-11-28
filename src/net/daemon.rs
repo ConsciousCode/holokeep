@@ -594,7 +594,10 @@ fn open_node(place: &Place) -> Result<(Node, bool)> {
     }
     let tuned = crate::config::Config::load(dir).map_err(|e| Error::Invalid(e.to_string()))?.node(&place.mesh);
     let defaults = super::node::Tunables::default();
-    let tunables = super::node::Tunables { ping: tuned.ping.unwrap_or(defaults.ping), idle: tuned.idle.unwrap_or(defaults.idle), relay: tuned.relay.unwrap_or(defaults.relay) };
+    let tunables = super::node::Tunables { ping: tuned.ping.unwrap_or(defaults.ping), idle: tuned.idle.unwrap_or(defaults.idle), relay: tuned.relay.unwrap_or(defaults.relay), ttl: tuned.ttl.unwrap_or(defaults.ttl) };
+    if tunables.ttl.is_zero() {
+        return Err(Error::Invalid("ttl must be longer than nothing: no copy elsewhere would ever count".into()));
+    }
     let mut node = Node::tcp(&key, swarm_key, catalog, members, tunables)?;
     serve_accounts(&mut node, dir)?;
     Ok((node, alone))
@@ -1294,6 +1297,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
         let _ = writeln!(out, "full\t{:.1}%, space costing {:.3}", fill.share() * 100.0, fill.cost());
     }
     let _ = writeln!(out, "copy loss\t{}", node.copy_loss());
+    let _ = writeln!(out, "ttl\t{}", crate::config::duration_text(node.ttl()));
     let _ = writeln!(out, "collecting\t{}", if collecting { "yes" } else { "no" });
     let _ = writeln!(out, "condemned\t{}", node.condemned().count()?);
     let _ = writeln!(out, "account\t{}", node.catalog().uid());

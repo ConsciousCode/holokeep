@@ -87,8 +87,9 @@ outweighs it once there's more of it than that. An observation is one
 copy over one window, and it's lost if the copy is gone from where it
 was without having been let go of: trims, collection and forgetting are
 said (`dropped`), and don't count. Only observations within the window
-count, the sighting lifetime (`TTL`, 7 days; see [[Replication and
-Retention]]), so the rate follows what's happening now.
+count, the sighting lifetime (`ttl`, 7 days unless set; see
+[[Replication and Retention]]), so the rate follows what's happening
+now.
 
 `copy-loss` in [[Configuration]] fixes it. While it's set, `q` is what
 it says. Removed, the last value becomes the prior's mean, and
@@ -179,8 +180,6 @@ counts towards durability. How a block counts is for the store it's in
 - **`ℓ`'s rate of exchange**: what a use is worth against space. A use a
   window for a copy at half full is a start; the cost of fetching, as
   measured, may say better.
-- **The window.** `TTL` serves as both how long a sighting's believed
-  and how long evidence counts; it may want to be configurable.
 - **Many nodes.** Weighted rendezvous takes a hash per candidate, and
   adverts go to every member, each answering. For thousands of nodes,
   a block's candidates would be the few nearest it by hash, found

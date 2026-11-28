@@ -287,6 +287,11 @@ impl Sightings {
         self
     }
 
+    /// How long sightings are believed in.
+    pub const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
     fn cutoff(&self) -> i64 {
         now().saturating_sub(i64::try_from(self.ttl.as_secs()).unwrap_or(i64::MAX))
     }
@@ -918,10 +923,11 @@ pub const ALERT: Duration = Duration::from_secs(2);
 /// notice any gone or changed which no watch did.
 pub const EXTERNAL: usize = 64;
 
-/// About how often, while calm, each block is sampled: often enough that a
-/// sighting is usually refreshed in the second half of its time, before
-/// it's forgotten.
-const REVISIT: Duration = Duration::from_secs(TTL.as_secs() / 8);
+/// About how often, while calm, each block is sampled, as a share of how
+/// long sightings are believed in: often enough that a sighting is
+/// usually refreshed in the second half of its time, before it's
+/// forgotten.
+const REVISITS: u32 = 8;
 
 /// The most of what's arrived audited at once.
 pub const FRESH: usize = 256;
@@ -936,7 +942,8 @@ pub const FRESH: usize = 256;
 ///
 /// Each tick audits what's arrived since the last, so new blocks find
 /// copies within seconds, and a sample at random of the rest, sized so
-/// that at the calm pace each block comes up about every `REVISIT`.
+/// that at the calm pace each block comes up `REVISITS` times in a
+/// sighting's life.
 #[derive(Debug, Clone)]
 pub struct Trickle {
     interval: Duration,
@@ -949,9 +956,11 @@ impl Default for Trickle {
 }
 
 impl Trickle {
-    /// How many blocks of `blocks` to sample each tick.
-    pub fn sample_size(blocks: u64) -> usize {
-        let size = blocks.saturating_mul(CALM.as_secs()).div_ceil(REVISIT.as_secs().max(1));
+    /// How many blocks of `blocks` to sample each tick, sightings being
+    /// believed in for `ttl`: all of them, if that's too short for less.
+    pub fn sample_size(blocks: u64, ttl: Duration) -> usize {
+        let revisit = ttl.checked_div(REVISITS).unwrap_or_default().as_secs().max(1);
+        let size = blocks.saturating_mul(CALM.as_secs()).div_ceil(revisit).min(blocks);
         usize::try_from(size).unwrap_or(usize::MAX).max(1)
     }
 
@@ -1099,10 +1108,13 @@ mod tests {
 
     #[test]
     fn samples_visit_every_block_about_as_often_as_asked() {
-        assert_eq!(Trickle::sample_size(0), 1);
+        assert_eq!(Trickle::sample_size(0, TTL), 1);
         // A tick a minute, every block about every 21 hours
-        assert_eq!(Trickle::sample_size(75_600), 60);
-        assert_eq!(Trickle::sample_size(1_000_000), 794);
+        assert_eq!(Trickle::sample_size(75_600, TTL), 60);
+        assert_eq!(Trickle::sample_size(1_000_000, TTL), 794);
+        // A shorter life, a bigger sample, but never more than there is
+        assert_eq!(Trickle::sample_size(75_600, TTL / 7), 420);
+        assert_eq!(Trickle::sample_size(100, Duration::from_mins(1)), 100);
     }
 
     fn catalog_of(n: u8) -> (Db, Catalog, Vec<Block>) {

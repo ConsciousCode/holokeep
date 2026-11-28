@@ -125,8 +125,11 @@ works. This is what neither says.
   as a count there. Not built: estimating `q` from losses (Beta prior
   `(lost+1)/(seen+10)` over the `TTL` window, `copy-loss` then fixing it
   till removed, a reset), and local value `ℓ(node, store, block)`.
-  Pinned for their own debates: placement units (rendezvous on what a
-  block was placed as part of), a configurable `TTL`. The watermarks
+  Pinned for its own debate: placement units (rendezvous on what a
+  block was placed as part of). `ttl` (built 2026-11-28) is how long
+  a sighting's believed, so how long a member may be away: intent about
+  one's machines, hence config. The audit trickle's pace (8 samples a
+  life) and collection's grace follow it. The watermarks
   (`low-water`, `high-water`) are gone; the keys still parse, with a
   warning, since the config denies unknown keys.
 

@@ -8,6 +8,7 @@
 //! [node]              # the main mesh's node, and every other's defaults
 //! copies = 3
 //! copy-loss = 0.05   # the chance of a copy being lost
+//! ttl = "14d"         # how long a member may be away
 //! target = "50G"      # the most to keep here
 //! ping = "30s"
 //! relay = true        # relay between members which can't reach each other
@@ -99,6 +100,11 @@ pub struct Node {
     /// The most to keep here.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
     pub target: Option<u64>,
+    /// How long a copy sighted on another member is believed in, so how
+    /// long a member may be away before what it holds is copied again
+    /// elsewhere: 7 days if unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "duration", serialize_with = "show_duration")]
+    pub ttl: Option<Duration>,
     /// Whether to collect garbage (`--no-collect` if not).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collect: Option<bool>,
@@ -261,6 +267,7 @@ impl Node {
             high_water: self.high_water.or(base.high_water),
             copy_loss: self.copy_loss.or(base.copy_loss),
             target: self.target.or(base.target),
+            ttl: self.ttl.or(base.ttl),
             collect: self.collect.or(base.collect),
             lost_scan: self.lost_scan.or(base.lost_scan),
             shared: self.shared.or(base.shared),
@@ -335,13 +342,17 @@ fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duratio
 
 #[expect(clippy::ref_option, reason = "as serde's serialize_with passes it")]
 fn show_duration<S: ::serde::Serializer>(duration: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error> {
-    let duration = duration.unwrap_or_default();
+    serializer.serialize_str(&duration_text(duration.unwrap_or_default()))
+}
+
+/// A duration as `parse_duration` reads it, in the biggest unit that's
+/// whole: `7d`, `90m`.
+pub fn duration_text(duration: Duration) -> String {
     let millis = duration.as_millis();
-    let text = [(86_400_000, "d"), (3_600_000, "h"), (60_000, "m"), (1000, "s")]
+    [(86_400_000, "d"), (3_600_000, "h"), (60_000, "m"), (1000, "s")]
         .into_iter()
         .find(|&(unit, _)| millis != 0 && millis.is_multiple_of(unit))
-        .map_or_else(|| format!("{millis}ms"), |(unit, name)| format!("{}{name}", millis.checked_div(unit).unwrap_or_default()));
-    serializer.serialize_str(&text)
+        .map_or_else(|| format!("{millis}ms"), |(unit, name)| format!("{}{name}", millis.checked_div(unit).unwrap_or_default()))
 }
 
 /// A duration: a number with `ms`, `s`, `m`, `h` or `d`.
@@ -380,6 +391,7 @@ mod tests {
             amino-routers = []
             amino-gateway-requests = 16
             copy-loss = 0.05
+            ttl = "14d"
 
             [mesh.work]
             copies = 4
@@ -405,6 +417,7 @@ mod tests {
         assert_eq!((main.relay, work.relay), (Some(true), Some(true)));
         assert_eq!((main.amino_routers, main.amino_gateway_requests), (Some(Vec::new()), Some(16)));
         assert_eq!((main.copy_loss, work.copy_loss), (Some(0.05), Some(0.05)));
+        assert_eq!((main.ttl, work.ttl), (Some(Duration::from_hours(24 * 14)), Some(Duration::from_hours(24 * 14))));
         assert!(config.mount.first().is_some_and(|mount| !mount.read_only && !mount.dir().starts_with("~")));
         assert!(config.mount.get(1).is_some_and(|mount| mount.read_only && mount.dir() == Path::new("/mnt/soup")));
 

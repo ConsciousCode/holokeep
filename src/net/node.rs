@@ -93,11 +93,15 @@ pub struct Tunables {
     pub idle: Duration,
     /// Whether to relay between members which can't reach each other.
     pub relay: bool,
+    /// How long a copy sighted on another member is believed in, so how
+    /// long a member may be away before what it holds is copied again
+    /// elsewhere; how long what's condemned waits, as long.
+    pub ttl: Duration,
 }
 
 impl Default for Tunables {
     fn default() -> Self {
-        Self { ping: PING, idle: IDLE, relay: false }
+        Self { ping: PING, idle: IDLE, relay: false, ttl: durability::TTL }
     }
 }
 
@@ -535,9 +539,9 @@ impl Node {
         let (heard_from, heard) = tokio::sync::mpsc::unbounded_channel();
         let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(tunables.idle);
         let swarm = Swarm::new(transport, behaviour, peer, config);
-        let sightings = Sightings::open(catalog.db().clone())?;
+        let sightings = Sightings::open(catalog.db().clone())?.with_ttl(tunables.ttl);
         let cursors = Cursors::open(catalog.db().clone(), members.mesh())?;
-        let condemned = Condemned::open(catalog.db().clone())?;
+        let condemned = Condemned::open(catalog.db().clone())?.with_grace(tunables.ttl);
         let mut node = Self {
             swarm,
             members,
@@ -1429,7 +1433,7 @@ impl Node {
         let more = keys.len() >= durability::FRESH;
         keys.append(&mut self.suspects);
         keys.extend(self.reported_lost_here()?);
-        keys.extend(self.catalog.sample(Trickle::sample_size(self.catalog.block_count()?))?);
+        keys.extend(self.catalog.sample(Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()))?);
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
         self.audit_of_keys(copies, keys).map(Some)
@@ -1587,6 +1591,11 @@ impl Node {
 
     pub const fn copy_loss(&self) -> f64 {
         self.weighing.copy_loss
+    }
+
+    /// How long a copy sighted on another member is believed in.
+    pub const fn ttl(&self) -> Duration {
+        self.sightings.ttl()
     }
 
     /// Measure what's stored here again.
