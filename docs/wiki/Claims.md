@@ -251,7 +251,9 @@ dialled, is provided again at the next look, a minute on.
   peer gone quiet drifts back to the prior. Peer ids cost nothing, so a
   stranger's prior is low. It's held in memory, from the prior again on
   restart, and the half least heard from are forgotten past 65,536
-  peers.
+  peers. Each leaf served a peer counts for that peer's credit, as it
+  asked, in what's `served` of the leaf (see
+  [[Replication as a Balance#Local value]]).
 - **What isn't served**, private or missing, is said not to be had alike,
   where the asker wants to be told, and only after 50 ms and up to 50 ms
   more at random: how long it takes says nothing of which.

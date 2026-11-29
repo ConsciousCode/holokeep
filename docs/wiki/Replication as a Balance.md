@@ -161,12 +161,20 @@ A use is a leaf read here for this node's own ends: through a mount,
 `hk cat` or `hk get`, a CAR exported, the gateway. What's read to serve
 a member or Amino, or to audit, isn't one: serving members is what
 durability already counts, and what Amino's peers want of a node is
-another kind of value, for later. A leaf read again within a minute of
-its last use counted isn't used again, so a file read twice at once is
-one use of each of its leaves.
+another kind of value, counted apart (below). A leaf read again within
+a minute of its last use noted, by the same process, isn't used again,
+so a file read twice at once is one use of each of its leaves.
+
+What's served to Amino's peers is counted beside it, as `served`: each
+serve weighs the asking peer's credit (see [[Claims#Amino]]), once a
+peer a minute, fading over the `ttl` as uses do. It's the public's
+demand, never mixed into `ℓ`, and nothing weighs it yet: how much of a
+node's capacity it may hold is for `cooperative` to say, still to be
+designed.
 
 Uses are kept in the catalog's database, one row a leaf (`uses`: its
-count, as of when it was last used), and only for leaves held here: a
+count here and what's served, as of when it was last used), and only
+for leaves held here: a
 leaf's row goes with its last copy here, and one brought back starts
 again. Reads note them in memory, written every few seconds and as the
 catalog's closed, never waiting for another writer: what can't be

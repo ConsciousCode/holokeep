@@ -688,6 +688,8 @@ impl Amino {
                 },
                 _ = tick.tick() => {
                     self.finish();
+                    // Uses are worth keeping, not stopping for
+                    let _ = self.catalog.write_uses_due();
                     let generation = self.catalog.generation().ok();
                     let changed = generation != self.announced_of;
                     if self.announced_at.is_none_or(|at| at.elapsed() >= ANNOUNCE || (changed && at.elapsed() >= ANNOUNCE_SOON)) {
@@ -924,8 +926,15 @@ impl Amino {
 
     /// Send a peer what it asked for, as taken by it.
     fn sent(&mut self, peer: PeerId, message: Message) {
+        let now = Instant::now();
+        // Weighed by its credit as it asked, before what it takes now
+        let credit = self.credit.of(&peer, now);
+        let who = peer.to_bytes();
+        for (cid, _) in &message.blocks {
+            self.catalog.note_served(cid, &who, credit);
+        }
         let bytes = message.blocks.iter().map(|(_, data)| data.len()).fold(0usize, usize::saturating_add);
-        self.credit.took(peer, bytes, Instant::now());
+        self.credit.took(peer, bytes, now);
         self.send(peer, message);
     }
 

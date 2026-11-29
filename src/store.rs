@@ -244,7 +244,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 10;
+pub const SCHEMA: i64 = 11;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1644,6 +1644,7 @@ impl Catalog {
         )?;
         db.conn().execute_batch(volume::BLOCK_CIDS)?;
         db.conn().execute_batch(uses::SCHEMA)?;
+        uses::migrate(db)?;
         let fresh = !db.conn().prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'holdings'")?.exists([])?;
         db.conn().execute_batch(
             "-- Which of the host's accounts put each block here, by uid, and
@@ -2265,11 +2266,21 @@ impl Catalog {
     /// Note a leaf read for this node's own ends (see `uses`), writing
     /// what's noted if it's been a while.
     pub fn note_use(&self, cid: &Link) {
+        self.noted(cid, None);
+    }
+
+    /// Note a leaf served to a peer on Amino, by its id, weighing that
+    /// peer's credit (see `uses`).
+    pub fn note_served(&self, cid: &Link, peer: &[u8], credit: f64) {
+        self.noted(cid, Some((peer, credit)));
+    }
+
+    fn noted(&self, cid: &Link, by: Option<(&[u8], f64)>) {
         if cid.codec() != crate::cid::RAW_CODEC || cid.hashcode() == IDENTITY {
             return;
         }
         let mut uses = self.uses.borrow_mut();
-        uses.note(cid.multihash().to_bytes());
+        uses.note(cid.multihash().to_bytes(), by);
         if uses.due() {
             // Uses are worth keeping, not failing a read for
             let _ = uses.flush(&self.db);
@@ -2281,6 +2292,13 @@ impl Catalog {
         self.uses.borrow_mut().flush(&self.db)
     }
 
+    /// Write the uses noted if they've waited long enough, for a catalog
+    /// that's long open, whose uses may stop coming.
+    pub fn write_uses_due(&self) -> Result<()> {
+        let mut uses = self.uses.borrow_mut();
+        if uses.due() { uses.flush(&self.db) } else { Ok(()) }
+    }
+
     /// How long a use takes to fade: the ttl the repo's configured with.
     pub fn use_life(&self) -> std::time::Duration {
         self.uses.borrow().life()
@@ -2289,11 +2307,17 @@ impl Catalog {
     /// What a block's worth here for being used here, `ℓ`: about how many
     /// times it's read in a ttl, lately.
     pub fn use_value(&self, key: Key<'_>) -> Result<f64> {
+        Ok(self.use_values(key)?.0)
+    }
+
+    /// What a block's worth for being used: here, `ℓ`, and to Amino's
+    /// peers, by their credit.
+    pub fn use_values(&self, key: Key<'_>) -> Result<(f64, f64)> {
         let Some(id) = self.db.lookup(key)? else {
-            return Ok(0.0);
+            return Ok((0.0, 0.0));
         };
         let life = self.uses.borrow().life();
-        uses::value(&self.db, id, life)
+        uses::values(&self.db, id, life)
     }
 
     /// The `n` of these worth least here for being used here, never used

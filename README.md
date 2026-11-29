@@ -494,6 +494,8 @@ Checklist:
   - [x] Behind a NAT, a slot reserved on two relays and the node reached through them, punched through to by whoever dials it there (checked with an hk node behind a NAT, fetched from by a Kubo node that can only reach it through a relay)
   - [x] Serving on Amino what the mesh makes public but isn't here, fetched from members as it's wanted, so a member keeping little, past its capacity, serves it all (checked in the mesh suite's `amino` scenario)
   - [x] Credit: what a peer on Amino is worth when it asks, by what it's given against what it's taken, fading over the `ttl`, a stranger at how cooperative the node is (unit tests of the posterior)
+  - [x] What's served to Amino's peers, by their credit, counted beside a leaf's uses here but apart from them (`served` in `uses`; a unit test)
+  - [ ] `cooperative`: the share of capacity given to the public, which what's served is weighed within
   - [x] Fetching from Amino through a member that's in it, for one that isn't: the members hosting its user asked in turn, what one fetched then had of the mesh (`/holokeep/amino-fetch/1.0.0`)
   - [x] How the node is in Amino: where it's reached, server or client of the DHT, its routing table, who's connected and as what, and the last dial that failed (`hk node amino [--peers]`)
   - [x] Checked against Kubo 0.42 both ways: each fetching what the other announced, found through the DHT, and what's only served got by a Kubo node peering hk (`tests/mesh/kubo.sh`)
