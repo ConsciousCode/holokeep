@@ -3,8 +3,7 @@ them, how much, and what it holds back. Copies for the mesh's own sake
 are weighed in [[Replication as a Balance]]; this is the public's share
 beside them.
 
-**Not yet implemented**, save credit and `served`, which are counted
-but weigh nothing yet. This page is the design.
+Built as below, save what's under "Not decided".
 
 ## Pull and push
 
@@ -75,9 +74,11 @@ it's seven ninths full. It's the same rate of exchange as `ℓ`: a use a
 
 ## How long it's held
 
-What's fetched from Amino and nothing keeps is held a `ttl` from when
-it was fetched (`holdings`), then condemned and collected. Asking for
-a leaf holds it from collection too, by a lease kept with it in `uses`:
+What's fetched from Amino and nothing keeps is condemned once
+collection looks at it, and collected after its grace period, a week
+(see [[Replication and Retention]]). Asking for a block holds it from
+collection, by a lease kept with it in `uses`, and a block condemned
+and then leased is pardoned:
 
 ```
 lease = max(lease, now + credit × ttl)
@@ -89,9 +90,11 @@ the default buys about 17 hours, a peer giving as much as it takes
 about half a week, one that only gives about a week, as the user's own
 fetch does: the user asks with a credit of one. A burst of requests,
 or a hundred strangers made up for it, buys no more than one does; to
-hold a leaf longer, it has to be asked for again before the lease runs
-out. Collection passes over a leaf whose lease hasn't; once it has,
-what nothing keeps goes, as before.
+hold a block longer, it has to be asked for again before the lease
+runs out. Collection passes over a block whose lease hasn't; once it
+has, what nothing keeps goes, as before. Structure is leased as leaves
+are, so a DAG the public asks for stays whole; only leaves count
+against the share, structure being small.
 
 Only what's served can be leased: something fetched `--private` isn't
 served, and asking for what isn't here leases nothing (fetching for
@@ -118,15 +121,20 @@ share, and space lets go of the least asked for first.
 
 ## Not decided
 
-- **Counting `P`.** Which leaves are the public's changes as costs do;
-  a mark in `uses`, set as trim weighs a leaf, would let `P` be summed
-  as `S` is, rather than weighing everything again.
 - **What's looked at first.** Trim samples by `ℓ`, least first; for the
   share, by `served`.
 - **Per volume.** Once `capacity` is a volume's, the share is of each
   volume's, and which volume a public leaf goes on is placement's.
-- **Showing it.** `hk node status` would say the share, what's held in
-  it, and what space costs there.
 
-Source: design only; credit is `src/net/credit.rs`, `served` is in
-`src/store/uses.rs`.
+## Counting it
+
+Which leaves are the public's changes as costs do, so trim marks each
+leaf it weighs, `public` in `uses`, and `P` is the bytes of those marked
+whose leases hold, summed as what's stored is. A mark is only as fresh
+as trim's last look at the leaf, which it corrects as it samples.
+`hk node status` says what's held, of what share, and what space costs
+there; a trim says how many leaves it held for the public.
+
+Source: the costs and what's held for whom, `src/net/trim.rs`; the
+lease, `served` and the marks, `src/store/uses.rs`; leases held from
+collection, `src/net/collect.rs`; credit, `src/net/credit.rs`.

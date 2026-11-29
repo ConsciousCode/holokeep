@@ -168,15 +168,17 @@ so a file read twice at once is one use of each of its leaves.
 What's served to Amino's peers is counted beside it, as `served`: each
 serve weighs the asking peer's credit (see [[Claims#Amino]]), once a
 peer a minute, fading over the `ttl` as uses do. It's the public's
-demand, never mixed into `ℓ`, and nothing weighs it yet: how much of a
-node's capacity it may hold is for `cooperative` to say, designed in
-[[Cooperation]].
+demand, never mixed into `ℓ`. It holds a leaf the node's own worth
+wouldn't, within the share of the capacity `cooperative` gives the
+public; the node's own copies are weighed as if what's held for the
+public weren't there, `(S − P)/(C − S)`, which is `p / (1 − p)` with
+nothing held. See [[Cooperation]].
 
-Uses are kept in the catalog's database, one row a leaf (`uses`: its
-count here and what's served, as of when it was last used), and only
-for leaves held here: a
-leaf's row goes with its last copy here, and one brought back starts
-again. Reads note them in memory, written every few seconds and as the
+Uses are kept in the catalog's database, one row a block (`uses`: its
+count here and what's served, as of when it was last used, its lease
+and whether it's held for the public), for leaves used here and
+anything served: a block's row goes with its last copy here, and one
+brought back starts again. Reads note them in memory, written every few seconds and as the
 catalog's closed, never waiting for another writer: what can't be
 written now is written next time. They're never sent to members, who
 have no use for them.

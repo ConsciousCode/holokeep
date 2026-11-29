@@ -19,6 +19,11 @@
 //!   holds collection up until it's back, or is no longer a member;
 //! - and nothing here references it still.
 //!
+//! What Amino's peers have asked for lately is held too, till its lease
+//! lapses (see `store::uses`): a lease is as good as a reference, and a
+//! block leased is pardoned. Space is weighed apart, by trim, which
+//! holds what's only the public's within its share.
+//!
 //! What a block that went linked to may then have nothing referencing it.
 //! It's condemned as of when what linked to it was, so it's due as soon
 //! as members have answered for it: a DAG goes a level per round of
@@ -275,9 +280,10 @@ impl Condemned {
 }
 
 /// Whether nothing here references a block garbage collection could let
-/// go of.
+/// go of, nor holds it for Amino's peers who've asked for it lately (its
+/// lease, see `store::uses`).
 pub fn unreferenced(catalog: &Catalog, key: Key<'_>) -> Result<bool> {
-    Ok(catalog.can_collect(key)? && !catalog.referenced(key)?)
+    Ok(catalog.can_collect(key)? && !catalog.referenced(key)? && !catalog.leased(key)?)
 }
 
 /// Condemn what of these blocks nothing here references, as of `since` or
@@ -320,6 +326,23 @@ mod tests {
 
     fn key(n: u8) -> Multihash {
         Multihash::try_wrap(0x12, &[n; 32]).expect("multihash")
+    }
+
+    #[test]
+    fn what_the_public_asked_for_lately_is_held_till_its_lease_lapses() {
+        use crate::block::Block;
+        use crate::cid::{CidRef as _, CidVersion, Cidv1Spec};
+        let scratch = crate::testutil::Scratch::new("collect-lease");
+        let catalog = Catalog::open_repo(scratch.path()).expect("open");
+        let leaf = Block::hash(Cidv1Spec::default(), b"fetched, kept by no one".as_slice().into());
+        catalog.put_block(&leaf, CidVersion::V1).expect("put");
+        let key = leaf.cid().multihash();
+        assert!(unreferenced(&catalog, key).expect("judge"), "nothing keeps it");
+        catalog.note_served(&leaf.cid().clone().into(), b"a peer", 0.1);
+        catalog.write_uses().expect("write");
+        assert!(!unreferenced(&catalog, key).expect("judge"), "leased, it's held");
+        catalog.db().conn().execute("UPDATE uses SET lease = 1", []).expect("lapse");
+        assert!(unreferenced(&catalog, key).expect("judge"), "lapsed, it goes as anything nothing keeps");
     }
 
     #[test]

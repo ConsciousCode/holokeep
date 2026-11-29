@@ -1684,6 +1684,7 @@ fn unsaid() -> Vec<holokeep::config::Unsaid> {
         Unsaid::new("listen", daemon::LISTEN, "where to listen for members (--listen)"),
         Unsaid::new("copies", i64::try_from(holokeep::config::COPIES).unwrap_or(i64::MAX), "the failures to lose a block it settles at, members half full (--copies)"),
         Unsaid::new("capacity", "50G", "the most to keep here, which fullness is of (--capacity); unsaid, none, and fullness is of stored and free together"),
+        Unsaid::new("cooperative", "10%", "the share of capacity given to what Amino's peers ask for, and what a stranger asking is worth"),
         Unsaid::new("copy-loss", holokeep::balance::PRIOR, "the chance of a copy being lost (--copy-loss)"),
         Unsaid::new("ttl", duration_text(holokeep::net::durability::TTL), "how long a member may be away before its copies are made again"),
         Unsaid::new("collect", true, "collect garbage (--no-collect if false)"),
@@ -2268,7 +2269,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         NodeCommand::ScanLost => drop(daemon::ask(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?),
         NodeCommand::Trim => {
             let report = daemon::trim(place)?.context("this node isn't running: start `hk node run`")?;
-            out!("let go of {} of {} spare blocks, freeing {}", report.dropped, report.considered, health::bytes(report.freed));
+            out!("let go of {} of {} spare blocks, freeing {}; {} held for the public", report.dropped, report.considered, health::bytes(report.freed), report.public);
         },
         NodeCommand::Amino { peers } => {
             for line in &daemon::ask(place, if peers { "amino peers" } else { "amino" })?.context("this node isn't running: start `hk node run`")? {
@@ -2351,7 +2352,8 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     }
     let copy_loss = copy_loss.or(tuned.copy_loss).unwrap_or(holokeep::balance::PRIOR);
     anyhow::ensure!(copy_loss > 0.0 && copy_loss < 1.0, "copy-loss is a chance, between 0 and 1");
-    let balance = daemon::Balance { space: holokeep::net::trim::Space::new(capacity), copy_loss };
+    let share = tuned.cooperative.unwrap_or(holokeep::config::COOPERATIVE);
+    let balance = daemon::Balance { space: holokeep::net::trim::Space::new(capacity).with_share(share), copy_loss };
     let collect = !no_collect && tuned.collect.unwrap_or(true);
     let lost_scan = !no_lost_scan && tuned.lost_scan.unwrap_or(true);
     let shared = shared || tuned.shared.unwrap_or(false);

@@ -1598,9 +1598,11 @@ impl Node {
         self.sightings.ttl()
     }
 
-    /// Measure what's stored here again.
+    /// Measure what's stored here again, and what of it's held for the
+    /// public.
     pub fn measure(&mut self) -> Result<()> {
         self.weighing.space.update(self.catalog.stored()?);
+        self.weighing.space.held_for_public(self.catalog.public_bytes()?);
         Ok(())
     }
 
@@ -1613,9 +1615,15 @@ impl Node {
         Ok(self.weighing.space.fill(self.catalog.offer()?.free))
     }
 
-    /// What space costs here.
+    /// What space costs here, for the node's own copies.
     pub fn cost(&self) -> Result<f64> {
         Ok(crate::balance::cost(self.fill()?, 0))
+    }
+
+    /// What space costs the public's share here: 1, if how full the node
+    /// is isn't known, as copies cost then.
+    pub fn public_cost(&self) -> Result<f64> {
+        Ok(crate::balance::cost(self.weighing.space.public_fill(self.catalog.offer()?.free), 0))
     }
 
     /// What space costs the member it costs least of these, as each last
@@ -1651,7 +1659,8 @@ impl Node {
             self.next_trim = id.wrapping_add(1);
             let peers = self.machines_for(&local);
             let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, cost: self.cost()? };
-            let (mut trim, intents) = self.catalog.viewing(local.uid, |catalog| Trim::start(catalog, &self.sightings, &peers, scales, hand_off, keys.iter().cloned()))??;
+            let public = self.public_cost()?;
+            let (mut trim, intents) = self.catalog.viewing(local.uid, |catalog| Trim::start(catalog, &self.sightings, &peers, scales, public, hand_off, keys.iter().cloned()))??;
             for intent in intents {
                 let intent = intent.for_user(local.user_bytes().as_deref());
                 for peer in &peers {
@@ -1690,6 +1699,7 @@ impl Node {
             group.report.dropped = group.report.dropped.saturating_add(report.dropped);
             group.report.handed = group.report.handed.saturating_add(report.handed);
             group.report.freed = group.report.freed.saturating_add(report.freed);
+            group.report.public = group.report.public.saturating_add(report.public);
         }
         if group.parts.is_empty()
             && let Some(group) = self.trim_groups.remove(&id)

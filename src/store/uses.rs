@@ -12,9 +12,18 @@
 //! as `served`, each serve weighing what that peer's credit is (see
 //! `net::credit`): the public's demand, never mixed with this node's.
 //!
-//! Only leaves are counted, being what trim may let go of: structure
-//! stays wherever it's linked. A block's counts go with its last copy
-//! here; brought back, they start again.
+//! Each serve also holds the block from collection a while, its *lease*:
+//! till its asker's credit's worth of a `ttl` from then, if that's later
+//! than it's held till already, never added to, so a burst of asking, or
+//! a crowd of made-up peers, holds it no longer than one ask does. And
+//! trim marks what it holds only for the public, `public`, so how much
+//! that is can be summed (see the wiki's "Cooperation").
+//!
+//! Only leaves are counted as used here, being what trim may let go of:
+//! structure stays wherever it's linked. What's served is counted of any
+//! block, structure too, so a DAG the public asks for is leased whole. A
+//! block's counts go with its last copy here; brought back, they start
+//! again.
 //!
 //! Uses are noted in memory and written now and then, in one
 //! transaction, never waiting for another writer: what can't be written
@@ -31,20 +40,26 @@ use super::{Db, Result, now};
 
 /// The table, in the catalog's database.
 pub const SCHEMA: &str = "
-    -- What each leaf here has been used: how many times here, and how
-    -- much by Amino's peers, by their credit, each use fading over the
-    -- ttl, as of when it was last used.
+    -- What each block here has been used: how many times here (leaves
+    -- only), and how much by Amino's peers, by their credit, each use
+    -- fading over the ttl, as of when it was last used; till when what
+    -- the public's asked holds it from collection, in seconds since the
+    -- epoch; and whether trim last found it held only for the public.
     CREATE TABLE IF NOT EXISTS uses (
         block INTEGER PRIMARY KEY REFERENCES multihashes (id),
         score REAL NOT NULL,
         at INTEGER NOT NULL,
-        served REAL NOT NULL DEFAULT 0
+        served REAL NOT NULL DEFAULT 0,
+        lease INTEGER NOT NULL DEFAULT 0,
+        public INTEGER NOT NULL DEFAULT 0
     );";
 
-/// Bring a table from before `served` up to it.
+/// Bring a table from before `served`, `lease` or `public` up to them.
 pub fn migrate(db: &Db) -> Result<()> {
-    if !db.conn().prepare("SELECT 1 FROM pragma_table_info('uses') WHERE name = 'served'")?.exists([])? {
-        db.conn().execute_batch("ALTER TABLE uses ADD COLUMN served REAL NOT NULL DEFAULT 0")?;
+    for (column, kind) in [("served", "REAL"), ("lease", "INTEGER"), ("public", "INTEGER")] {
+        if !db.conn().prepare("SELECT 1 FROM pragma_table_info('uses') WHERE name = ?1")?.exists([column])? {
+            db.conn().execute_batch(&format!("ALTER TABLE uses ADD COLUMN {column} {kind} NOT NULL DEFAULT 0"))?;
+        }
     }
     Ok(())
 }
@@ -64,6 +79,9 @@ const LEAF_FORMS: &str = "'raw', 'flatfs', 'offset'";
 struct Noted {
     here: bool,
     served: f64,
+    /// Till when it's leased, by the asks noted, in seconds since the
+    /// epoch.
+    lease: u64,
 }
 
 /// Uses noted, not yet written.
@@ -100,7 +118,10 @@ impl Uses {
         let noted = self.pending.entry(key).or_default();
         match by {
             None => noted.here = true,
-            Some((_, credit)) => noted.served += credit,
+            Some((_, credit)) => {
+                noted.served += credit;
+                noted.lease = noted.lease.max(lease(super::now(), credit, self.life));
+            },
         }
     }
 
@@ -134,6 +155,12 @@ impl Uses {
     }
 }
 
+/// Till when an ask at `now`, by a peer with this credit, leases a block:
+/// its credit's worth of a life.
+fn lease(now: u64, credit: f64, life: Duration) -> u64 {
+    now.saturating_add(life.mul_f64(credit.clamp(0.0, 1.0)).as_secs())
+}
+
 /// A count as of `at`, faded to `now`.
 fn faded(score: f64, at: i64, now: u64, life: Duration) -> f64 {
     let gone = u64::try_from(at).map_or(0, |at| now.saturating_sub(at));
@@ -144,30 +171,73 @@ fn faded(score: f64, at: i64, now: u64, life: Duration) -> f64 {
 fn write(db: &Db, noted: &BTreeMap<Vec<u8>, Noted>, life: Duration, now: u64) -> Result<()> {
     let conn = db.conn();
     let at = i64::try_from(now).unwrap_or(i64::MAX);
+    // A leaf, or anything served
     let mut find = conn.prepare_cached(&format!(
-        "SELECT m.id, u.score, u.served, u.at FROM multihashes m LEFT JOIN uses u ON u.block = m.id
-         WHERE m.multihash = ?1
-           AND EXISTS (SELECT 1 FROM blocks b JOIN forms f ON f.id = b.form WHERE b.block = m.id AND f.name IN ({LEAF_FORMS}))"
+        "SELECT m.id, u.score, u.served, u.at, u.lease, f.name IN ({LEAF_FORMS}) FROM multihashes m
+         JOIN blocks b ON b.block = m.id JOIN forms f ON f.id = b.form
+         LEFT JOIN uses u ON u.block = m.id
+         WHERE m.multihash = ?1 AND (f.name IN ({LEAF_FORMS}) OR ?2)
+         ORDER BY f.name IN ({LEAF_FORMS}) DESC LIMIT 1"
     ))?;
-    let mut put = conn.prepare_cached("INSERT OR REPLACE INTO uses (block, score, served, at) VALUES (?1, ?2, ?3, ?4)")?;
+    let mut put = conn.prepare_cached("INSERT INTO uses (block, score, served, at, lease) VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT (block) DO UPDATE SET score = excluded.score, served = excluded.served, at = excluded.at, lease = excluded.lease")?;
     for (key, noted) in noted {
-        let Some((id, score, served, was)) = find.query_row([key], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<f64>>(1)?, row.get::<_, Option<f64>>(2)?, row.get::<_, Option<i64>>(3)?))).optional()? else {
+        let row = find.query_row(params![key, noted.served > 0.0], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<f64>>(1)?, row.get::<_, Option<f64>>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, bool>(5)?))
+        });
+        let Some((id, score, served, was, leased, leaf)) = row.optional()? else {
             continue;
         };
         let was = was.unwrap_or(at);
-        let score = faded(score.unwrap_or_default(), was, now, life) + if noted.here { 1.0 } else { 0.0 };
+        let score = faded(score.unwrap_or_default(), was, now, life) + if noted.here && leaf { 1.0 } else { 0.0 };
         let served = faded(served.unwrap_or_default(), was, now, life) + noted.served;
-        put.execute(params![id, score, served, at])?;
+        let lease = u64::try_from(leased.unwrap_or_default()).unwrap_or_default().max(noted.lease);
+        put.execute(params![id, score, served, at, i64::try_from(lease).unwrap_or(i64::MAX)])?;
     }
     Ok(())
 }
 
-/// What a block's uses are worth now: here, `ℓ`, and to Amino's peers;
-/// nothing if it's had none.
-pub fn values(db: &Db, id: i64, life: Duration) -> Result<(f64, f64)> {
-    let found: Option<(f64, f64, i64)> = db.conn().prepare_cached("SELECT score, served, at FROM uses WHERE block = ?1")?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+/// What a block's uses are worth now.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Values {
+    /// Used here, `ℓ`.
+    pub here: f64,
+    /// Served to Amino's peers, by their credit.
+    pub served: f64,
+    /// Whether what the public's asked of it holds it still.
+    pub leased: bool,
+}
+
+/// What a block's uses are worth now; nothing if it's had none.
+pub fn values(db: &Db, id: i64, life: Duration) -> Result<Values> {
+    let found: Option<(f64, f64, i64, i64)> = db.conn()
+        .prepare_cached("SELECT score, served, at, lease FROM uses WHERE block = ?1")?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .optional()?;
     let now = now();
-    Ok(found.map_or((0.0, 0.0), |(score, served, at)| (faded(score, at, now, life), faded(served, at, now, life))))
+    Ok(found.map_or_else(Values::default, |(score, served, at, lease)| Values {
+        here: faded(score, at, now, life),
+        served: faded(served, at, now, life),
+        leased: u64::try_from(lease).is_ok_and(|lease| lease > now),
+    }))
+}
+
+/// Mark whether trim found a block held only for the public.
+pub fn mark_public(db: &Db, id: i64, public: bool) -> Result<()> {
+    db.conn().prepare_cached("UPDATE uses SET public = ?2 WHERE block = ?1 AND public != ?2")?.execute(params![id, public])?;
+    Ok(())
+}
+
+/// The bytes held only for the public: what trim last marked so, while
+/// its lease holds.
+pub fn public_bytes(db: &Db) -> Result<u64> {
+    let bytes: i64 = db.conn()
+        .prepare_cached(
+            "SELECT coalesce(sum(size), 0) FROM (SELECT max(h.size) AS size FROM uses u JOIN holdings h ON h.block = u.block
+             WHERE u.public AND u.lease > ?1 GROUP BY u.block)",
+        )?
+        .query_row([i64::try_from(now()).unwrap_or(i64::MAX)], |row| row.get(0))?;
+    Ok(u64::try_from(bytes).unwrap_or_default())
 }
 
 /// Forget a block's uses, its last copy here gone.
@@ -230,10 +300,26 @@ mod tests {
         catalog.note_served(&leaf_cid, b"one peer", 0.5);
         catalog.note_served(&leaf_cid, b"another", 0.25);
         catalog.write_uses().expect("write");
-        let (here, served) = catalog.use_values(leaf.cid().multihash()).expect("values");
+        let Values { here, served, leased } = catalog.use_values(leaf.cid().multihash()).expect("values");
         assert!((here - 1.0).abs() < 1e-3 && (served - 0.75).abs() < 1e-3, "{here} here, {served} served");
+        assert!(leased, "asked for, so held");
+        let lease: i64 = catalog.db.conn().query_row("SELECT lease FROM uses", [], |row| row.get(0)).expect("lease");
+        let half = i64::try_from(now().saturating_add(catalog.use_life().as_secs() / 2)).expect("now");
+        assert!((lease - half).abs() <= 2, "the best asker's credit's worth of a life, not the sum: {lease} against {half}");
+        // Structure's leased when served, though not used here
+        catalog.note_served(&structure_cid, b"one peer", 0.5);
+        catalog.write_uses().expect("write");
+        assert!(catalog.leased(structure.cid().multihash()).expect("leased"));
+        assert!(catalog.use_value(structure.cid().multihash()).expect("value").abs() < f64::EPSILON);
+        // Held only for the public, it's counted while its lease holds
+        assert_eq!(catalog.public_bytes().expect("public"), 0);
+        catalog.mark_public(leaf.cid().multihash(), true).expect("mark");
+        assert_eq!(catalog.public_bytes().expect("public"), 6);
+        catalog.db.conn().execute("UPDATE uses SET lease = 1", []).expect("lapse");
+        assert_eq!(catalog.public_bytes().expect("public"), 0, "a lapsed lease holds nothing");
+        assert!(!catalog.leased(leaf.cid().multihash()).expect("leased"));
         assert_eq!(catalog.drop_copies(leaf.cid().multihash()).expect("drop"), Some(6));
         let rows: i64 = catalog.db.conn().query_row("SELECT count(*) FROM uses", [], |row| row.get(0)).expect("count");
-        assert_eq!(rows, 0, "uses go with the last copy");
+        assert_eq!(rows, 1, "uses go with the last copy: the structure's stay");
     }
 }

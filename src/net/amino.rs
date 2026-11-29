@@ -587,6 +587,12 @@ impl Amino {
     /// Be a server of the DHT whatever it's seen as, reached where it
     /// listens, which is what's announced with what's provided: as on a LAN,
     /// where what's reached isn't a public address.
+    /// Be this cooperative: what a stranger asking is worth, as the share
+    /// of the node's capacity given to what's asked (see `net::credit`).
+    pub fn cooperate(&mut self, cooperative: f64) {
+        self.credit = super::credit::Credit::new(cooperative, self.catalog.use_life());
+    }
+
     pub fn serve_dht(&mut self) {
         self.serving = true;
         self.swarm.behaviour_mut().kad.set_mode(Some(kad::Mode::Server));
@@ -1398,6 +1404,8 @@ pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multi
                 let bootstrap = bootstrap.unwrap_or_else(|| BOOTSTRAP.iter().filter_map(|addr| addr.parse().ok()).collect());
                 let (transport, relayed) = transport(&key)?;
                 let mut amino = Amino::new(transport, Some(relayed), &key, Catalog::open_repo(&repo)?, &bootstrap);
+                // A config that won't read is said so by the node
+                amino.cooperate(crate::config::Config::load(&repo).ok().and_then(|config| config.node.cooperative).unwrap_or(crate::config::COOPERATIVE));
                 amino.route_by(routers);
                 amino.gateway_requests(gateway_requests);
                 if let Some(quic) = quic_beside(&addr) {

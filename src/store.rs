@@ -244,7 +244,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 11;
+pub const SCHEMA: i64 = 12;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2280,14 +2280,15 @@ impl Catalog {
         self.noted(cid, None);
     }
 
-    /// Note a leaf served to a peer on Amino, by its id, weighing that
-    /// peer's credit (see `uses`).
+    /// Note a block served to a peer on Amino, by its id, weighing that
+    /// peer's credit, and leasing it by that (see `uses`).
     pub fn note_served(&self, cid: &Link, peer: &[u8], credit: f64) {
         self.noted(cid, Some((peer, credit)));
     }
 
     fn noted(&self, cid: &Link, by: Option<(&[u8], f64)>) {
-        if cid.codec() != crate::cid::RAW_CODEC || cid.hashcode() == IDENTITY {
+        // Only leaves are used here; anything's served
+        if (by.is_none() && cid.codec() != crate::cid::RAW_CODEC) || cid.hashcode() == IDENTITY {
             return;
         }
         let mut uses = self.uses.borrow_mut();
@@ -2318,17 +2319,33 @@ impl Catalog {
     /// What a block's worth here for being used here, `ℓ`: about how many
     /// times it's read in a ttl, lately.
     pub fn use_value(&self, key: Key<'_>) -> Result<f64> {
-        Ok(self.use_values(key)?.0)
+        Ok(self.use_values(key)?.here)
     }
 
     /// What a block's worth for being used: here, `ℓ`, and to Amino's
-    /// peers, by their credit.
-    pub fn use_values(&self, key: Key<'_>) -> Result<(f64, f64)> {
+    /// peers, by their credit; and whether what they've asked holds it.
+    pub fn use_values(&self, key: Key<'_>) -> Result<uses::Values> {
         let Some(id) = self.db.lookup(key)? else {
-            return Ok((0.0, 0.0));
+            return Ok(uses::Values::default());
         };
         let life = self.uses.borrow().life();
         uses::values(&self.db, id, life)
+    }
+
+    /// Whether what Amino's peers have asked of a block holds it from
+    /// collection still: its lease (see `uses`).
+    pub fn leased(&self, key: Key<'_>) -> Result<bool> {
+        Ok(self.use_values(key)?.leased)
+    }
+
+    /// Mark whether trim found a block held only for the public.
+    pub fn mark_public(&self, key: Key<'_>, public: bool) -> Result<()> {
+        self.db.lookup(key)?.map_or(Ok(()), |id| uses::mark_public(&self.db, id, public))
+    }
+
+    /// The bytes held here only for the public, as trim last found them.
+    pub fn public_bytes(&self) -> Result<u64> {
+        uses::public_bytes(&self.db)
     }
 
     /// The `n` of these worth least here for being used here, never used

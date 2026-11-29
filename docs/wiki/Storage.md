@@ -208,7 +208,7 @@ code, kept in the database's `user_version` and raised with every change
 to them. A build finding a higher number won't open the database, since
 making it over as it knows it would break the newer build still reading
 it; it says to use the newer build. `hk --version` says the number a
-build makes, as `holokeep 0.1.0 (schema 10)`. Each number has a repo
+build makes, as `holokeep 0.1.0 (schema 12)`. Each number has a repo
 made by the build that raised it in `tests/fixtures/repos`, which every
 later build must still open.
 

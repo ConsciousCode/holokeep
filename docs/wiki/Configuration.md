@@ -21,6 +21,7 @@ hk config show > ~/.holokeep/config.toml
 [node]              # the main mesh's node, and every other's defaults
 copies = 3
 capacity = "50G"
+cooperative = "20%"
 ping = "30s"
 door = true
 
@@ -44,6 +45,7 @@ port.
 | `listen`     | multiaddr               | port 4011 (main), any (others)  | Where to listen for members (`--listen`).                                                                  |
 | `copies`     | integer                 | 2                               | The failures it takes to lose a block that it settles at while members are half full (`--copies`); see [[Replication as a Balance]]. |
 | `capacity`   | size                    | none                            | The most to keep here, which how full a node is is measured against (`--capacity`); with none, what's stored and free together, and `hk node run` warns. Once called `target`, which is still read, with a warning. |
+| `cooperative` | share (`"20%"` or `0.2`) | 10%                           | The share of `capacity` given to what Amino's peers ask for, taken out of it, and what a stranger asking is worth; see [[Cooperation]]. |
 | `copy-loss`  | number                  | 0.1                             | The chance of a copy being lost, which weighs what each copy's worth (`--copy-loss`); see [[Replication as a Balance]]. |
 | `ttl`        | duration                | `"7d"`                          | How long a copy sighted on another member is believed in: how long a member may be away before what it holds is copied again elsewhere, and how long what's condemned waits before it may go; see [[Replication and Retention]]. |
 | `low-water`, `high-water` | size       | none                            | No longer anything; still read, with a warning, so an older file opens.                                     |

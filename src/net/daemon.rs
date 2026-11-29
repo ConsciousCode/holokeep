@@ -459,12 +459,13 @@ pub fn trim(place: &Place) -> Result<Option<super::trim::Report>> {
         let mut words = line.split_whitespace();
         if words.next() == Some("trimmed") {
             let mut number = || words.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_default();
-            let (considered, dropped, freed, handed) = (number(), number(), number(), number());
+            let (considered, dropped, freed, handed, public) = (number(), number(), number(), number(), number());
             return Ok(Some(super::trim::Report {
                 considered: usize::try_from(considered).unwrap_or_default(),
                 dropped: usize::try_from(dropped).unwrap_or_default(),
                 handed: usize::try_from(handed).unwrap_or_default(),
                 freed,
+                public: usize::try_from(public).unwrap_or_default(),
             }));
         }
         if line.starts_with("unknown command") {
@@ -1160,9 +1161,9 @@ impl Waiting {
             },
             Event::Trimmed { id, report } => {
                 if report.dropped > 0 || self.trimming.contains_key(&id) {
-                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed));
+                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed, {} held for the public", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed), report.public);
                 }
-                (self.trimming.remove(&id), format!("trimmed {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed))
+                (self.trimming.remove(&id), format!("trimmed {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public))
             },
             Event::Checked { id, known } => (self.checking.remove(&id), checked(&known)),
             Event::Fetched { id, .. } if self.for_amino.contains_key(&id) => {
@@ -1295,6 +1296,8 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     if let Some(fill) = node.fill()? {
         let _ = writeln!(out, "full\t{:.1}%, space costing {:.3}", fill.share() * 100.0, fill.cost());
     }
+    let public = node.space().public_fill(free).map_or_else(String::new, |fill| format!(", {:.1}% of it, space costing {:.3}", fill.share() * 100.0, fill.cost()));
+    let _ = writeln!(out, "public\t{} held of a {}% share{public}", crate::health::bytes(space.public()), space.share * 100.0);
     let _ = writeln!(out, "copy loss\t{}", node.copy_loss());
     let _ = writeln!(out, "ttl\t{}", crate::config::duration_text(node.ttl()));
     let _ = writeln!(out, "collecting\t{}", if collecting { "yes" } else { "no" });

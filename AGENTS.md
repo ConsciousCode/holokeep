@@ -152,9 +152,17 @@ works. This is what neither says.
   is `cooperative`. What's served is `served` in `uses`, by credit,
   apart from `ℓ`. `cooperative` (the user's name; "neighborly" was
   internal jargon) is to be the share of `capacity` (once `target`)
-  given to the public, taken out of it, not on top: how a block counts
-  against that share is for the wiki to settle first. Capacity is to be
-  per volume, with placement.
+  given to the public, taken out of it, not on top (built 2026-11-29,
+  as the wiki's "Cooperation" says): the node's own copies cost
+  `(S − P)/(C − S)`, which is the `Fill` of `S − P` against `C − P`, so
+  members' offers needed no new field; the public's `P/(B − P)`. A
+  *lease* (the user's idea) holds what's asked for from collection: set
+  to `now + credit × ttl` if later, never added to, so a burst or a
+  crowd of made-up peers buys no more than one ask. It and trim's
+  `public` mark are columns in `uses`, not `holdings`, which is also
+  what an account may read. Credit's prior is `cooperative`, read from
+  the config by Amino itself. Capacity is to be per volume, with
+  placement.
   Pinned for its own debate: placement units (rendezvous on what a
   block was placed as part of). `ttl` (built 2026-11-28) is how long
   a sighting's believed, so how long a member may be away: intent about
@@ -184,7 +192,10 @@ works. This is what neither says.
   (`anchor_history_sets`, `_views`), and walks join each
   (`up_by_history`). A constant (`a.value = ?1`) is pushed in fine.
   Check a new walk with `EXPLAIN QUERY PLAN` on a copy of the real repo
-  for `AUTOMATIC` indexes or a `SCAN` of a big table.
+  for `AUTOMATIC` indexes or a `SCAN` of a big table. The daemon still
+  peaks at 100% now and then after that; the user would rather the
+  trickles (trim, collection, audits) came to dynamics that don't walk
+  the DAG per block at all, later.
 - **Transactions** need only be as big as keeps states valid; batch for
   performance, not by reflex.
 - **History is a reference**: letting go of an anchor's past is always

@@ -10,6 +10,7 @@
 //! copy-loss = 0.05   # the chance of a copy being lost
 //! ttl = "14d"         # how long a member may be away
 //! capacity = "50G"    # the most to keep here
+//! cooperative = "20%" # of it, given to what Amino's peers ask for
 //! ping = "30s"
 //! relay = true        # relay between members which can't reach each other
 //!
@@ -40,7 +41,8 @@ pub const COPIES: usize = 2;
 /// may be away: `ttl`.
 pub const TTL: Duration = Duration::from_hours(24 * 7);
 
-/// How cooperative a node is with Amino by default: what a stranger's
+/// How cooperative a node is with Amino by default: the share of its
+/// capacity given to what Amino's peers ask for, and what a stranger's
 /// credit is (see `net::credit`).
 pub const COOPERATIVE: f64 = 0.1;
 
@@ -114,6 +116,11 @@ pub struct Node {
     /// What `capacity` was called. Still read, with a warning.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
     pub target: Option<u64>,
+    /// The share of `capacity` given to what Amino's peers ask for, which
+    /// is also what a stranger asking is worth: `"20%"`, or `0.2`; 10% if
+    /// unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "share", serialize_with = "show_share")]
+    pub cooperative: Option<f64>,
     /// How long a copy sighted on another member is believed in, so how
     /// long a member may be away before what it holds is copied again
     /// elsewhere: 7 days if unsaid.
@@ -318,6 +325,7 @@ impl Node {
             copy_loss: self.copy_loss.or(base.copy_loss),
             capacity: self.capacity.or(base.capacity),
             target: self.target.or(base.target),
+            cooperative: self.cooperative.or(base.cooperative),
             ttl: self.ttl.or(base.ttl),
             collect: self.collect.or(base.collect),
             lost_scan: self.lost_scan.or(base.lost_scan),
@@ -350,6 +358,36 @@ impl Unsaid {
     pub fn new(key: &'static str, value: impl Into<toml::Value>, note: &'static str) -> Self {
         Self { key, value: value.into().to_string(), note }
     }
+}
+
+/// A share, between 0 and 1: a number, or a string of one or a percentage.
+fn share<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Share {
+        Number(f64),
+        Text(String),
+    }
+    let share = match Share::deserialize(deserializer)? {
+        Share::Number(share) => share,
+        Share::Text(text) => parse_share(&text).map_err(::serde::de::Error::custom)?,
+    };
+    if !(0.0..=1.0).contains(&share) {
+        return Err(::serde::de::Error::custom(format!("a share is between 0 and 1, or 0% and 100%: {share}")));
+    }
+    Ok(Some(share))
+}
+
+/// A share as written: `"20%"`, or `"0.2"`.
+pub fn parse_share(text: &str) -> Result<f64, String> {
+    let text = text.trim();
+    let (number, scale) = text.strip_suffix('%').map_or((text, 1.0), |number| (number.trim(), 100.0));
+    number.parse::<f64>().map(|share| share / scale).map_err(|_| format!("not a share, as \"20%\" or 0.2: {text}"))
+}
+
+#[expect(clippy::ref_option, reason = "as serde's serialize_with passes it")]
+fn show_share<S: ::serde::Serializer>(share: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&format!("{}%", share.unwrap_or_default() * 100.0))
 }
 
 /// A size, in bytes or with K, M, G or T: a number of bytes, or a string.
@@ -477,6 +515,7 @@ mod tests {
             idle = "2h"
             capacity = "50G"
             target = "40G"
+            cooperative = "25%"
 
             [[mount]]
             dir = "~/soup"
@@ -493,6 +532,9 @@ mod tests {
         let work = config.node("work");
         assert_eq!((work.listen, work.door, work.copies, work.ping, work.idle), (None, None, Some(4), Some(Duration::from_secs(30)), Some(Duration::from_hours(2))), "where to listen is main's alone");
         assert_eq!((main.capacity, work.capacity, work.target), (None, Some(50 << 30), Some(40 << 30)), "what capacity was called still read");
+        assert_eq!((main.cooperative, work.cooperative), (None, Some(0.25)));
+        assert_eq!(parse_share("0.2"), Ok(0.2));
+        assert!(Config::parse("[node]\ncooperative = 2").is_err(), "a share is at most all");
         assert_eq!(config.node("other").copies, Some(3), "a mesh unsaid is [node]'s");
         assert_eq!((main.relay, work.relay), (Some(true), Some(true)));
         assert_eq!((main.amino_routers, main.amino_gateway_requests), (Some(Vec::new()), Some(16)));
