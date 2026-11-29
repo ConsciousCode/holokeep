@@ -21,6 +21,7 @@ the holokeep repository; this wiki is the reference.
 - [[Mesh]]: joining, transport, and every wire protocol.
 - [[Replication and Retention]]: copies, risks, trimming, garbage collection.
 - [[Replication as a Balance]]: copies settling where their value meets the cost of space.
+- [[Cooperation]]: the share of a node's space given to Amino's peers, by their credit (a design).
 - [[Protected Meshes]]: vaults, encryption, recovery.
 - [[Grants]]: who may do what in a mesh, as a history of claims.
 - [[Sharing]]: users sharing machines and data (partly planned).
@@ -62,6 +63,7 @@ the holokeep repository; this wiki is the reference.
 | client       | A device acting for its user through a member machine, not a member itself (planned; local clients exist).                                                                     |
 | role         | A set of privileges granted to users and other roles, as in SQL (planned).                                                                                                     |
 | keep         | A claim saying to keep a DAG; what nothing keeps is collected.                                                                                                                 |
+| credit       | What a peer on Amino is worth when it asks, by what it has given against taken; see [[Cooperation#Credit]].                                                                    |
 | tomb         | A claim retracting other claims.                                                                                                                                               |
 | mount point  | A symlink to an anchor, which the mount shows as the anchor.                                                                                                                   |
 | rules file   | A `.souprules` file, saying what's made below it becomes.                                                                                                                      |

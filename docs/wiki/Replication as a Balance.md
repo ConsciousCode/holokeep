@@ -169,8 +169,8 @@ What's served to Amino's peers is counted beside it, as `served`: each
 serve weighs the asking peer's credit (see [[Claims#Amino]]), once a
 peer a minute, fading over the `ttl` as uses do. It's the public's
 demand, never mixed into `ℓ`, and nothing weighs it yet: how much of a
-node's capacity it may hold is for `cooperative` to say, still to be
-designed.
+node's capacity it may hold is for `cooperative` to say, designed in
+[[Cooperation]].
 
 Uses are kept in the catalog's database, one row a leaf (`uses`: its
 count here and what's served, as of when it was last used), and only
