@@ -369,7 +369,7 @@ scenario_amino() {
     [ "$(on two hk cat "$outside")" = "on Amino, for two through one" ] || fail "two fetched something else through one"
     # What two makes public and one hasn't, one serves on Amino all the
     # same, fetching it from two as it's wanted: as a member that keeps
-    # little, past its target, does. Two keeps a copy alone meanwhile, so
+    # little, past its capacity, does. Two keeps a copy alone meanwhile, so
     # none comes to one otherwise
     local elsewhere
     node_down two
@@ -949,14 +949,14 @@ scenario_several() {
 # What's read on a member is kept there as a cache, past what durability
 # alone is worth: a member with little room, its own two files fetched by
 # one and two too, keeps the one it's read and lets go of the other. Its
-# target's small from the start, so copies spare elsewhere stop being
+# capacity's small from the start, so copies spare elsewhere stop being
 # worth taking at once, and the two files put space at about 0.6: over a
 # third copy's 0.1, under that and a use's 1
 scenario_cache() {
     local read unread
     machine cache
     invite one cache
-    node_up cache --target 600K
+    node_up cache --capacity 600K
     sh_on cache 'head -c 100000 /dev/urandom > /tmp/read && head -c 100000 /dev/urandom > /tmp/unread'
     read=$(sh_on cache 'hk add -q /tmp/read | tail -1')
     unread=$(sh_on cache 'hk add -q /tmp/unread | tail -1')

@@ -136,14 +136,14 @@ counted, so a node serving the public keeps no more of what they ask
 for than of anything else; that's a value of its own, still to be
 designed.
 
-A node's `target` (`--target`, or `target` in [[Configuration]]) is the
+A node's `capacity` (`--capacity`, or `capacity` in [[Configuration]]) is the
 most it means to keep: how full it is is what's stored over that, and
 nothing's taken past it. With none, it's what's stored over what's
 stored and free together, so a disk's other uses count only as they
 take free space, and `hk node run` warns of it. So a laptop needn't fill
-its disk for the mesh. With `target = "4G"` a node such as a relay holds
+its disk for the mesh. With `capacity = "4G"` a node such as a relay holds
 about as much as that makes worth it, keeping what's used most;
-`target = 0` has it hold only what no other member can take.
+`capacity = 0` has it hold only what no other member can take.
 
 ## Handing off
 

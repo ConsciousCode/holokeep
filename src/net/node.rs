@@ -1578,7 +1578,7 @@ impl Node {
         Ok(arrived)
     }
 
-    /// Weigh the repo's space as this says: under its target, if it has
+    /// Weigh the repo's space as this says: under its capacity, if it has
     /// one, else what's stored and free together.
     pub const fn set_space(&mut self, space: Space) {
         self.weighing.space = space;
@@ -2125,7 +2125,7 @@ impl Node {
                     Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_push(catalog, &self.sightings, &peer, request, &self.weighing.space))??,
                     None => Kept::default(),
                 };
-                // Counted against the target till it's measured again
+                // Counted against the capacity till it's measured again
                 if !kept.is_empty() {
                     self.weighing.space.took(size);
                 }

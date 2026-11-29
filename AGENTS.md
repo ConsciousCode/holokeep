@@ -108,7 +108,7 @@ works. This is what neither says.
   its own level.
 - **Copies are a balance, not a count** (built 2026-11-28; the wiki's
   "Replication as a Balance"). Space costs a node `p/(1−p)`, `p` its
-  stored over its `target`, or over stored + free with no target (the
+  stored over its `capacity` (once `target`), or over stored + free with none (the
   user chose this so a disk's other files don't cut default
   durability). A block's `k`-th copy is worth `q^(k−n)`, `n` its
   `copies`, `q` the chance of losing a copy (`copy-loss`, 0.1). Add

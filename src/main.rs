@@ -649,8 +649,8 @@ struct RunArgs {
     /// The most to keep here: space costs the odds of being full of it,
     /// and copies worth less than their space are let go of (bytes, or
     /// with K, M, G, T) [default: what's stored and free together]
-    #[arg(long, value_parser = holokeep::net::daemon::parse_size)]
-    target: Option<u64>,
+    #[arg(long, alias = "target", value_parser = holokeep::net::daemon::parse_size)]
+    capacity: Option<u64>,
     /// The chance of a copy being lost, which weighs what each copy's
     /// worth [default: 0.1]
     #[arg(long)]
@@ -1683,7 +1683,7 @@ fn unsaid() -> Vec<holokeep::config::Unsaid> {
     vec![
         Unsaid::new("listen", daemon::LISTEN, "where to listen for members (--listen)"),
         Unsaid::new("copies", i64::try_from(holokeep::config::COPIES).unwrap_or(i64::MAX), "the failures to lose a block it settles at, members half full (--copies)"),
-        Unsaid::new("target", "50G", "the most to keep here, which fullness is of (--target); unsaid, none, and fullness is of stored and free together"),
+        Unsaid::new("capacity", "50G", "the most to keep here, which fullness is of (--capacity); unsaid, none, and fullness is of stored and free together"),
         Unsaid::new("copy-loss", holokeep::balance::PRIOR, "the chance of a copy being lost (--copy-loss)"),
         Unsaid::new("ttl", duration_text(holokeep::net::durability::TTL), "how long a member may be away before its copies are made again"),
         Unsaid::new("collect", true, "collect garbage (--no-collect if false)"),
@@ -2307,7 +2307,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
 #[cfg(feature = "net")]
 fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result<()> {
     use holokeep::net::daemon;
-    let RunArgs { listen, copies, low_water, high_water, target, copy_loss, no_collect, no_lost_scan, shared, clients, door, gateway, amino } = args;
+    let RunArgs { listen, copies, low_water, high_water, capacity, copy_loss, no_collect, no_lost_scan, shared, clients, door, gateway, amino } = args;
     let config = holokeep::config::Config::load(&place.repo)?;
     let tuned = config.node(&place.mesh);
     let listen = listen.or(tuned.listen).unwrap_or_else(|| if place.is_main() { daemon::LISTEN } else { "/ip4/0.0.0.0/tcp/0" }.to_owned());
@@ -2342,13 +2342,16 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     if low_water.or(tuned.low_water).or(high_water).or(tuned.high_water).is_some() {
         eprintln!("warning: low-water and high-water no longer do anything: copies are weighed against what space costs, under target if there is one");
     }
-    let target = target.or(tuned.target);
-    if target.is_none() {
-        eprintln!("warning: no target set, so space is weighed against all the free space: other members' copies may fill it till it's dear. Set one with --target or `target` in config.toml");
+    if tuned.target.is_some() {
+        eprintln!("warning: `target` in config.toml is called `capacity` now; it's read as that till it's renamed");
+    }
+    let capacity = capacity.or(tuned.capacity).or(tuned.target);
+    if capacity.is_none() {
+        eprintln!("warning: no capacity set, so space is weighed against all the free space: other members' copies may fill it till it's dear. Set one with --capacity or `capacity` in config.toml");
     }
     let copy_loss = copy_loss.or(tuned.copy_loss).unwrap_or(holokeep::balance::PRIOR);
     anyhow::ensure!(copy_loss > 0.0 && copy_loss < 1.0, "copy-loss is a chance, between 0 and 1");
-    let balance = daemon::Balance { space: holokeep::net::trim::Space::new(target), copy_loss };
+    let balance = daemon::Balance { space: holokeep::net::trim::Space::new(capacity), copy_loss };
     let collect = !no_collect && tuned.collect.unwrap_or(true);
     let lost_scan = !no_lost_scan && tuned.lost_scan.unwrap_or(true);
     let shared = shared || tuned.shared.unwrap_or(false);

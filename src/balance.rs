@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const PRIOR: f64 = 0.1;
 
 /// How full a node is: what it stores, and what it would store at most,
-/// its target or else what it stores and its free space together.
+/// its capacity or else what it stores and its free space together.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fill {
     pub stored: u64,
@@ -25,10 +25,10 @@ pub struct Fill {
 }
 
 impl Fill {
-    /// How full a node is that stores this much, under a target if it
+    /// How full a node is that stores this much, under a capacity if it
     /// has one, else with this much free; None if neither's known.
-    pub fn of(stored: u64, target: Option<u64>, free: Option<u64>) -> Option<Self> {
-        let capacity = target.or_else(|| free.map(|free| free.saturating_add(stored)))?;
+    pub fn of(stored: u64, capacity: Option<u64>, free: Option<u64>) -> Option<Self> {
+        let capacity = capacity.or_else(|| free.map(|free| free.saturating_add(stored)))?;
         Some(Self { stored, capacity })
     }
 
@@ -147,13 +147,13 @@ mod tests {
         assert!((Fill { stored: 90, capacity: 100 }.cost() - 9.0).abs() < 1e-9);
         assert!(Fill { stored: 0, capacity: 100 }.cost().abs() < 1e-12);
         assert!(half.cost_with(50).is_infinite(), "full costs without bound");
-        assert!(Fill { stored: 0, capacity: 0 }.cost().is_infinite(), "a target of nothing has no room");
+        assert!(Fill { stored: 0, capacity: 0 }.cost().is_infinite(), "a capacity of nothing has no room");
         assert!((half.cost_with(30) - 4.0).abs() < 1e-9, "with what it would take");
         assert!((cost(None, 7) - UNKNOWN).abs() < f64::EPSILON);
     }
 
     #[test]
-    fn a_fill_is_under_the_target_or_else_the_free_space() {
+    fn a_fill_is_under_the_capacity_or_else_the_free_space() {
         assert_eq!(Fill::of(10, Some(100), Some(5)), Some(Fill { stored: 10, capacity: 100 }));
         assert_eq!(Fill::of(10, None, Some(30)), Some(Fill { stored: 10, capacity: 40 }));
         assert_eq!(Fill::of(10, None, None), None);

@@ -9,7 +9,7 @@
 //! copies = 3
 //! copy-loss = 0.05   # the chance of a copy being lost
 //! ttl = "14d"         # how long a member may be away
-//! target = "50G"      # the most to keep here
+//! capacity = "50G"    # the most to keep here
 //! ping = "30s"
 //! relay = true        # relay between members which can't reach each other
 //!
@@ -104,7 +104,10 @@ pub struct Node {
     /// worth: 0.1 if unsaid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_loss: Option<f64>,
-    /// The most to keep here.
+    /// The most to keep here, which how full it is is of.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
+    pub capacity: Option<u64>,
+    /// What `capacity` was called. Still read, with a warning.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
     pub target: Option<u64>,
     /// How long a copy sighted on another member is believed in, so how
@@ -309,6 +312,7 @@ impl Node {
             low_water: self.low_water.or(base.low_water),
             high_water: self.high_water.or(base.high_water),
             copy_loss: self.copy_loss.or(base.copy_loss),
+            capacity: self.capacity.or(base.capacity),
             target: self.target.or(base.target),
             ttl: self.ttl.or(base.ttl),
             collect: self.collect.or(base.collect),
@@ -467,7 +471,8 @@ mod tests {
             [mesh.work]
             copies = 4
             idle = "2h"
-            target = "50G"
+            capacity = "50G"
+            target = "40G"
 
             [[mount]]
             dir = "~/soup"
@@ -483,7 +488,7 @@ mod tests {
         assert_eq!((main.ping, main.idle, main.door.and_then(|door| door.at("d"))), (Some(Duration::from_secs(30)), None, Some("d".into())));
         let work = config.node("work");
         assert_eq!((work.listen, work.door, work.copies, work.ping, work.idle), (None, None, Some(4), Some(Duration::from_secs(30)), Some(Duration::from_hours(2))), "where to listen is main's alone");
-        assert_eq!((main.target, work.target), (None, Some(50 << 30)));
+        assert_eq!((main.capacity, work.capacity, work.target), (None, Some(50 << 30), Some(40 << 30)), "what capacity was called still read");
         assert_eq!(config.node("other").copies, Some(3), "a mesh unsaid is [node]'s");
         assert_eq!((main.relay, work.relay), (Some(true), Some(true)));
         assert_eq!((main.amino_routers, main.amino_gateway_requests), (Some(Vec::new()), Some(16)));

@@ -1290,7 +1290,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     let free = node.catalog().offer()?.free;
     let _ = writeln!(out, "free\t{}", free.map_or_else(|| "unknown".to_owned(), crate::health::bytes));
     let space = node.space();
-    let _ = writeln!(out, "target\t{}", space.target.map_or_else(|| "none".to_owned(), crate::health::bytes));
+    let _ = writeln!(out, "capacity\t{}", space.capacity.map_or_else(|| "none".to_owned(), crate::health::bytes));
     let _ = writeln!(out, "stored\t{}", crate::health::bytes(space.stored()));
     if let Some(fill) = node.fill()? {
         let _ = writeln!(out, "full\t{:.1}%, space costing {:.3}", fill.share() * 100.0, fill.cost());

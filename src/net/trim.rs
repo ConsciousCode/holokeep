@@ -124,13 +124,13 @@ pub fn drops_before(key: &[u8], a: &PeerId, b: &PeerId) -> bool {
 /// most, and what's stored, as last measured and taken in since.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Space {
-    pub target: Option<u64>,
+    pub capacity: Option<u64>,
     stored: u64,
 }
 
 impl Space {
-    pub const fn new(target: Option<u64>) -> Self {
-        Self { target, stored: 0 }
+    pub const fn new(capacity: Option<u64>) -> Self {
+        Self { capacity, stored: 0 }
     }
 
     /// Take in what's stored here, as measured.
@@ -150,14 +150,14 @@ impl Space {
 
     /// How full it is, with this much free, if that's known.
     pub fn fill(&self, free: Option<u64>) -> Option<Fill> {
-        Fill::of(self.stored, self.target, free)
+        Fill::of(self.stored, self.capacity, free)
     }
 
     /// The space others may fill: what's free, if that's known, and under
-    /// the target, if there is one; None if neither.
+    /// the capacity, if there is one; None if neither.
     pub const fn room(&self, free: Option<u64>) -> Option<u64> {
-        let under = match self.target {
-            Some(target) => Some(target.saturating_sub(self.stored)),
+        let under = match self.capacity {
+            Some(capacity) => Some(capacity.saturating_sub(self.stored)),
             None => None,
         };
         match (free, under) {
@@ -475,10 +475,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn space_is_under_the_target_and_whats_free() {
+    fn space_is_under_the_capacity_and_whats_free() {
         let mut space = Space::new(Some(1000));
         space.update(600);
-        assert_eq!(space.room(Some(5000)), Some(400), "what's under the target");
+        assert_eq!(space.room(Some(5000)), Some(400), "what's under the capacity");
         assert_eq!(space.room(Some(250)), Some(250), "or what's free, if less");
         assert_eq!(space.room(None), Some(400));
         space.took(100);

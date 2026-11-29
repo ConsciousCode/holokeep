@@ -13,7 +13,7 @@ A node's **cost** of space is the odds of its being full:
 c(p) = p / (1 − p)
 ```
 
-where `p` is how full it is: what's stored over its `target` (see
+where `p` is how full it is: what's stored over its `capacity` (see
 [[Configuration]]), or, with none, over what's stored and free space
 together, so the disk's other uses count only as they take free space.
 `c` is 1 at half full, 9 at 90% and 99 at 99%,

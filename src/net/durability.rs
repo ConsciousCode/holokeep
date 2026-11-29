@@ -520,7 +520,7 @@ pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, ad
 }
 
 /// Where this node would keep a block it's sent: its own volume, with
-/// the room under its target, if it has one, and the account's quota;
+/// the room under its capacity, if it has one, and the account's quota;
 /// and how full it is.
 pub fn offered(catalog: &Catalog, space: &super::trim::Space) -> Result<Offer> {
     let mut offer = catalog.offer()?;
