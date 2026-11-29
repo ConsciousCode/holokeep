@@ -172,7 +172,7 @@ fn here(c: &str, s: &str, t: &str) -> String {
 /// now: they're only made again if not, since that's a write, and makes
 /// every connection prepare what it had again.
 fn views_current(db: &Db, views: &str) -> Result<bool> {
-    for name in ["tags", "anchor_values", "anchor_values_any", "anchor_history", "anchor_history_any"] {
+    for name in ["tags", "anchor_values", "anchor_values_any", "anchor_history_sets", "anchor_history_views", "anchor_history", "anchor_history_any_sets", "anchor_history_any_views", "anchor_history_any"] {
         let start = format!("CREATE VIEW {name} ");
         let wanted = views.find(&start).and_then(|at| views.get(at..)).and_then(|rest| rest.split(';').next());
         let kept: Option<String> = db.conn().query_row("SELECT sql FROM sqlite_schema WHERE type = 'view' AND name = ?1", [name], |row| row.get(0)).optional()?;
@@ -270,6 +270,10 @@ fn views() -> String {
          DROP VIEW IF EXISTS anchor_values_any;
          DROP VIEW IF EXISTS anchor_history;
          DROP VIEW IF EXISTS anchor_history_any;
+         DROP VIEW IF EXISTS anchor_history_sets;
+         DROP VIEW IF EXISTS anchor_history_views;
+         DROP VIEW IF EXISTS anchor_history_any_sets;
+         DROP VIEW IF EXISTS anchor_history_any_views;
          -- Every block's tags that count for the acting user. A simple
          -- tag's name is its identity digest, after the multihash's code
          -- and length varint (one byte, or two from 128).
@@ -288,24 +292,31 @@ fn views() -> String {
          -- Everything an anchor's been: what's referenced, as it's the
          -- anchor's history, till the sets saying so are tombed. For the
          -- acting user, what counts in any view of it they may read, and
-         -- in each view of it linked to here, as that view.
-         CREATE VIEW anchor_history (anchor, value) AS
+         -- in each view of it linked to here, as that view. Each half is a
+         -- view of its own, as SQLite can't look a value up in a union
+         -- joined to something else, a walk up through history, without
+         -- working all of it out first: such a walk joins each half.
+         CREATE VIEW anchor_history_sets (anchor, value) AS
              SELECT t.target, s.value FROM set_claims s
              JOIN claims c ON c.id = s.id JOIN claim_targets t ON t.claim = c.id
              WHERE {LIVE} OR (acting_user() IS NOT NULL AND ({mine} OR EXISTS (
-                 SELECT 1 FROM anchor_access ar WHERE ar.anchor = t.target AND ar.user = {acting} AND ar.command = 'read' AND {read})))
-             UNION ALL
+                 SELECT 1 FROM anchor_access ar WHERE ar.anchor = t.target AND ar.user = {acting} AND ar.command = 'read' AND {read})));
+         CREATE VIEW anchor_history_views (anchor, value) AS
              SELECT v.view, s.value FROM anchor_views v
              JOIN claim_targets t ON t.target = v.anchor JOIN claims c ON c.id = t.claim JOIN set_claims s ON s.id = c.id
              WHERE (acting_user() IS NULL OR {readable}) AND {viewed};
-         CREATE VIEW anchor_history_any (anchor, value) AS
+         CREATE VIEW anchor_history (anchor, value) AS
+             SELECT anchor, value FROM anchor_history_sets UNION ALL SELECT anchor, value FROM anchor_history_views;
+         CREATE VIEW anchor_history_any_sets (anchor, value) AS
              SELECT t.target, s.value FROM set_claims s
              JOIN claims c ON c.id = s.id JOIN claim_targets t ON t.claim = c.id
-             WHERE {LIVE_ANY}
-             UNION ALL
+             WHERE {LIVE_ANY};
+         CREATE VIEW anchor_history_any_views (anchor, value) AS
              SELECT v.view, s.value FROM anchor_views v
              JOIN claim_targets t ON t.target = v.anchor JOIN claims c ON c.id = t.claim JOIN set_claims s ON s.id = c.id
-             WHERE {viewed};",
+             WHERE {viewed};
+         CREATE VIEW anchor_history_any (anchor, value) AS
+             SELECT anchor, value FROM anchor_history_any_sets UNION ALL SELECT anchor, value FROM anchor_history_any_views;",
         acting = acting!(),
         mine = mine,
         read = in_view("c", "s", "t", "ar.owner"),

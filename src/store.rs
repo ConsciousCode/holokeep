@@ -713,6 +713,17 @@ fn up_by_links(on: &str) -> String {
     )
 }
 
+/// The step up a walk through what anchors were takes: to each anchor a
+/// value reached was, in `anchors` (`anchor_history` or
+/// `anchor_history_any`), by each half of it, as the database works out all of a
+/// union joined to the walk before looking in it.
+fn up_by_history(anchors: &str, on: &str) -> String {
+    format!(
+        "UNION SELECT a.anchor FROM {anchors}_sets a JOIN up ON a.value = up.id WHERE {on}
+         UNION SELECT a.anchor FROM {anchors}_views a JOIN up ON a.value = up.id WHERE {on}"
+    )
+}
+
 fn held_since() -> i64 {
     i64::try_from(now().saturating_sub(HOLDING.as_secs())).unwrap_or(i64::MAX)
 }
@@ -3087,7 +3098,7 @@ impl Catalog {
                 "WITH RECURSIVE up (id) AS (
                      SELECT id FROM multihashes WHERE multihash = ?1
                      {links}
-                     UNION SELECT a.anchor FROM anchor_history a JOIN up ON a.value = up.id WHERE NOT {kept}
+                     {history}
                  )
                  SELECT max(coalesce(k.copies, ?2)) FROM up
                  JOIN claim_targets t ON t.target = up.id
@@ -3095,6 +3106,7 @@ impl Catalog {
                  LEFT JOIN keep_copies k ON k.claim = c.id
                  WHERE c.kind = 'keep' AND {live}",
                 links = up_by_links(&format!("NOT {kept}")),
+                history = up_by_history("anchor_history", &format!("NOT {kept}")),
             ))?
             .query_row(params![key.to_bytes(), i64::try_from(default).unwrap_or(i64::MAX)], |row| row.get(0))?;
         Ok(most.map(|most| usize::try_from(most).unwrap_or(default)))
@@ -3109,13 +3121,14 @@ impl Catalog {
                 "WITH RECURSIVE up (id) AS (
                      SELECT id FROM multihashes WHERE multihash = ?1
                      {links}
-                     UNION SELECT a.anchor FROM {anchors} a JOIN up ON a.value = up.id
+                     {history}
                  )
                  SELECT 1 FROM up
                  JOIN claim_targets t ON t.target = up.id
                  JOIN claims c ON c.id = t.claim
                  WHERE c.kind = 'keep' AND {live} LIMIT 1",
                 links = up_by_links("1"),
+                history = up_by_history(anchors, "1"),
             ))?
             .exists([key.to_bytes()])?)
     }
@@ -3170,7 +3183,7 @@ impl Catalog {
                 "WITH RECURSIVE up (id) AS (
                      SELECT id FROM multihashes WHERE multihash = ?1
                      {links}
-                     UNION SELECT a.anchor FROM anchor_history a JOIN up ON a.value = up.id
+                     {history}
                  )
                  SELECT 1 FROM up
                  JOIN set_claims s ON s.value = up.id JOIN claims c ON c.id = s.id JOIN claim_targets t ON t.claim = c.id
@@ -3179,6 +3192,7 @@ impl Catalog {
                  WHERE {} LIMIT 1",
                 claims::in_view("c", "s", "t", "ar.owner"),
                 links = up_by_links("1"),
+                history = up_by_history("anchor_history", "1"),
             ))?
             .exists([key.to_bytes()])?)
     }
@@ -3195,13 +3209,14 @@ impl Catalog {
                 "WITH RECURSIVE up (id) AS (
                      SELECT id FROM multihashes WHERE multihash = ?1
                      {links}
-                     UNION SELECT a.anchor FROM anchor_history a JOIN up ON a.value = up.id
+                     {history}
                  )
                  SELECT 1 FROM up
                  JOIN set_claims s ON s.value = up.id JOIN claims c ON c.id = s.id JOIN claim_targets t ON t.claim = c.id
                  WHERE {} LIMIT 1",
                 claims::shared_with("c", "s", "t", "(SELECT id FROM multihashes WHERE multihash = ?2)"),
                 links = up_by_links("1"),
+                history = up_by_history("anchor_history", "1"),
             ))?
             .exists(params![key.to_bytes(), guest.multihash().to_bytes()])?)
     }

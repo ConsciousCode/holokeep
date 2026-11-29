@@ -176,6 +176,15 @@ works. This is what neither says.
 - **Whole-file CIDs** (kept files, `Same` claims) bridge DASL/ATproto
   blobs to UnixFS, so a whole-file CID can be fetched as blocks verified
   one at a time rather than from a central blob server.
+- **SQLite and unions**: a `UNION ALL` view joined to anything (a
+  recursive walk's `JOIN up ON a.value = up.id`) is worked out whole,
+  then looked in through a throwaway index: the history views took 74 ms
+  a walk whatever its size, which kept the daemon at 100% CPU through
+  trims (found 2026-11-29). So each history view has halves of its own
+  (`anchor_history_sets`, `_views`), and walks join each
+  (`up_by_history`). A constant (`a.value = ?1`) is pushed in fine.
+  Check a new walk with `EXPLAIN QUERY PLAN` on a copy of the real repo
+  for `AUTOMATIC` indexes or a `SCAN` of a big table.
 - **Transactions** need only be as big as keeps states valid; batch for
   performance, not by reflex.
 - **History is a reference**: letting go of an anchor's past is always
