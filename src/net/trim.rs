@@ -8,8 +8,11 @@
 //! tombs).
 //!
 //! A copy here is worth what it adds to its block's copies, one for each
-//! member holding one, weighed as `balance` says, and space costs the odds of this node's being
-//! full, the copy included; one worth less than its space is let go of.
+//! member holding one, weighed as `balance` says, and what it's used here
+//! (`store::uses`), which doesn't fall however many copies there are, so
+//! what's used is kept as a cache. Space costs the odds of this node's
+//! being full, the copy included; one worth less than its space is let
+//! go of.
 //! So there's no line at which trimming starts: as a node fills, the
 //! copies past what blocks want go first, then more, but never the last
 //! copy of anything.
@@ -191,14 +194,16 @@ struct Candidate {
     refused: bool,
     /// What its copies are worth.
     worth: Worth,
+    /// What it's worth here for being used here, `ℓ`.
+    used: f64,
     /// The member it's handed to, and how many copies there were before,
     /// which there must be once that member's kept it.
     to: Option<(PeerId, usize)>,
 }
 
 impl Candidate {
-    const fn new(mine: Vec<Replica>, staying: Vec<Replica>, worth: Worth) -> Self {
-        Self { mine, staying, granted: BTreeMap::new(), refused: false, worth, to: None }
+    const fn new(mine: Vec<Replica>, staying: Vec<Replica>, worth: Worth, used: f64) -> Self {
+        Self { mine, staying, granted: BTreeMap::new(), refused: false, worth, used, to: None }
     }
 
     /// How many copies there are with those here: this node's one, and
@@ -214,9 +219,10 @@ impl Candidate {
         holders(std::iter::once(self.staying.as_slice()).chain(self.granted.values().map(Vec::as_slice)))
     }
 
-    /// Whether the copies here are worth less than their space costs.
+    /// Whether the copies here are worth less than their space costs:
+    /// what they add to its copies, and what it's used here.
     fn goes(&self, cost: f64) -> bool {
-        worth_here(self.worth, self.without(), self.now()) < cost
+        worth_here(self.worth, self.without(), self.now()) + self.used < cost
     }
 
     /// Whether what's left would be `copies` copies.
@@ -283,7 +289,7 @@ impl Trim {
             let sighted: Vec<Replica> = sightings.of(key.as_ref())?.into_iter().filter(|(peer, _)| peers.contains(peer)).map(|(_, replica)| replica).collect();
             let worth = scales.worth(catalog.copies_wanted(key.as_ref(), scales.copies)?.unwrap_or(scales.copies));
             // As sightings have it, till members say
-            let mut seen = Candidate::new(mine, staying.iter().chain(&sighted).cloned().collect(), worth);
+            let mut seen = Candidate::new(mine, staying.iter().chain(&sighted).cloned().collect(), worth, catalog.use_value(key.as_ref())?);
             if seen.goes(scales.cost) && (hand_off || seen.enough(1)) {
                 seen.staying = staying;
                 trim.candidates.insert(bytes, seen);
@@ -493,6 +499,17 @@ mod tests {
         assert!((worth_here(worth, 2, 3) - 0.1).abs() < 1e-12);
         assert!((worth_here(worth, 0, 1) - 10.0).abs() < 1e-9, "the last copy");
         assert!((worth_here(worth, 1, 3) - 1.1).abs() < 1e-12, "two volumes here, each a failure");
+    }
+
+    #[test]
+    fn what_a_copy_is_used_here_keeps_it_till_space_costs_more() {
+        let worth = Worth { n: 2, q: 0.1 };
+        let replica = |label: u8| Replica { label: vec![label], risks: Vec::new() };
+        let idle = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, 0.0);
+        let used = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, 1.5);
+        assert!(idle.goes(1.0), "a third copy, worth 0.1, at half full");
+        assert!(!used.goes(1.0), "read about once and a half a ttl");
+        assert!(used.goes(2.0), "but not past two thirds full");
     }
 
     #[test]

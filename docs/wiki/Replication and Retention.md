@@ -122,12 +122,18 @@ rendezvous order, so the lowest-ranked goes first. What's let go is
 announced (`dropped`), and members forget their sightings and audit it
 soon.
 
+A leaf read here, through a mount or `hk cat`, is worth what it saves
+fetching it again besides what its copy adds to durability, so what's
+used here is kept as a cache however many copies there are (see
+[[Replication as a Balance#Local value]]).
+
 What's looked at first is what's been used least lately: each trim takes
 a random sample twice its size and looks at the half least used, by when
 each block was last served to a member or to Amino, or fetched. So what
-a node holds settles into what's wanted of it, as a cache's does, with
-no age to set. Uses are remembered in memory only, so after a restart
-everything's as unused as everything else till it's used again.
+a node holds settles into what's wanted of it, with no age to set. This
+order is remembered in memory only, so after a restart everything's as
+unused as everything else till it's used again; it says only what's
+looked at first, not what anything's worth.
 
 A node's `target` (`--target`, or `target` in [[Configuration]]) is the
 most it means to keep: how full it is is what's stored over that, and
@@ -148,7 +154,8 @@ holding none, and goes once that member says it kept it, so there are as
 many copies as before: blocks move to emptier members whole, and a last copy moves to
 one rather than staying where space is dear, or stays if none will take
 it. Each trim hands off about 64 MiB. `hk node trim`, run by hand,
-hands nothing off, letting go only of what can go now.
+hands nothing off, letting go only of what can go now, weighed by what's
+stored as it's run.
 
 ## Lost blocks
 

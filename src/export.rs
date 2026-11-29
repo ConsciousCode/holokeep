@@ -67,16 +67,20 @@ impl Fetch for Catalog {
             Err(crate::store::Error::Corrupt(_) | crate::store::Error::Stale(_) | crate::store::Error::Missing(_)) => self.get_block(cid),
             got => got,
         };
-        match got {
-            Ok(Some(block)) => Ok(block.into_data().into_vec()),
+        let block = match got {
+            Ok(Some(block)) => block,
             Ok(None) if self.fetch_missing(std::slice::from_ref(cid)) => match self.get_block(cid) {
-                Ok(Some(block)) => Ok(block.into_data().into_vec()),
-                Ok(None) => Err(missing()),
-                Err(e) => Err(io::Error::other(e)),
+                Ok(Some(block)) => block,
+                Ok(None) => return Err(missing()),
+                Err(e) => return Err(io::Error::other(e)),
             },
-            Ok(None) => Err(missing()),
-            Err(e) => Err(io::Error::other(e)),
-        }
+            Ok(None) => return Err(missing()),
+            Err(e) => return Err(io::Error::other(e)),
+        };
+        // Read for this node's own ends: serving members and Amino read
+        // round this
+        self.note_use(cid);
+        Ok(block.into_data().into_vec())
     }
 
     /// One whose root is here, if any is: so a whole CID is read through

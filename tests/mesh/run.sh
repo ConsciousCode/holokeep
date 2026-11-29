@@ -946,6 +946,35 @@ scenario_several() {
     wait_for "ezra to shut the roamer out" sh_on ezra "! hk node peers | grep -q '^$peer	'"
 }
 
+# What's read on a member is kept there as a cache, past what durability
+# alone is worth: a member with little room, its own two files fetched by
+# one and two too, keeps the one it's read and lets go of the other. Its
+# target's small from the start, so copies spare elsewhere stop being
+# worth taking at once, and the two files put space at about 0.6: over a
+# third copy's 0.1, under that and a use's 1
+scenario_cache() {
+    local read unread
+    machine cache
+    invite one cache
+    node_up cache --target 600K
+    sh_on cache 'head -c 100000 /dev/urandom > /tmp/read && head -c 100000 /dev/urandom > /tmp/unread'
+    read=$(sh_on cache 'hk add -q /tmp/read | tail -1')
+    unread=$(sh_on cache 'hk add -q /tmp/unread | tail -1')
+    [ "$(sh_on cache "hk cat $read | sha256sum")" = "$(sh_on cache 'sha256sum < /tmp/read')" ] || fail "cache can't read its file"
+    for node in one two; do
+        on "$node" hk dag fetch "$read" >/dev/null || fail "$node couldn't fetch cache's read file"
+        on "$node" hk dag fetch "$unread" >/dev/null || fail "$node couldn't fetch cache's unread file"
+    done
+    # Trim goes by what's sighted, as the trickle would have it in time
+    for cid in "$read" "$unread"; do
+        on cache hk dag health --ask-all "$cid" >/dev/null || fail "cache couldn't ask who holds $cid"
+    done
+    on cache hk node trim >/dev/null || fail "cache couldn't trim"
+    ! on cache hk block get "$unread" >/dev/null 2>&1 || fail "cache kept what it never read: $(on cache hk node status | grep '^full')"
+    on cache hk block get "$read" >/dev/null 2>&1 || fail "cache let go of what it read: $(on cache hk node status | grep '^full')"
+    node_down cache
+}
+
 # --- Main ----------------------------------------------------------------
 
 say "building hk and the machine image"
@@ -963,7 +992,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

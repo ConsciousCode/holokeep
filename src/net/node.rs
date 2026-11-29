@@ -1701,8 +1701,9 @@ impl Node {
     /// Under pressure, let go of a sample of what's here, handing off what
     /// isn't spare: the half least used lately of twice as many as a batch,
     /// so what's held settles into what's wanted. Or, when asked, of
-    /// whatever's spare of everything.
+    /// whatever's spare of everything. Weighed by what's stored now.
     pub fn trim_some(&mut self, copies: usize, all: bool) -> Result<TrimId> {
+        self.measure()?;
         let keys = if all { self.catalog.keys()? } else { super::recent::least_used(self.catalog.sample(trim::BATCH.saturating_mul(2))?, trim::BATCH) };
         self.trim(copies, &keys, !all)
     }

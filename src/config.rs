@@ -36,6 +36,10 @@ pub const FILE: &str = "config.toml";
 /// The copies a block settles at, members half full, unless said.
 pub const COPIES: usize = 2;
 
+/// How long a sighting's believed by default, and so how long a member
+/// may be away: `ttl`.
+pub const TTL: Duration = Duration::from_hours(24 * 7);
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {

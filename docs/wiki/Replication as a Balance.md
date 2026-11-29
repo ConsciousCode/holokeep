@@ -2,9 +2,8 @@ How replication weighs a copy: a block's copies settle where the value
 of one more copy meets the cost of the space it takes, rather than at a
 count set in advance. Space spare is filled with copies, and given back
 as it's needed. How copies are found, sent and let go of is in
-[[Replication and Retention]]. Estimating `q` and local value aren't
-built yet: `q` is what `copy-loss` says, 0.1 by default, and a copy's
-worth only its durability.
+[[Replication and Retention]]. Estimating `q` isn't built yet: `q` is
+what `copy-loss` says, 0.1 by default.
 
 ## Cost
 
@@ -136,8 +135,6 @@ handed to the emptier node first, as a trim hands off now.
 
 ## Local value
 
-**Not yet implemented.**
-
 A copy is worth something to the node holding it besides durability:
 what it saves that node fetching it, `ℓ`. Its value here is
 
@@ -154,8 +151,27 @@ counts towards durability. How a block counts is for the store it's in
   linked to anything held, as now, for backrefs and queries to be
   answered here: it's always worth keeping, whatever the block.
 - **Leaves** (raw blocks, the sharded store) are worth what they're
-  used: `ℓ` is the uses of the block here within the window, so a block
-  used once a week is worth a copy at half full.
+  used: `ℓ` is the uses of the block here, each fading by `e` over the
+  `ttl`, so a block read at a steady rate is worth about how many times
+  it's read in a `ttl`. One read once a `ttl` (a week, by default) is
+  worth keeping till the node's half full, one read daily till it's
+  seven eighths full, and nothing's kept once space costs more.
+
+A use is a leaf read here for this node's own ends: through a mount,
+`hk cat` or `hk get`, a CAR exported, the gateway. What's read to serve
+a member or Amino, or to audit, isn't one: serving members is what
+durability already counts, and what Amino's peers want of a node is
+another kind of value, for later. A leaf read again within a minute of
+its last use counted isn't used again, so a file read twice at once is
+one use of each of its leaves.
+
+Uses are kept in the catalog's database, one row a leaf (`uses`: its
+count, as of when it was last used), and only for leaves held here: a
+leaf's row goes with its last copy here, and one brought back starts
+again. Reads note them in memory, written every few seconds and as the
+catalog's closed, never waiting for another writer: what can't be
+written now is written next time. They're never sent to members, who
+have no use for them.
 
 ## Cases worth knowing
 
@@ -177,9 +193,10 @@ counts towards durability. How a block counts is for the store it's in
   be part of several, so it would be carried with the work as context
   (a table of placements and blocks, or with an advert), not worked out
   from links. To be argued on its own.
-- **`ℓ`'s rate of exchange**: what a use is worth against space. A use a
-  window for a copy at half full is a start; the cost of fetching, as
-  measured, may say better.
+- **`ℓ`'s rate of exchange**: a use a `ttl` is worth a copy at half
+  full. The cost of fetching, as measured, may say better: a block a
+  member on the same network has is cheaper to do without than one only
+  a gateway across the world has.
 - **Many nodes.** Weighted rendezvous takes a hash per candidate, and
   adverts go to every member, each answering. For thousands of nodes,
   a block's candidates would be the few nearest it by hash, found
@@ -187,4 +204,4 @@ counts towards durability. How a block counts is for the store it's in
   are the same among those.
 
 Source: `src/balance.rs`, with its use in `src/net/durability.rs` and
-`src/net/trim.rs`.
+`src/net/trim.rs`; `src/store/uses.rs` for local value.

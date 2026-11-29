@@ -59,7 +59,7 @@ pub(crate) const ADVERT_BATCH: usize = 512;
 const BUDGET: usize = 4 << 20;
 
 /// How long a copy sighted on another node is believed in.
-pub const TTL: Duration = Duration::from_hours(24 * 7);
+pub const TTL: Duration = crate::config::TTL;
 
 /// Blocks a holder believes short, each with the copies it holds.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

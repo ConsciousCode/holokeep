@@ -124,7 +124,18 @@ works. This is what neither says.
   reported, as in the in-memory node tests) costs 1, so `copies` acts
   as a count there. Not built: estimating `q` from losses (Beta prior
   `(lost+1)/(seen+10)` over the `TTL` window, `copy-loss` then fixing it
-  till removed, a reset), and local value `ℓ(node, store, block)`.
+  till removed, a reset); the user doubts it's worth it, losses being
+  rare and catastrophic. Local value `ℓ` (built 2026-11-28) is one
+  `uses` table in the catalog's database, not one per store (the user
+  worried about many coupled tables): a fading count per leaf, `ttl` its
+  life, so it's in uses per `ttl` and a copy's worth `+ ℓ` against cost
+  with no rate to set. Counted in `impl Fetch for Catalog` only, which
+  the mesh's serving and audits go round (`get_block`/`read_block`);
+  Amino serving isn't a use, by the user's choice for now. A row goes
+  with the leaf's last copy (`forget_links`), never kept to remember
+  popularity: the user's call, as a block moved off can't have been that
+  popular for the space. `recent.rs` is something else: the daemon's
+  in-memory order of what trim looks at first.
   Pinned for its own debate: placement units (rendezvous on what a
   block was placed as part of). `ttl` (built 2026-11-28) is how long
   a sighting's believed, so how long a member may be away: intent about

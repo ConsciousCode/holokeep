@@ -898,7 +898,6 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             },
             () = tokio::time::sleep_until(pressure) => {
                 if !node.trimming() && !node.connected().is_empty() {
-                    node.measure()?;
                     unless_busy(node.trim_some(copies, false).map(drop), "trimming")?;
                 }
                 pressure = later(PRESSURE);

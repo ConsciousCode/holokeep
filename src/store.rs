@@ -45,6 +45,7 @@ pub mod overlay;
 mod raw;
 mod shards;
 mod unixfs;
+pub mod uses;
 mod volume;
 
 pub use claims::{Account, ClaimStore, Signed};
@@ -243,7 +244,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 9;
+pub const SCHEMA: i64 = 10;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -533,6 +534,8 @@ pub struct Catalog {
     /// While serving a user of the mesh this doesn't host, as a guest: who,
     /// and the claims shared with them, by multihash (see `as_guest`).
     guest: Option<(Link, std::collections::HashSet<Vec<u8>>)>,
+    /// Leaves read here for this node's own ends, not yet written.
+    uses: std::cell::RefCell<uses::Uses>,
 }
 
 /// Asks a running node to fetch blocks, just them, saying whether it
@@ -734,6 +737,14 @@ const KEPT_ROOTS: &str = "kept files are the same as their roots";
 /// Public claims made before what's public was kept by unit, built so.
 const PUBLIC_UNITS: &str = "what's public is kept by unit";
 
+/// Uses noted are written as the catalog's let go of, if they can be at
+/// once.
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        let _ = self.write_uses();
+    }
+}
+
 impl Catalog {
     /// Open a repo directory with the standard stores, attach whichever
     /// other volumes are where they were last seen, and catch up with
@@ -744,6 +755,10 @@ impl Catalog {
         let db = Db::open(&path)?;
         let shards = ShardStore::open(db.clone(), &dir.join("shards"))?;
         let mut catalog = Self::with_shards(db, Some(shards))?;
+        // Uses fade over the ttl the repo's configured with; a config that
+        // won't read is said so by whatever reads it for itself
+        let ttl = crate::config::Config::load(dir).ok().and_then(|config| config.node.ttl).unwrap_or(crate::config::TTL);
+        catalog.uses = std::cell::RefCell::new(uses::Uses::new(ttl));
         catalog.locate(0, &path)?;
         catalog.attach_known()?;
         catalog.catch_up_if_free()?;
@@ -1568,7 +1583,7 @@ impl Catalog {
         if let Some(&(v, s)) = placement.iter().find(|&&(v, s)| volumes.get(v).is_none_or(|volume| volume.stores().get(s).is_none())) {
             return Err(Error::UnknownStore(format!("volume {v}, store {s}")));
         }
-        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None };
+        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)) };
         for volume in volumes {
             catalog.attach(volume)?;
         }
@@ -1628,6 +1643,7 @@ impl Catalog {
              );",
         )?;
         db.conn().execute_batch(volume::BLOCK_CIDS)?;
+        db.conn().execute_batch(uses::SCHEMA)?;
         let fresh = !db.conn().prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'holdings'")?.exists([])?;
         db.conn().execute_batch(
             "-- Which of the host's accounts put each block here, by uid, and
@@ -2093,10 +2109,12 @@ impl Catalog {
         Ok(removed)
     }
 
-    /// Forget the links read from a block, if it's nowhere any more.
+    /// Forget the links read from a block, and its uses, if it's nowhere
+    /// any more.
     fn forget_links(&self, id: Id) -> Result<()> {
         let conn = self.db.conn();
         if !conn.prepare_cached("SELECT 1 FROM blocks WHERE block = ?1")?.exists([id])? {
+            uses::forget(&self.db, id)?;
             conn.prepare_cached("DELETE FROM refs WHERE source = ?1")?.execute([id])?;
         }
         Ok(())
@@ -2242,6 +2260,35 @@ impl Catalog {
     /// Whether this node could let go of its own copies of a block.
     pub fn can_drop(&self, key: Key<'_>) -> Result<bool> {
         Ok(self.droppable(key)?.is_some())
+    }
+
+    /// Note a leaf read for this node's own ends (see `uses`), writing
+    /// what's noted if it's been a while.
+    pub fn note_use(&self, cid: &Link) {
+        if cid.codec() != crate::cid::RAW_CODEC || cid.hashcode() == IDENTITY {
+            return;
+        }
+        let mut uses = self.uses.borrow_mut();
+        uses.note(cid.multihash().to_bytes());
+        if uses.due() {
+            // Uses are worth keeping, not failing a read for
+            let _ = uses.flush(&self.db);
+        }
+    }
+
+    /// Write the uses noted, if nothing else is writing.
+    pub fn write_uses(&self) -> Result<()> {
+        self.uses.borrow_mut().flush(&self.db)
+    }
+
+    /// What a block's worth here for being used here, `ℓ`: about how many
+    /// times it's read in a ttl, lately.
+    pub fn use_value(&self, key: Key<'_>) -> Result<f64> {
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(0.0);
+        };
+        let life = self.uses.borrow().life();
+        uses::value(&self.db, id, life)
     }
 
     /// Let go of a leaf's copies in the repo's own volumes, returning the
@@ -4222,6 +4269,7 @@ impl Catalog {
                 }
             }
             self.index_mount_points()?;
+            conn.execute_batch("DELETE FROM uses WHERE block NOT IN (SELECT block FROM blocks);")?;
             Ok(count)
         })
     }
