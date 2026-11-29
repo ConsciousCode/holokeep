@@ -137,8 +137,24 @@ works. This is what neither says.
   popular for the space. The same count orders what trim looks at
   first; `recent.rs`, an in-memory order by what was served to members
   or Amino, was folded into it (the user prefers fewer moving parts,
-  reusing what's there). Amino demand as a value of its own is still to
-  be discussed with the user.
+  reusing what's there).
+- **The public: pull, not push** (the user's principle, 2026-11-28).
+  The private mesh pushes (durability is intent: "I never want to lose
+  this"); Amino pulls (peers ask). So Amino demand is counted where
+  it's served and never shared across the mesh: popular at miny says
+  nothing of theseus. It spreads only by pulling (phase two's relayed
+  wants). No term for a block's scarcity on Amino, and no asking who
+  provides it: network health is a civic duty, any one block's isn't
+  (the categorical imperative: if it's worth keeping, someone keeps it),
+  save what the user wants for themselves. *Credit* (the user's word, as
+  *value* is for copies) is what a peer's worth when it asks, a Beta
+  posterior in bytes given against taken (`net/credit.rs`), whose prior
+  is `cooperative`. What's served is `served` in `uses`, by credit,
+  apart from `ℓ`. `cooperative` (the user's name; "neighborly" was
+  internal jargon) is to be the share of `capacity` (once `target`)
+  given to the public, taken out of it, not on top: how a block counts
+  against that share is for the wiki to settle first. Capacity is to be
+  per volume, with placement.
   Pinned for its own debate: placement units (rendezvous on what a
   block was placed as part of). `ttl` (built 2026-11-28) is how long
   a sighting's believed, so how long a member may be away: intent about
