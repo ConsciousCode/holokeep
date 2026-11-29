@@ -73,12 +73,42 @@ a peer that gives as much as it takes asks for daily, about 3.5, till
 it's seven ninths full. It's the same rate of exchange as `ℓ`: a use a
 `ttl` is worth a copy at half full.
 
+## How long it's held
+
+What's fetched from Amino and nothing keeps is held a `ttl` from when
+it was fetched (`holdings`), then condemned and collected. Asking for
+a leaf holds it from collection too, by a lease kept with it in `uses`:
+
+```
+lease = max(lease, now + credit × ttl)
+```
+
+A request sets the lease to its asker's credit's worth of time from
+now, if that's later than it is; it never adds to it. A stranger at
+the default buys about 17 hours, a peer giving as much as it takes
+about half a week, one that only gives about a week, as the user's own
+fetch does: the user asks with a credit of one. A burst of requests,
+or a hundred strangers made up for it, buys no more than one does; to
+hold a leaf longer, it has to be asked for again before the lease runs
+out. Collection passes over a leaf whose lease hasn't; once it has,
+what nothing keeps goes, as before.
+
+Only what's served can be leased: something fetched `--private` isn't
+served, and asking for what isn't here leases nothing (fetching for
+others is relayed wants, later). The lease is apart from `holdings`,
+which is also whose repo a block is in, and so what they may read.
+
+The lease is how lately a leaf's been asked for, `served` how much: a
+leaf leased is still weighed by `served` against `c_public` in the
+share, and space lets go of the least asked for first.
+
 ## What it guards against
 
 - **Demand made up.** Peer ids cost nothing, so a stranger's weight is
   low, and the most made-up demand can hold is the share: it can't
   crowd out the node's own copies or its cache, only other public
-  leaves.
+  leaves. It can't hold a leaf long either: a lease is set, not added
+  to.
 - **Probing what's kept.** Whether a leaf is still here says less of the
   user once keeping it can be the public's doing too, so the share
   shouldn't be too small to matter. Flooding demand to see what's let go
@@ -88,13 +118,6 @@ it's seven ninths full. It's the same rate of exchange as `ℓ`: a use a
 
 ## Not decided
 
-- **Collection.** What's fetched from Amino and nothing keeps is held
-  for a week (`holdings`) and then condemned and collected, whatever the
-  public wants of it. The share would mean nothing for it unless
-  collection passes over what's held for the public, leaving it to the
-  share's cost. Which it should be is open: passing over it makes the
-  share a cache of the public's that only space ends; collecting it
-  keeps "what nothing keeps goes" without exception.
 - **Counting `P`.** Which leaves are the public's changes as costs do;
   a mark in `uses`, set as trim weighs a leaf, would let `P` be summed
   as `S` is, rather than weighing everything again.
