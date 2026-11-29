@@ -203,4 +203,13 @@ transaction, and recorded by name in `migrations (name, at)`:
 |---|---|
 | `mount points link to their anchors` | Index every UnixFS symlink to `/anchors/<anchor>` as a link (in `refs`) to the anchor. |
 
+Which tables and views a database has is numbered, `SCHEMA` in the
+code, kept in the database's `user_version` and raised with every change
+to them. A build finding a higher number won't open the database, since
+making it over as it knows it would break the newer build still reading
+it; it says to use the newer build. `hk --version` says the number a
+build makes, as `holokeep 0.1.0 (schema 10)`. Each number has a repo
+made by the build that raised it in `tests/fixtures/repos`, which every
+later build must still open.
+
 Source: `src/store.rs`, `src/store/`.

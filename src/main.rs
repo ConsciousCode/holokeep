@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 
 use holokeep::{car, claim, dag, export, health, links};
@@ -1163,8 +1163,14 @@ fn say(line: std::fmt::Arguments) {
     }
 }
 
+/// The build's version, and the version of the repo database it makes,
+/// which a repo made by a later build may be past.
+static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{} (schema {})", env!("CARGO_PKG_VERSION"), holokeep::store::SCHEMA));
+
 fn main() {
-    let result = run(Args::parse()).and_then(|()| {
+    let matches = Args::command().version(VERSION.as_str()).get_matches();
+    let args = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let result = run(args).and_then(|()| {
         UNSAID.get().map_or(Ok(()), |e| Err(anyhow::anyhow!("writing to stdout: {e}")))
     });
     if let Err(e) = result {
