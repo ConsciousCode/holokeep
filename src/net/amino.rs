@@ -426,6 +426,8 @@ type Route = (u64, routers::Found);
 pub struct Amino {
     swarm: Swarm<Behaviour>,
     catalog: Catalog,
+    /// What each peer's given and taken, so what it's worth asking.
+    credit: super::credit::Credit,
     control: libp2p_stream::Control,
     /// Bitswap's incoming streams, till the swarm runs and a task of
     /// their own takes them.
@@ -516,9 +518,11 @@ impl Amino {
         let (route, routes) = tokio::sync::mpsc::unbounded_channel();
         let (http, https) = tokio::sync::mpsc::unbounded_channel();
         let (meshed, mesheds) = tokio::sync::mpsc::unbounded_channel();
+        let credit = super::credit::Credit::new(crate::config::COOPERATIVE, catalog.use_life());
         let mut amino = Self {
             swarm,
             catalog,
+            credit,
             control,
             incoming: Some(incoming),
             read,
@@ -882,10 +886,10 @@ impl Amino {
 
     /// Answer what a peer wants: what's served at once, and what isn't had
     /// after the floor.
-    fn answer(&self, peer: PeerId, message: &Message) {
+    fn answer(&mut self, peer: PeerId, message: &Message) {
         let (now, mut later, public) = answers(&self.catalog, message);
         for message in now {
-            self.send(peer, message);
+            self.sent(peer, message);
         }
         // What's public but not here is fetched from the mesh first, if
         // there's one to ask, and answered once it's come or hasn't
@@ -907,15 +911,22 @@ impl Amino {
     /// Answer what was fetched from the mesh for a peer: what's here now
     /// is sent, and what still isn't is said not to be had, at once, as
     /// it's public, so how long it took says nothing private.
-    fn answer_meshed(&self, peer: PeerId, wants: &Message) {
+    fn answer_meshed(&mut self, peer: PeerId, wants: &Message) {
         let (now, mut not_had, still) = answers(&self.catalog, wants);
         for message in now {
-            self.send(peer, message);
+            self.sent(peer, message);
         }
         not_had.presences.extend(still.into_iter().filter(|want| want.send_dont_have).map(|want| (want.cid, Presence::DontHave)));
         if !not_had.is_empty() {
             self.send(peer, not_had);
         }
+    }
+
+    /// Send a peer what it asked for, as taken by it.
+    fn sent(&mut self, peer: PeerId, message: Message) {
+        let bytes = message.blocks.iter().map(|(_, data)| data.len()).fold(0usize, usize::saturating_add);
+        self.credit.took(peer, bytes, Instant::now());
+        self.send(peer, message);
     }
 
     /// Say what isn't had, after the floor of time.
@@ -1182,6 +1193,9 @@ impl Amino {
             let Some(block) = block_of(cid, data) else {
                 continue;
             };
+            if let Some(peer) = from {
+                self.credit.gave(peer, data.len(), now);
+            }
             let version = if matches!(cid, AnyCid::V0(_)) { CidVersion::V0 } else { CidVersion::V1 };
             if self.catalog.put_block(&block, version).is_err() {
                 continue;

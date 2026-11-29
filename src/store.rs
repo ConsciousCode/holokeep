@@ -2281,6 +2281,11 @@ impl Catalog {
         self.uses.borrow_mut().flush(&self.db)
     }
 
+    /// How long a use takes to fade: the ttl the repo's configured with.
+    pub fn use_life(&self) -> std::time::Duration {
+        self.uses.borrow().life()
+    }
+
     /// What a block's worth here for being used here, `ℓ`: about how many
     /// times it's read in a ttl, lately.
     pub fn use_value(&self, key: Key<'_>) -> Result<f64> {

@@ -40,6 +40,10 @@ pub const COPIES: usize = 2;
 /// may be away: `ttl`.
 pub const TTL: Duration = Duration::from_hours(24 * 7);
 
+/// How cooperative a node is with Amino by default: what a stranger's
+/// credit is (see `net::credit`).
+pub const COOPERATIVE: f64 = 0.1;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {

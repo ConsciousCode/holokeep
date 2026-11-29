@@ -235,12 +235,23 @@ dialled, is provided again at the next look, a minute on.
   and a few at random, so what's only served reaches a Kubo node that
   peers this one, or has had blocks of it before.
 - **What the mesh holds**: what's public but not here, as on a member
-  past its target that's let go of it, is fetched from the mesh's
+  past its capacity that's let go of it, is fetched from the mesh's
   members as it's wanted, and served once it's come, or said not to be
   had if it hasn't in 30 s. A block's known to be public while what
   links to it is here, and structure is never trimmed, so a member
   keeping little still serves all the mesh makes public, keeping what's
-  wanted most, by its target. Only the main mesh's members are asked.
+  wanted most, by its capacity. Only the main mesh's members are asked.
+- **Credit**: what a peer's worth when it asks, by what it's given this
+  node against what it's taken, a Beta posterior in bytes,
+  `(given + a) / (given + taken + a + b)`. What's given is blocks wanted
+  of it that came; what's taken, blocks sent it. A peer never seen has
+  the prior, `a / (a + b)`, how cooperative the node is with strangers
+  (0.1), weighing as 1 MiB, so a peer giving 1 MiB is halfway from the
+  prior to what it's shown. Both sides fade by `e` over the `ttl`, so a
+  peer gone quiet drifts back to the prior. Peer ids cost nothing, so a
+  stranger's prior is low. It's held in memory, from the prior again on
+  restart, and the half least heard from are forgotten past 65,536
+  peers.
 - **What isn't served**, private or missing, is said not to be had alike,
   where the asker wants to be told, and only after 50 ms and up to 50 ms
   more at random: how long it takes says nothing of which.
@@ -383,4 +394,4 @@ about this block?" is one lookup. Claims are stored as rows (`claims`,
 with targets in one shared `claim_targets` table), and a tag is a row,
 not a file. The `tags (target, tag, name)` SQL view names simple tags.
 
-Source: `src/claim.rs`, `src/store/claims.rs`.
+Source: `src/claim.rs`, `src/store/claims.rs`; for Amino, `src/net/amino.rs` and `src/net/credit.rs`.

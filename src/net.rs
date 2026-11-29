@@ -12,6 +12,7 @@ pub mod check;
 pub mod clients;
 pub mod clock;
 pub mod collect;
+pub mod credit;
 pub mod durability;
 pub mod grants;
 pub mod hosts;
