@@ -127,13 +127,14 @@ fetching it again besides what its copy adds to durability, so what's
 used here is kept as a cache however many copies there are (see
 [[Replication as a Balance#Local value]]).
 
-What's looked at first is what's been used least lately: each trim takes
-a random sample twice its size and looks at the half least used, by when
-each block was last served to a member or to Amino, or fetched. So what
-a node holds settles into what's wanted of it, with no age to set. This
-order is remembered in memory only, so after a restart everything's as
-unused as everything else till it's used again; it says only what's
-looked at first, not what anything's worth.
+What's looked at first is what's worth least for being used here: each
+trim takes a random sample twice its size and looks at the half used
+least, by that same count, never used first. So what a node holds
+settles into what's wanted of it, with no age to set, and it's
+remembered across restarts. What's served to Amino's peers isn't
+counted, so a node serving the public keeps no more of what they ask
+for than of anything else; that's a value of its own, still to be
+designed.
 
 A node's `target` (`--target`, or `target` in [[Configuration]]) is the
 most it means to keep: how full it is is what's stored over that, and

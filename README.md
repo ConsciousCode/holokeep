@@ -456,7 +456,7 @@ Checklist:
   - [x] A copy's worth to its node as a cache: leaves read here for its own ends (a mount, `hk cat`, the gateway) are worth about how many times they're read in a `ttl`, besides their durability, so what's used is kept till space costs more (checked in the mesh suite's `cache` scenario)
   - [ ] Estimating the chance of losing a copy from what's lost
   - [x] A target of what's kept here, and handing off copies that aren't surplus to members with room before letting go (`hk node run --target`)
-  - [x] Trimming what's used least lately first, so what a node holds under its target settles into what's wanted, as a cache's does; a member with no room isn't chosen to keep anything
+  - [x] Trimming what's used least here first, by the same count as a copy's worth as a cache, so what a node holds under its target settles into what's wanted; a member with no room isn't chosen to keep anything
   - [x] Advertising what's let go of, so sightings of members connected since needn't expire
   - [x] How long a member may be away before its copies are made again elsewhere, as how long sightings last (`ttl` in `config.toml`; `hk node status` says it, checked in the mesh tests)
   - [x] Trimming leaves of kept files: a file goes whole, or is split into blocks of its own once any leaf goes

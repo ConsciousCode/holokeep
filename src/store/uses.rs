@@ -185,6 +185,10 @@ mod tests {
         other.execute_batch("COMMIT").expect("commit");
         catalog.write_uses().expect("write");
         assert!((catalog.use_value(leaf.cid().multihash()).expect("value") - 1.0).abs() < 1e-3, "read again at once, one use");
+        let unread = Block::hash(Cidv1Spec::default(), b"a leaf never read".as_slice().into());
+        catalog.put_block(&unread, CidVersion::V1).expect("put");
+        let owned = |block: &Block| crate::multihash::Multihash::decode(&block.cid().multihash().to_bytes()).expect("multihash");
+        assert_eq!(catalog.least_used(vec![owned(&leaf), owned(&unread)], 1).expect("order"), [owned(&unread)], "what's never used is looked at first");
         assert_eq!(catalog.drop_copies(leaf.cid().multihash()).expect("drop"), Some(6));
         let rows: i64 = catalog.db.conn().query_row("SELECT count(*) FROM uses", [], |row| row.get(0)).expect("count");
         assert_eq!(rows, 0, "uses go with the last copy");

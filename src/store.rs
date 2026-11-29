@@ -2291,6 +2291,14 @@ impl Catalog {
         uses::value(&self.db, id, life)
     }
 
+    /// The `n` of these worth least here for being used here, never used
+    /// first: what trim looks at first.
+    pub fn least_used(&self, keys: Vec<Multihash>, n: usize) -> Result<Vec<Multihash>> {
+        let mut valued = keys.into_iter().map(|key| Ok((self.use_value(key.as_ref())?, key))).collect::<Result<Vec<_>>>()?;
+        valued.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        Ok(valued.into_iter().take(n).map(|(_, key)| key).collect())
+    }
+
     /// Let go of a leaf's copies in the repo's own volumes, returning the
     /// bytes freed, or None if they can't all be let go of. See
     /// `drop_all`.

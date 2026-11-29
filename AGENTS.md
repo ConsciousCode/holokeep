@@ -134,8 +134,11 @@ works. This is what neither says.
   Amino serving isn't a use, by the user's choice for now. A row goes
   with the leaf's last copy (`forget_links`), never kept to remember
   popularity: the user's call, as a block moved off can't have been that
-  popular for the space. `recent.rs` is something else: the daemon's
-  in-memory order of what trim looks at first.
+  popular for the space. The same count orders what trim looks at
+  first; `recent.rs`, an in-memory order by what was served to members
+  or Amino, was folded into it (the user prefers fewer moving parts,
+  reusing what's there). Amino demand as a value of its own is still to
+  be discussed with the user.
   Pinned for its own debate: placement units (rendezvous on what a
   block was placed as part of). `ttl` (built 2026-11-28) is how long
   a sighting's believed, so how long a member may be away: intent about
