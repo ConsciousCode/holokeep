@@ -120,7 +120,16 @@ works. This is what neither says.
   past the first worth 0, so members dropped them and an offline member
   couldn't edit. Which volume a copy goes on is a later, local
   placement policy, and risk classes are out of the balance on
-  purpose. A node whose fill isn't known (no free space
+  purpose. Proposed (2026-11-30, the wiki's "Bits and access"): `k`
+  split into `k_volume` (bits, permanent loss) and `k_node` (access,
+  usually temporary; a cloud volume two nodes mount is one copy, two
+  routes), worth summed so a new node on a new volume is preferred and a
+  second disk is settled for, with no rule saying so (the user's
+  "prefers k_node, settles for k_volume"). Cost per volume, a node
+  offering its best value minus marginal cost, never a summed capacity
+  (it hides a full disk behind an empty one); the public's share stays
+  node-wide. `q_node` measurable from sightings, `q_volume` stays
+  `copy-loss`. To be built with per-volume capacity. A node whose fill isn't known (no free space
   reported, as in the in-memory node tests) costs 1, so `copies` acts
   as a count there. Not built: estimating `q` from losses (Beta prior
   `(lost+1)/(seen+10)` over the `TTL` window, `copy-loss` then fixing it

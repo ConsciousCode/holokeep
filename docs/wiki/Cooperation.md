@@ -174,8 +174,9 @@ first.
 ## Not decided
 
 - **Per volume.** Once `capacity` applies to individual volumes (storage
-  locations), the share would be a share of each volume's capacity, and choosing
-  which volume a public leaf goes on would be part of placement.
+  locations), the share would most likely stay one share of the whole node, with
+  each public leaf going on whichever volume costs least. See
+  [[Replication as a Balance#Bits and access]].
 
 ## Counting it
 

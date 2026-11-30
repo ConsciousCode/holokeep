@@ -76,7 +76,8 @@ members share, such as a network storage device (NAS) that both mount, also coun
 only once.
 
 Which of its volumes a node puts a copy on, and whether a node should hold more
-than one copy, are matters of the node's own placement, to be worked out later.
+than one copy, are matters of the node's own placement, to be worked out later
+(see [[#Bits and access]] for a proposal).
 The risks that volumes share (see [[Replication and Retention#Risks]]) are meant
 for that decision, not for this one. Counting *tolerance* (how many risks must
 fail to lose a block) instead of members would bring risks into this calculation.
@@ -110,6 +111,76 @@ The setting `copy-loss` in [[Configuration]] fixes `q`. While it's set, `q` is
 what it says. If it's removed, the last value becomes the mean of the prior, and
 estimation continues from there. So setting it and then removing it resets the
 estimate.
+
+## Bits and access
+
+**Proposed, not built.** This would replace counting members (see [[#What counts
+as a copy]]) once nodes place copies on particular volumes.
+
+A copy protects against two different losses:
+
+- **Losing the bits.** A volume (a disk, or a cloud bucket) dies, and what was on
+  it is gone for good. This is what `copies` is meant to guard against.
+- **Losing access.** A node is switched off or can't be reached. The bits are
+  still there, but nobody can get at them until it comes back. This is usually
+  temporary, and much more common.
+
+Counting members mixes the two up. A cloud volume that two nodes mount is one
+copy of the bits but two ways to reach them. Two disks in one machine are two
+copies of the bits but only one way to reach them.
+
+So `k` would be two counts. `k_volume` is how many volumes hold the block, and
+`k_node` is how many nodes can reach a copy. A copy's value would be the sum of
+what it adds to each:
+
+```
+v(copy) = q_volume^(k_volume − n)   if its volume doesn't hold the block yet
+        + q_node^(k_node − n)       if its node can't reach the block yet
+```
+
+Here `k_volume` and `k_node` count the new copy too. There's no rule saying which
+kind of copy is preferred. The preference comes from the sum:
+
+- **A copy on a new node, on a new volume**, adds to both counts, so it's worth
+  the most. A block gets these first, for as long as some node can afford one.
+- **A second copy on a node that already holds the block**, on another of its
+  disks, adds only to `k_volume`. It protects the bits but not access, so a block
+  settles for this when no other node will take it.
+- **A node that mounts a shared volume that already holds the block** adds only to
+  `k_node`, and takes no new space. It costs nothing, so it's simply counted.
+
+### Choosing a volume
+
+Each volume has its own cost, `c(p)`, worked out from its own fill and its own
+`capacity`. Adding up a node's volumes into one capacity would hide a full volume
+behind an empty one: a node with one full disk and one empty one would look half
+full, though the empty disk could take a copy at no cost at all.
+
+So a node weighs a copy on each of its volumes, as value minus that volume's cost,
+and offers the best of them. The mesh chooses among nodes in the same way that a
+node chooses among its volumes. A node is then simply a set of volumes that share
+one way of being reached. There's still one offer per block from each node, so
+nothing between nodes changes. When two volumes would add the same value, the
+cheaper one wins. Over time, that spreads copies so that the node's volumes fill
+evenly.
+
+The public's share (see [[Cooperation]]) would stay one share of the whole node.
+Copies held for the public aren't about durability, so it doesn't matter which
+volume they're on beyond what it costs. A public leaf would go on whichever volume
+costs least.
+
+### Two failure rates
+
+`q_volume` and `q_node` shouldn't be the same number, because nodes go offline
+far more often than disks die.
+
+- **`q_volume`** stays `copy-loss`, a stated value. Disk deaths are too rare to
+  estimate well (see [[#Failure rates]]).
+- **`q_node`** could be measured. Nodes going offline is common, and members
+  already watch for it through sightings and the `ttl`. So it could find its own
+  level, with no setting.
+
+`n` would stay one setting for both counts until there's a reason to split it.
 
 ## Adding and dropping
 
@@ -232,9 +303,11 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
 ## Not decided
 
 - **Placement within a node**: which volume a copy goes on, and when a node should
-  hold a second copy, based on the risks its volumes share. A machine with several
-  disks would then behave somewhat like a mirrored array (RAID 1), protecting
-  against disk failures but not against loss of the machine.
+  hold a second copy. [[#Bits and access]] proposes an answer. A machine with
+  several disks would then behave somewhat like a mirrored array (RAID 1),
+  protecting against disk failures but not against loss of the machine. Whether
+  the risks volumes share (see [[Replication and Retention#Risks]]) should also
+  play a part is still open.
 - **Where a block is placed.** Rendezvous hashing could use, instead of the block
   itself, the thing the block was placed as part of (the file made by an `hk add`,
   or a fetched DAG), so that a file's leaves end up together. Since a block may be
