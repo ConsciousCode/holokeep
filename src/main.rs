@@ -646,11 +646,11 @@ struct RunArgs {
     /// As --low-water
     #[arg(long, hide = true, value_parser = holokeep::net::daemon::parse_size)]
     high_water: Option<u64>,
-    /// The most to keep here: space costs the odds of being full of it,
-    /// and copies worth less than their space are let go of (bytes, or
-    /// with K, M, G, T) [default: what's stored and free together]
-    #[arg(long, alias = "target", value_parser = holokeep::net::daemon::parse_size)]
-    capacity: Option<u64>,
+    /// The most to keep on the repo's own volume, over `capacity` under
+    /// [volume.default] in config.toml: bytes, or with K, M, G, T, or a
+    /// share of the room on its filesystem, as 50%
+    #[arg(long, alias = "target", value_parser = holokeep::config::Capacity::parse)]
+    capacity: Option<holokeep::config::Capacity>,
     /// The chance of a copy being lost, which weighs what each copy's
     /// worth [default: 0.1]
     #[arg(long)]
@@ -1683,8 +1683,7 @@ fn unsaid() -> Vec<holokeep::config::Unsaid> {
     vec![
         Unsaid::new("listen", daemon::LISTEN, "where to listen for members (--listen)"),
         Unsaid::new("copies", i64::try_from(holokeep::config::COPIES).unwrap_or(i64::MAX), "the failures to lose a block it settles at, members half full (--copies)"),
-        Unsaid::new("capacity", "50G", "the most to keep on the repo's own volumes, which fullness is of (--capacity); unsaid, they take no copies, and with no volume that has one, the node won't start"),
-        Unsaid::new("cooperative", "10%", "the share of capacity given to what Amino's peers ask for, and what a stranger asking is worth"),
+        Unsaid::new("cooperative", "10%", "the share of every volume's capacity given to what Amino's peers ask for, and what a stranger asking is worth"),
         Unsaid::new("copy-loss", holokeep::balance::PRIOR, "the chance of a copy being lost (--copy-loss)"),
         Unsaid::new("ttl", duration_text(holokeep::net::durability::TTL), "how long a member may be away before its copies are made again"),
         Unsaid::new("collect", true, "collect garbage (--no-collect if false)"),
@@ -2311,6 +2310,10 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     let RunArgs { listen, copies, low_water, high_water, capacity, copy_loss, no_collect, no_lost_scan, shared, clients, door, gateway, amino } = args;
     let config = holokeep::config::Config::load(&place.repo)?;
     let tuned = config.node(&place.mesh);
+    if tuned.capacity.or(tuned.target).is_some() {
+        eprintln!("warning: the repo's own volume's capacity is `capacity` under [volume.default] in config.toml now; [node]'s `capacity` or `target` is read as that, if it's unsaid, till it's moved");
+    }
+    let capacities = holokeep::store::Capacities::of(&config, &tuned, capacity);
     let listen = listen.or(tuned.listen).unwrap_or_else(|| if place.is_main() { daemon::LISTEN } else { "/ip4/0.0.0.0/tcp/0" }.to_owned());
     let clients = clients.or_else(|| tuned.clients.and_then(|clients| clients.at(daemon::LISTEN_CLIENTS)));
     let door = door.or_else(|| tuned.door.and_then(|door| door.at(daemon::LISTEN_DOOR)));
@@ -2343,14 +2346,10 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     if low_water.or(tuned.low_water).or(high_water).or(tuned.high_water).is_some() {
         eprintln!("warning: low-water and high-water no longer do anything: copies are weighed against what space costs, under target if there is one");
     }
-    if tuned.target.is_some() {
-        eprintln!("warning: `target` in config.toml is called `capacity` now; it's read as that till it's renamed");
-    }
-    let capacity = capacity.or(tuned.capacity).or(tuned.target);
     let copy_loss = copy_loss.or(tuned.copy_loss).unwrap_or(holokeep::balance::PRIOR);
     anyhow::ensure!(copy_loss > 0.0 && copy_loss < 1.0, "copy-loss is a chance, between 0 and 1");
     let share = tuned.cooperative.unwrap_or(holokeep::config::COOPERATIVE);
-    let balance = daemon::Balance { capacities: holokeep::store::Capacities::of(&config, capacity), cooperative: share, copy_loss };
+    let balance = daemon::Balance { capacities, cooperative: share, copy_loss };
     let collect = !no_collect && tuned.collect.unwrap_or(true);
     let lost_scan = !no_lost_scan && tuned.lost_scan.unwrap_or(true);
     let shared = shared || tuned.shared.unwrap_or(false);

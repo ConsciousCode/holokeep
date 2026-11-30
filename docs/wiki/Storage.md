@@ -12,7 +12,8 @@ Four terms describe how storage is organized.
   `work/` for the mount's overlays (its uncommitted writes; see [[Mount]]).
 - A **volume** is a place where bytes are stored. It can be the repo's
   database, the repo's shards directory, or another drive or database added
-  with `hk volume`. Each volume carries a random label inside itself (a
+  with `hk volume`. The configuration counts the repo's database and shards
+  as one volume, `default`, with one capacity (see [[Configuration#Volumes]]). Each volume carries a random label inside itself (a
   database row, or a file named `VOLUME`), so any catalog that opens it
   recognizes it as the same volume.
 - A **form** is the way a volume stores a block: UnixFS (IPFS file format)

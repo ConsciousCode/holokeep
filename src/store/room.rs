@@ -1,11 +1,13 @@
 //! Room for leaves: the volumes that take copies, each with the capacity
 //! stated of it, and what space costs on each.
 //!
-//! A volume takes copies only once its capacity is stated, never guessed:
-//! the repo's own volumes, its database and its shards, under the node's
-//! `capacity`, and each volume added with `hk volume add` under
-//! `[volume.<name>] capacity`. Volumes on one filesystem share one fill,
-//! their capacities summed, as the database and the shards do. New
+//! A volume takes copies only once its capacity is stated, never guessed,
+//! as `[volume.<name>] capacity`: the repo's own database and shards are
+//! one volume, `default`, and the rest are added with `hk volume add`. A
+//! capacity is a size, or a share of the room on the volume's filesystem,
+//! which is what's kept there and what's free. Volumes on one filesystem
+//! share one fill, their capacities summed, as the database and the
+//! shards do. New
 //! leaves go on whichever filesystem space costs least on, with the leaf;
 //! structure stays in the repo's own database, where it's queried. With
 //! no capacity stated anywhere, as for a command run with no config,
@@ -18,6 +20,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::balance::Fill;
+use crate::config::Capacity;
 use crate::block::Block;
 use crate::dag::Provenance;
 use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
@@ -27,19 +30,22 @@ use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
 /// repo too, and let go of what's in it.
 const MEASURED: std::time::Duration = std::time::Duration::from_mins(1);
 
-/// The capacities stated: the repo's own volumes', which is the node's
-/// `capacity`, and each other volume's, by name.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The capacities stated: the repo's own volumes', its database and its
+/// shards, as one, and each other volume's, by name.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Capacities {
-    pub own: Option<u64>,
-    pub volumes: BTreeMap<String, u64>,
+    pub own: Option<Capacity>,
+    pub volumes: BTreeMap<String, Capacity>,
 }
 
 impl Capacities {
-    /// As a repo's config states them, the repo's own volumes' as `own`.
-    pub fn of(config: &crate::config::Config, own: Option<u64>) -> Self {
-        let volumes = config.volume.iter().filter_map(|(name, volume)| Some((name.clone(), volume.capacity?))).collect();
-        Self { own, volumes }
+    /// As a repo's config states them, with `[volume.default]` the repo's
+    /// own; unsaid, what a node's `capacity` or `target` once said of
+    /// them. `over` says over the config, as a flag does.
+    pub fn of(config: &crate::config::Config, node: &crate::config::Node, over: Option<Capacity>) -> Self {
+        let mut volumes: BTreeMap<String, Capacity> = config.volume.iter().filter_map(|(name, volume)| Some((name.clone(), volume.capacity?))).collect();
+        let said = volumes.remove(crate::config::DEFAULT_VOLUME);
+        Self { own: over.or(said).or(node.capacity).or(node.target), volumes }
     }
 }
 
@@ -63,7 +69,13 @@ pub struct Filesystem {
     pub names: Vec<String>,
     /// The volumes, by index in the catalog's.
     volumes: Vec<usize>,
-    pub capacity: u64,
+    /// Their capacities: in bytes, and as shares of the room, summed.
+    bytes: u64,
+    share: f64,
+    /// The room on it, what's kept and what's free, as last measured:
+    /// what a share is of. It holds as the volumes fill, each byte kept
+    /// one less free.
+    room_measured: Cell<u64>,
     /// Its device, if it's mounted somewhere: what volumes sharing it are
     /// known by.
     dev: Option<u64>,
@@ -74,6 +86,12 @@ pub struct Filesystem {
 }
 
 impl Filesystem {
+    /// The most to keep here: the sizes stated, and the shares of the room
+    /// as last measured, at most all of it.
+    pub fn capacity(&self) -> u64 {
+        Capacity::Share(self.share.min(1.0)).of(self.room_measured.get()).saturating_add(self.bytes)
+    }
+
     /// What's stored here, as last measured and placed since.
     pub const fn stored(&self) -> u64 {
         self.stored.get()
@@ -88,14 +106,22 @@ impl Filesystem {
     /// the public weren't there, so it costs `(S − P)/(C − S)`.
     pub fn fill(&self) -> Fill {
         let public = self.public().min(self.stored());
-        Fill { stored: self.stored().saturating_sub(public), capacity: self.capacity.saturating_sub(public) }
+        Fill { stored: self.stored().saturating_sub(public), capacity: self.capacity().saturating_sub(public) }
     }
 
     /// The space others may fill: what's under the capacity, and free on
     /// the disk, if that's known.
     pub fn room(&self) -> u64 {
-        let under = self.capacity.saturating_sub(self.stored());
+        let under = self.capacity().saturating_sub(self.stored());
         self.path.as_deref().and_then(free_space).map_or(under, |free| free.min(under))
+    }
+
+    /// Count a volume's capacity in.
+    fn add(&mut self, capacity: Capacity) {
+        match capacity {
+            Capacity::Bytes(bytes) => self.bytes = self.bytes.saturating_add(bytes),
+            Capacity::Share(share) => self.share += share,
+        }
     }
 
     fn took(&self, bytes: u64) {
@@ -118,7 +144,7 @@ impl Catalog {
     pub fn load_volumes(&mut self, capacities: &Capacities) -> Loading {
         let own = self.placed_volumes();
         let mut loading = Loading { own: capacities.own.is_some(), ..Loading::default() };
-        let mut units: Vec<(Vec<usize>, u64)> = capacities.own.map(|capacity| (own.clone(), capacity)).into_iter().collect();
+        let mut units: Vec<(Vec<usize>, Capacity)> = capacities.own.map(|capacity| (own.clone(), capacity)).into_iter().collect();
         for (v, volume) in self.volumes.iter().enumerate() {
             if own.contains(&v) {
                 continue;
@@ -135,13 +161,15 @@ impl Catalog {
             let path = volumes.first().and_then(|&v| self.volumes.get(v)?.path()).map(Path::to_owned);
             let dev = dev_of(path.as_deref());
             let names: Vec<String> = volumes.iter().filter_map(|&v| Some(self.volumes.get(v)?.name.clone())).collect();
-            match filesystems.iter_mut().find(|filesystem| dev.is_some() && filesystem.dev == dev) {
-                Some(filesystem) => {
-                    filesystem.volumes.extend(volumes);
-                    filesystem.names.extend(names);
-                    filesystem.capacity = filesystem.capacity.saturating_add(capacity);
-                },
-                None => filesystems.push(Filesystem { names, volumes, capacity, dev, path, stored: Cell::new(0), public: Cell::new(0) }),
+            if let Some(filesystem) = filesystems.iter_mut().find(|filesystem| dev.is_some() && filesystem.dev == dev) {
+                filesystem.volumes.extend(volumes);
+                filesystem.names.extend(names);
+                filesystem.add(capacity);
+            }
+            else {
+                let mut filesystem = Filesystem { names, volumes, bytes: 0, share: 0.0, room_measured: Cell::new(0), dev, path, stored: Cell::new(0), public: Cell::new(0) };
+                filesystem.add(capacity);
+                filesystems.push(filesystem);
             }
         }
         self.filesystems = filesystems;
@@ -189,8 +217,11 @@ impl Catalog {
                      WHERE u.public AND u.lease > ?1 AND u.block IN ({on}) GROUP BY u.block)"
                 ))?
                 .query_row([i64::try_from(super::now()).unwrap_or(i64::MAX)], |row| row.get(0))?;
-            filesystem.stored.set(u64::try_from(stored).unwrap_or_default());
+            let stored = u64::try_from(stored).unwrap_or_default();
+            filesystem.stored.set(stored);
             filesystem.public.set(u64::try_from(public).unwrap_or_default());
+            let free = filesystem.path.as_deref().and_then(free_space).unwrap_or_default();
+            filesystem.room_measured.set(stored.saturating_add(free));
         }
         self.measured.set(Some(std::time::Instant::now()));
         Ok(())
@@ -267,7 +298,7 @@ impl Catalog {
         if filesystems.is_empty() {
             return Ok(None);
         }
-        let capacity = filesystems.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.capacity));
+        let capacity = filesystems.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.capacity()));
         let public = filesystems.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.public()));
         Ok(Some(Fill { stored: public, capacity: crate::balance::share_of(capacity, share) }))
     }

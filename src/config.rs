@@ -9,13 +9,15 @@
 //! copies = 3
 //! copy-loss = 0.05   # the chance of a copy being lost
 //! ttl = "14d"         # how long a member may be away
-//! capacity = "50G"    # the most to keep here
-//! cooperative = "20%" # of it, given to what Amino's peers ask for
+//! cooperative = "20%" # of every capacity, given to what Amino's peers ask for
 //! ping = "30s"
 //! relay = true        # relay between members which can't reach each other
 //!
 //! [mesh.work]         # the node of `--mesh work`, over [node]
 //! listen = "/ip4/0.0.0.0/tcp/4111"
+//!
+//! [volume.default]    # the repo's own database and shards, beside this
+//! capacity = "50%"    # of the room on its filesystem: what's kept and free
 //!
 //! [volume.backup]     # a volume from `hk volume add`
 //! capacity = "500G"   # the most to keep on it
@@ -36,6 +38,24 @@ use ::serde::{Deserialize, Deserializer, Serialize};
 
 /// The file's name in the repo's directory.
 pub const FILE: &str = "config.toml";
+
+/// What the repo's own volumes, its database and its shards, are called
+/// under `[volume]`: the volume a repo's made with, beside its config and
+/// keys, but otherwise a volume like any other.
+pub const DEFAULT_VOLUME: &str = "default";
+
+/// The file a repo's given when it has none: the default volume's
+/// capacity, half the room on its filesystem, said rather than guessed.
+pub const DEFAULT_FILE: &str = "\
+# hk's configuration: `hk config show` shows every key and what it's for,
+# and the wiki's \"Configuration\" page says more.
+
+# The repo's own database and shards, in this directory.
+[volume.default]
+# The most to keep on it: a size, as \"200G\", or a share of the room on
+# its filesystem, what's kept there and what's free, as that changes.
+capacity = \"50%\"
+";
 
 /// The copies a block settles at, members half full, unless said.
 pub const COPIES: usize = 2;
@@ -58,8 +78,8 @@ pub struct Config {
     /// Each other mesh's node, by name, over `node`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mesh: BTreeMap<String, Node>,
-    /// Each volume added with `hk volume add`, by name: the repo's own
-    /// volumes are `[node]`'s `capacity`.
+    /// Each volume, by name: `default` for the repo's own database and
+    /// shards, and those added with `hk volume add`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volume: BTreeMap<String, Volume>,
     /// What the main mesh's node mounts while it runs.
@@ -117,13 +137,14 @@ pub struct Node {
     /// worth: 0.1 if unsaid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_loss: Option<f64>,
-    /// The most to keep here, which how full it is is of.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
-    pub capacity: Option<u64>,
-    /// What `capacity` was called. Still read, with a warning.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
-    pub target: Option<u64>,
-    /// The share of `capacity` given to what Amino's peers ask for, which
+    /// What `[volume.default]`'s `capacity` once was. Still read, with a
+    /// warning, as that if it's unsaid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<Capacity>,
+    /// What `capacity` was called before that. Still read, with a warning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<Capacity>,
+    /// The share of every volume's capacity given to what Amino's peers ask for, which
     /// is also what a stranger asking is worth: `"20%"`, or `0.2`; 10% if
     /// unsaid.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "share", serialize_with = "show_share")]
@@ -212,14 +233,81 @@ impl Listen {
     }
 }
 
-/// A volume added with `hk volume add`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A volume: the repo's own, `default`, or one added with `hk volume add`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Volume {
     /// The most to keep on it. Unsaid, it takes no copies: a volume's
     /// capacity is stated, never guessed.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
-    pub capacity: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<Capacity>,
+}
+
+/// The most to keep on a volume: so many bytes, or a share of the room
+/// on its filesystem, which is what's kept there and what's free.
+///
+/// What the volume keeps moves bytes from free to kept, so a share stays
+/// put as it fills, and moves only as the rest of the filesystem does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Capacity {
+    Bytes(u64),
+    Share(f64),
+}
+
+impl Capacity {
+    /// As written: a size, as `"200G"` or a number of bytes, or a share
+    /// of the room, as `"50%"`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().ends_with('%') {
+            let share = parse_share(text)?;
+            if !(share > 0.0 && share <= 1.0) {
+                return Err(format!("a share of the room is more than 0% and at most 100%: {text:?}"));
+            }
+            return Ok(Self::Share(share));
+        }
+        parse_size(text).map(Self::Bytes)
+    }
+
+    /// How many bytes it is, on a filesystem with this much room.
+    pub fn of(self, room: u64) -> u64 {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Share(share) => crate::balance::share_of(room, share),
+        }
+    }
+}
+
+impl std::fmt::Display for Capacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Bytes(bytes) => f.write_str(&size_text(bytes)),
+            Self::Share(share) => write!(f, "{}%", share * 100.0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Capacity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Bytes(u64),
+            Text(String),
+        }
+        match Written::deserialize(deserializer)? {
+            Written::Bytes(bytes) => Ok(Self::Bytes(bytes)),
+            Written::Text(text) => Self::parse(&text).map_err(::serde::de::Error::custom),
+        }
+    }
+}
+
+impl Serialize for Capacity {
+    fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Bytes(bytes) if size_text(bytes).parse::<u64>().is_ok() => serializer.serialize_u64(bytes),
+            _ => serializer.serialize_str(&self.to_string()),
+        }
+    }
 }
 
 /// A directory to mount the soup on.
@@ -249,6 +337,25 @@ pub enum Error {
 }
 
 impl Config {
+    /// Give the repo in `dir` the default file, if it has none, and it's
+    /// this account's: returns whether it wrote one.
+    pub fn write_default(dir: &Path) -> Result<bool, Error> {
+        use std::os::unix::fs::MetadataExt;
+        let path = dir.join(FILE);
+        let mine = std::fs::metadata(dir).is_ok_and(|meta| meta.uid() == rustix::process::getuid().as_raw());
+        if !mine {
+            return Ok(false);
+        }
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                std::io::Write::write_all(&mut file, DEFAULT_FILE.as_bytes()).map_err(|e| Error::Io(path, e))?;
+                Ok(true)
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(Error::Io(path, e)),
+        }
+    }
+
     /// The configuration of the repo in `dir`: the defaults, if it has
     /// none.
     pub fn load(dir: &Path) -> Result<Self, Error> {
@@ -272,7 +379,7 @@ impl Config {
         }
         for name in config.volume.keys() {
             if name == "db" || name == "shards" {
-                return Err(format!("[volume.{name}]: the repo's own volumes' capacity is [node]'s `capacity`"));
+                return Err(format!("[volume.{name}]: the repo's own database and shards are one volume, [volume.{DEFAULT_VOLUME}]"));
             }
         }
         let mut names = std::collections::HashSet::new();
@@ -310,7 +417,8 @@ impl Config {
         }
         let examples = [
             (self.mesh.is_empty(), "# [mesh.work]          # the node of `--mesh work`, over [node]\n# listen = \"/ip4/0.0.0.0/tcp/4111\"\n"),
-            (self.volume.is_empty(), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
+            (!self.volume.contains_key(DEFAULT_VOLUME), "# [volume.default]     # the repo's own database and shards, beside this\n# capacity = \"50%\"    # the most to keep on it: a size, or a share of the room on its filesystem; unsaid, it takes no copies\n"),
+            (self.volume.keys().all(|name| name == DEFAULT_VOLUME), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
             (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n"),
         ];
@@ -429,17 +537,20 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Er
 
 #[expect(clippy::ref_option, reason = "as serde's serialize_with passes it")]
 fn show_size<S: ::serde::Serializer>(size: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
-    let size = size.unwrap_or_default();
+    let text = size_text(size.unwrap_or_default());
+    match text.parse::<u64>() {
+        Ok(bytes) => serializer.serialize_u64(bytes),
+        Err(_) => serializer.serialize_str(&text),
+    }
+}
+
+/// A size as written, in the largest unit it's a whole number of.
+fn size_text(size: u64) -> String {
     let (shift, unit) = [(40, "T"), (30, "G"), (20, "M"), (10, "K")]
         .into_iter()
         .find(|&(shift, _)| size != 0 && size.trailing_zeros() >= shift)
         .unwrap_or((0, ""));
-    if unit.is_empty() {
-        serializer.serialize_u64(size)
-    }
-    else {
-        serializer.serialize_str(&format!("{}{unit}", size >> shift))
-    }
+    format!("{}{unit}", size >> shift)
 }
 
 /// A size, in bytes or with K, M, G or T (binary).
@@ -543,6 +654,9 @@ mod tests {
             [volume.backup]
             capacity = "500G"
 
+            [volume.default]
+            capacity = "50%"
+
             [volume.usb]
 
             [[mount]]
@@ -559,12 +673,13 @@ mod tests {
         assert_eq!((main.ping, main.idle, main.door.and_then(|door| door.at("d"))), (Some(Duration::from_secs(30)), None, Some("d".into())));
         let work = config.node("work");
         assert_eq!((work.listen, work.door, work.copies, work.ping, work.idle), (None, None, Some(4), Some(Duration::from_secs(30)), Some(Duration::from_hours(2))), "where to listen is main's alone");
-        assert_eq!((main.capacity, work.capacity, work.target), (None, Some(50 << 30), Some(40 << 30)), "what capacity was called still read");
+        assert_eq!((main.capacity, work.capacity, work.target), (None, Some(Capacity::Bytes(50 << 30)), Some(Capacity::Bytes(40 << 30))), "what capacity was called still read");
         assert_eq!((main.cooperative, work.cooperative), (None, Some(0.25)));
         assert_eq!(parse_share("0.2"), Ok(0.2));
         assert!(Config::parse("[node]\ncooperative = 2").is_err(), "a share is at most all");
         assert_eq!(config.node("other").copies, Some(3), "a mesh unsaid is [node]'s");
-        assert_eq!((config.volume.get("backup").and_then(|volume| volume.capacity), config.volume.get("usb").map(|volume| volume.capacity)), (Some(500 << 30), Some(None)));
+        assert_eq!((config.volume.get("backup").and_then(|volume| volume.capacity), config.volume.get("usb").map(|volume| volume.capacity)), (Some(Capacity::Bytes(500 << 30)), Some(None)));
+        assert_eq!(config.volume.get("default").and_then(|volume| volume.capacity), Some(Capacity::Share(0.5)));
         assert_eq!((main.relay, work.relay), (Some(true), Some(true)));
         assert_eq!((main.amino_routers, main.amino_gateway_requests), (Some(Vec::new()), Some(16)));
         assert_eq!((main.copy_loss, work.copy_loss), (Some(0.05), Some(0.05)));
@@ -575,7 +690,7 @@ mod tests {
         // What it says round-trips, as `hk config show` prints it
         let shown = toml::to_string(&config).expect("show");
         assert_eq!(Config::parse(&shown).expect("parse again"), config, "{shown}");
-        assert!(shown.contains("low-water = \"10G\"") && shown.contains("ping = \"30s\""), "{shown}");
+        assert!(shown.contains("low-water = \"10G\"") && shown.contains("ping = \"30s\"") && shown.contains("capacity = \"50%\""), "{shown}");
     }
 
     #[test]
@@ -590,6 +705,10 @@ mod tests {
             "[[mount]]\nread-only = true",
             "[volume.backup]\ncapacty = \"1G\"",
             "[volume.db]\ncapacity = \"1G\"",
+            "[volume.shards]\ncapacity = \"1G\"",
+            "[volume.default]\ncapacity = \"0%\"",
+            "[volume.default]\ncapacity = \"150%\"",
+            "[volume.default]\ncapacity = \"half\"",
             "nodes = 1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
@@ -604,5 +723,18 @@ mod tests {
         assert_eq!(parse_size("2G"), Ok(2 << 30));
         assert_eq!(parse_size("17"), Ok(17));
         assert!(parse_size("99999999999T").is_err());
+        assert_eq!(Capacity::parse("50%"), Ok(Capacity::Share(0.5)));
+        assert_eq!(Capacity::parse("2G"), Ok(Capacity::Bytes(2 << 30)));
+        assert_eq!(Capacity::Share(0.25).of(1000), 250);
+        assert_eq!(Capacity::Bytes(7).of(1000), 7);
+    }
+
+    #[test]
+    fn a_repo_with_no_file_is_given_one_saying_the_default_volumes_capacity() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(Config::write_default(dir.path()).expect("write"));
+        assert!(!Config::write_default(dir.path()).expect("again"), "a file there is left as it is");
+        let config = Config::load(dir.path()).expect("load");
+        assert_eq!(config.volume.get(DEFAULT_VOLUME).and_then(|volume| volume.capacity), Some(Capacity::Share(0.5)));
     }
 }

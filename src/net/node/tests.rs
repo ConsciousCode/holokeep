@@ -1217,13 +1217,14 @@ async fn a_sole_copy_may_move_but_never_goes() {
 
 #[tokio::test]
 async fn a_copy_dear_where_it_is_moves_to_a_cheaper_volume_here() {
+    use crate::config::Capacity::Bytes;
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
     let leaf = &blocks[2];
     // A volume on a disk, where the repo's own are in memory, so a
     // filesystem of its own, all but empty, while the repo's own are full
     let scratch = crate::testutil::Scratch::new("node-move");
     a.catalog_mut().add_volume("usb", &scratch.path().join("usb")).expect("add");
-    let volumes = crate::store::Capacities { own: Some(1), volumes: [("usb".to_owned(), 1 << 30)].into() };
+    let volumes = crate::store::Capacities { own: Some(Bytes(1)), volumes: [("usb".to_owned(), Bytes(1 << 30))].into() };
     a.load_volumes(&volumes).expect("load");
     // The sole copy, so not spare, nor handed off: it moves, no copy added
     let id = a.trim(2, &keys(std::slice::from_ref(leaf)), false).expect("trim");
@@ -1236,7 +1237,8 @@ async fn a_copy_dear_where_it_is_moves_to_a_cheaper_volume_here() {
 
 /// Have a node keep at most this much on its own volumes.
 fn capacity(node: &mut Node, bytes: u64) {
-    node.load_volumes(&crate::store::Capacities { own: Some(bytes), ..crate::store::Capacities::default() }).expect("load");
+    use crate::config::Capacity::Bytes;
+    node.load_volumes(&crate::store::Capacities { own: Some(Bytes(bytes)), ..crate::store::Capacities::default() }).expect("load");
 }
 
 /// Collect everything on a node, and wait for members to answer for what it

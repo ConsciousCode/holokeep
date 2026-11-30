@@ -766,7 +766,7 @@ impl Balance {
         node.set_copy_loss(self.copy_loss);
         let loading = node.load_volumes(&self.capacities)?;
         if !loading.own {
-            eprintln!("warning: the repo's own volumes have no capacity set, so they take no copies: set one with --capacity or `capacity` in config.toml");
+            eprintln!("warning: the repo's own volume has no capacity set, so it takes no copies: set one as `capacity` under [volume.default] in config.toml, or with --capacity");
         }
         for name in &loading.unstated {
             eprintln!("warning: volume {name} has no capacity set, so it takes no copies: set one as `capacity` under [volume.{name}] in config.toml");
@@ -775,7 +775,7 @@ impl Balance {
             eprintln!("warning: config.toml sets a capacity for volume {name}, but no volume {name} is attached");
         }
         if loading.loaded == 0 {
-            return Err(Error::Invalid("no volume has a capacity set, so there's nowhere to keep copies: set one with --capacity or `capacity` in config.toml, or `capacity` under [volume.<name>] for a volume added with `hk volume add`".into()));
+            return Err(Error::Invalid("no volume has a capacity set, so there's nowhere to keep copies: set one as `capacity` under [volume.<name>] in config.toml, as \"50%\" of the room on its filesystem or \"200G\": [volume.default] for the repo's own".into()));
         }
         Ok(())
     }
@@ -1315,7 +1315,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
             "volumes\t{}: {} of {}, {:.1}% full, space costing {:.3}",
             filesystem.names.join(" "),
             crate::health::bytes(filesystem.stored()),
-            crate::health::bytes(filesystem.capacity),
+            crate::health::bytes(filesystem.capacity()),
             fill.share() * 100.0,
             fill.cost(),
         );

@@ -328,7 +328,7 @@ Step 1 of the wiki's "Bits and access" is built (`src/store/room.rs`),
 all local, nothing new on the wire:
 
 - **Capacities are stated, never guessed**: `[volume.<name>] capacity`,
-  and the node's `capacity` for the repo's own volumes (db and shards).
+  `default` for the repo's own volumes (db and shards; see below).
   A volume without one takes no copies, with a warning; `hk node run`
   refuses to start with none loaded. The user chose (2026-11-30) that
   this holds for the repo's own volumes too, so every machine needs a
@@ -336,9 +336,9 @@ all local, nothing new on the wire:
   scenario says one. The old fill of stored + free (for a node with no
   capacity) is gone.
 - **The catalog owns it**, not the node: `Catalog::open_repo` loads the
-  capacities from the config (the main mesh's `capacity`), so `hk add`
+  capacities from the config (`Capacities::of`), so `hk add`
   places leaves the same way as the daemon; the daemon loads again with
-  its flag or mesh's value (`daemon::Balance`). What's stored per
+  `--capacity` over it (`daemon::Balance`). What's stored per
   filesystem is measured by SQL at most once a minute and counted as
   it's placed or let go of in between; `trim::Space` is gone.
 - **Fill per filesystem** (same `st_dev`), capacities summed. In-memory
@@ -354,6 +354,36 @@ all local, nothing new on the wire:
   before handing off; never beside a staying copy on the same device or
   `disk:` risk. Loaded volumes count as own (droppable, collectable).
 - **The offer** is the cheapest filesystem's room and fill.
+
+Then (2026-11-30, the user's call: "no exceptions is the most honest, so
+there can't really be a main volume"):
+
+- **A capacity can be a share** of the room on the volume's filesystem,
+  `"50%"`, the room being what's kept there plus what's free, measured
+  with the rest once a minute. Each byte kept is one less free, so it
+  doesn't chase its own writes; it shrinks as other programs fill the
+  disk. `"100%"` is the old stored + free. Shares on one filesystem add,
+  at most 100%. A live `df` for an unset capacity was offered and turned
+  down: it fills the disk till free is about a tenth of what's kept, and
+  is a guess again.
+- **The repo's database and shards are one volume, `[volume.default]`**,
+  made with the repo but otherwise like any other. `[node] capacity` and
+  `target` are still read as it, with a warning; `--capacity` says over
+  it. `[volume.db]`, `[volume.shards]` and `hk volume add default` are
+  refused.
+- **A repo with no `config.toml` is given one** on opening
+  (`config::DEFAULT_FILE`, `"50%"`), if the directory's this account's;
+  a file there is never rewritten, so ender's still needs the line.
+- **Pending, the user's model**: structure blocks are blocks of known
+  shape, kept as rows and rehydrated as needed, so every volume indexes
+  what it holds; the shard and database kinds are one *hosted* volume
+  type of two stores, and the main index (claims, placement, holdings,
+  uses) is logically apart from the default volume even while it shares
+  `blocks.db`. Then structure can be placed by cost like leaves. In the
+  way of it now: `file_root`, `rehome` and the mount-point scan query
+  `unixfs_*` in `blocks.db` only, and claims are both a store and the
+  claim index. Structure never moves once placed (trim drops only
+  leaves). To be planned with the user before building.
 
 Next, step 2: `k_volume` and `k_node`, with a mesh scenario of a shared
 volume, and `hk volume replicate` folded into the balance; step 3,

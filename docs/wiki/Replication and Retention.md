@@ -211,21 +211,22 @@ value, still to be designed.
 
 ### Capacity
 
-A node's `capacity` (set with `--capacity`, or `capacity` in
-[[Configuration]]) is the most data it intends to store on the repo's own
-volumes, its database and its shards. Each volume added with `hk volume add`
-has a capacity of its own, `capacity` under `[volume.<name>]`.
+Each volume has a capacity, the most data the node intends to store on it:
+`capacity` under `[volume.<name>]` in [[Configuration#Volumes]]. The repo's own
+database and shards are the volume `default`, and a new repo's config gives it
+`"50%"`, half the room on its filesystem; `--capacity` overrides it. A capacity
+is a size, or a share of the room (what holokeep keeps on the filesystem plus
+what's free there).
 
 - How full a volume is equals the amount stored on it divided by its capacity,
   and nothing is accepted beyond it. Volumes on one filesystem share one fill,
   against their capacities added up.
 - A volume without a capacity takes no copies, and `hk node run` warns. A node
   with no volume that has a capacity refuses to start. A capacity is never
-  guessed from the free space, since only you know how much of a disk is meant
-  for holokeep.
+  guessed, since only you know how much of a disk is meant for holokeep.
 
 So a laptop doesn't have to fill its disk for the mesh's sake. With
-`capacity = "4G"`, a node such as a relay holds about as much as that capacity
+`capacity = "4G"` for its default volume, a node such as a relay holds about as much as that capacity
 makes worthwhile, keeping what's used most. With `capacity = 0`, a node holds
 only what no other member can take.
 

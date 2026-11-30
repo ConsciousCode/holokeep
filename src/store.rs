@@ -772,6 +772,10 @@ impl Catalog {
         let db = Db::open(&path)?;
         let shards = ShardStore::open(db.clone(), &dir.join("shards"))?;
         let mut catalog = Self::with_shards(db, Some(shards))?;
+        // A repo with no config is given one, saying its own volume's
+        // capacity rather than leaving it to be guessed; one another
+        // account owns is left to it
+        let _ = crate::config::Config::write_default(dir);
         // Uses fade over the ttl the repo's configured with; a config that
         // won't read is said so by whatever reads it for itself
         let config = crate::config::Config::load(dir).unwrap_or_default();
@@ -781,8 +785,7 @@ impl Catalog {
         // Leaves go where the config says there's room, as the main mesh's
         // node weighs it; a node of another mesh, or told otherwise, loads
         // its own
-        let own = config.node.capacity.or(config.node.target);
-        catalog.load_volumes(&Capacities::of(&config, own));
+        catalog.load_volumes(&Capacities::of(&config, &config.node, None));
         catalog.catch_up_if_free()?;
         catalog.sign_as(dir)?;
         // Once there's a key to say it with, in one sign; another time if
@@ -1874,6 +1877,9 @@ impl Catalog {
     }
 
     fn add(&mut self, name: &str, volume: Volume) -> Result<Vec<(String, Vec<String>)>> {
+        if name == crate::config::DEFAULT_VOLUME {
+            return Err(Error::Volume(format!("{name:?} is what config.toml calls the repo's own database and shards")));
+        }
         if self.volumes.iter().any(|attached| attached.label() == volume.label()) {
             let path = volume.path().map(|path| path.display().to_string()).unwrap_or_default();
             return Err(Error::Volume(format!("{path} is already attached")));

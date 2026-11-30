@@ -1,6 +1,7 @@
 //! Room for leaves: placement by what space costs on each volume.
 
 use super::*;
+use crate::config::Capacity;
 
 /// Attach an in-memory database volume of raw blocks, on no disk, so a
 /// filesystem of its own.
@@ -11,7 +12,7 @@ fn extra(router: &mut Catalog, name: &str) {
 }
 
 fn capacities(own: Option<u64>, volumes: &[(&str, u64)]) -> Capacities {
-    Capacities { own, volumes: volumes.iter().map(|&(name, capacity)| (name.to_owned(), capacity)).collect() }
+    Capacities { own: own.map(Capacity::Bytes), volumes: volumes.iter().map(|&(name, capacity)| (name.to_owned(), Capacity::Bytes(capacity))).collect() }
 }
 
 /// The volumes a block is on, by name.
@@ -111,12 +112,44 @@ fn volumes_on_one_filesystem_share_a_fill_as_the_config_says() {
     let scratch = Scratch::new("room-shared");
     let repo = scratch.path().join("repo");
     Catalog::open_repo(&repo).expect("open").add_volume("usb", &scratch.path().join("usb")).expect("add");
-    std::fs::write(repo.join(crate::config::FILE), "[node]\ncapacity = 1000\n\n[volume.usb]\ncapacity = 500\n").expect("config");
+    std::fs::write(repo.join(crate::config::FILE), "[volume.default]\ncapacity = 1000\n\n[volume.usb]\ncapacity = 500\n").expect("config");
     let router = Catalog::open_repo(&repo).expect("reopen");
     let filesystems = router.filesystems().expect("filesystems");
-    let shared: Vec<(Vec<String>, u64)> = filesystems.iter().map(|filesystem| (filesystem.names.clone(), filesystem.capacity)).collect();
+    let shared: Vec<(Vec<String>, u64)> = filesystems.iter().map(|filesystem| (filesystem.names.clone(), filesystem.capacity())).collect();
     assert_eq!(shared, [(vec!["db".to_owned(), "shards".to_owned(), "usb".to_owned()], 1500)]);
     assert!(router.room().expect("room").is_some_and(|room| room <= 1500));
+    drop(router);
+
+    // What a node's `capacity` once said is read as the default volume's
+    std::fs::write(repo.join(crate::config::FILE), "[node]\ncapacity = 700\n").expect("config");
+    let router = Catalog::open_repo(&repo).expect("reopen");
+    let capacities: Vec<u64> = router.filesystems().expect("filesystems").iter().map(Filesystem::capacity).collect();
+    assert_eq!(capacities, [700]);
+}
+
+#[test]
+fn a_new_repo_keeps_half_the_room_on_its_filesystem_as_its_config_says() {
+    let scratch = Scratch::new("room-share");
+    let repo = scratch.path().join("repo");
+    let router = Catalog::open_repo(&repo).expect("open");
+    let written = std::fs::read_to_string(repo.join(crate::config::FILE)).expect("config written");
+    assert_eq!(written, crate::config::DEFAULT_FILE);
+    let free = free_space(&repo).expect("free");
+    let [filesystem] = router.filesystems().expect("filesystems") else {
+        panic!("one filesystem, the repo's");
+    };
+    assert_eq!(filesystem.names, ["db", "shards"]);
+    // Half of what's kept and free, which moves only as the rest of the
+    // disk does; give it a megabyte for what else is writing to it
+    let half = Capacity::Share(0.5).of(free.saturating_add(filesystem.stored()));
+    assert!(filesystem.capacity().abs_diff(half) < 1 << 20, "{} against {half}", filesystem.capacity());
+    let leaf = Block::hash(Cidv1Spec::default(), vec![7; 4096].into());
+    put(&router, &leaf);
+    router.measure().expect("measure");
+    let [filesystem] = router.filesystems().expect("filesystems") else {
+        panic!("one filesystem");
+    };
+    assert!(filesystem.capacity().abs_diff(half) < 1 << 20, "a leaf kept takes from free what it adds to kept");
 }
 
 #[test]

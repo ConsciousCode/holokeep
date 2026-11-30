@@ -113,11 +113,13 @@ estimate.
 
 ## Choosing a volume
 
-A node keeps copies only on volumes whose capacity is stated: the repo's own
-volumes (its database and its shards) under the node's `capacity`, and each volume
-added with `hk volume add` under `capacity` in its own `[volume.<name>]` section
-(see [[Configuration#Volumes]]). No capacity is guessed from the free space, since
-only you know how much of a disk is meant for holokeep. A volume without a
+A node keeps copies only on volumes whose capacity is stated, as `capacity` in
+the volume's own `[volume.<name>]` section: `[volume.default]` for the repo's own
+database and shards, and the volume's name for one added with `hk volume add`
+(see [[Configuration#Volumes]]). A capacity is a size, or a share of the room on
+the volume's filesystem, such as `"50%"`. No capacity is guessed, since only you
+know how much of a disk is meant for holokeep. A new repo's config states
+`"50%"` for its default volume. A volume without a
 capacity takes no copies, and a node with no volume that has one won't start.
 
 Each volume has its own cost, `c(p)`, worked out from its own fill and its own

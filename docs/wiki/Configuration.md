@@ -26,13 +26,15 @@ An example:
 ```toml
 [node]              # the main mesh's node, and every other's defaults
 copies = 3
-capacity = "50G"
 cooperative = "20%"
 ping = "30s"
 door = true
 
 [mesh.work]         # the node of `hk node run --mesh work`, over [node]
 listen = "/ip4/0.0.0.0/tcp/4111"
+
+[volume.default]    # the repo's own database and shards
+capacity = "50%"    # half the room on their filesystem
 
 [volume.backup]     # a volume added with `hk volume add`
 capacity = "500G"
@@ -55,11 +57,11 @@ the main mesh, since two nodes can't share a network port.
 | ------------ | ----------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `listen`     | multiaddr (a libp2p network address) | port 4011 (main), any port (others) | The address on which to listen for mesh members (`--listen`).                                    |
 | `copies`     | integer                 | 2                               | How many failures it takes to lose a block, at the level blocks settle at while members are half full (`--copies`); see [[Replication as a Balance]]. |
-| `capacity`   | size                    | none                            | The most data to keep on the repo's own volumes, its database and its shards (`--capacity`). How full they are is measured against this. Without it, they take no copies, and `hk node run` warns; with no capacity for any volume (see [[#Volumes]]), `hk node run` refuses to start. This key was once called `target`, which is still accepted, with a warning. |
 | `cooperative` | share (`"20%"` or `0.2`) | 10%                           | The share of every volume's capacity, added up, given to what peers on Amino (the public IPFS network) ask for, taken out of the capacity. It's also the credit (standing) of a stranger who asks; see [[Cooperation]]. |
 | `copy-loss`  | number                  | 0.1                             | The chance that a copy is lost, used to weigh what each copy is worth (`--copy-loss`); see [[Replication as a Balance]]. |
 | `ttl`        | duration                | `"7d"`                          | How long a sighting (a report that another member holds a copy) is believed. This is how long a member may be away before the data it holds is copied again elsewhere. It's also how long condemned data (marked for deletion) waits before it may be deleted; see [[Replication and Retention]]. |
 | `low-water`, `high-water` | size       | none                            | These no longer do anything. They're still accepted, with a warning, so that an older file can be read.    |
+| `capacity`, `target` | capacity         | none                            | What `capacity` under `[volume.default]` used to be (see [[#Volumes]]). Still read as that, with a warning, when `[volume.default]` doesn't set one. |
 | `collect`    | boolean                 | true                            | Whether to collect garbage, that is, delete unneeded data (`--no-collect` if false).                       |
 | `lost-scan`  | boolean                 | true                            | Whether to check daily for lost blocks (`--no-lost-scan` if false).                                        |
 | `shared`     | boolean                 | false                           | Whether other users of this computer may connect (`--shared`); see [[Sharing]].                            |
@@ -82,20 +84,39 @@ apply to any node the repo opens, including the one used by `hk node join`.
 
 ## Volumes
 
-A `[volume.<name>]` section states the capacity of a volume added with
-`hk volume add` (see [[Storage]]). The repo's own volumes, `db` and `shards`,
-take `capacity` from the node instead, so there's no `[volume.db]`.
+A `[volume.<name>]` section states the capacity of a volume (see [[Storage]]).
+`[volume.default]` is the repo's own database and shards, `blocks.db` and
+`shards/`, which the repo is made with. They count as one volume, so there's no
+`[volume.db]` or `[volume.shards]`. Any other name is a volume added with
+`hk volume add`, which can't be called `default`. Apart from being made with the
+repo, the default volume is like any other: without a capacity, it takes no
+copies.
 
-| Key        | Type | Default | Meaning |
-| ---------- | ---- | ------- | ------- |
-| `capacity` | size | none    | The most data to keep on the volume. Without it, the volume takes no copies, and `hk node run` warns. |
+| Key        | Type     | Default | Meaning |
+| ---------- | -------- | ------- | ------- |
+| `capacity` | capacity | none    | The most data to keep on the volume. Without it, the volume takes no copies, and `hk node run` warns. For the default volume, `hk node run --capacity` overrides it. |
 
-A capacity is always stated, never guessed from the free space, since only you
-know how much of a disk is meant for holokeep. Volumes on one filesystem share
-one fill (how full they are), measured against their capacities added up. See
-[[Replication as a Balance#Choosing a volume]].
+A **capacity** is either a size, such as `"200G"`, or a share of the room on the
+volume's filesystem, such as `"50%"`. The room is what holokeep keeps on that
+filesystem plus what's free there, measured at most once a minute. Each byte
+holokeep keeps takes a byte from free space, so the room stays the same as the
+volume fills. It changes only when something else on the filesystem grows or
+shrinks, so a share shrinks when other programs need the disk. `"100%"` lets
+holokeep use the whole disk, while space gets dearer the fuller it is. A size
+suits a fixed limit, such as a quota.
 
-`hk node run` also warns about a section naming a volume that isn't attached.
+A capacity is always stated, never guessed, since only you know how much of a
+disk is meant for holokeep. A repo opened with no `config.toml` is given one
+that sets `[volume.default]` to `"50%"`, so it's stated in the file, where you
+can see and change it. A file that's already there is never rewritten.
+
+Volumes on one filesystem share one fill (how full they are), measured against
+their capacities added up: sizes added to sizes, and shares to shares, at most
+100% of the room. See [[Replication as a Balance#Choosing a volume]].
+
+`hk node run` warns about a volume with no capacity, and about a section naming
+a volume that isn't attached. With no volume that has a capacity, it refuses to
+start.
 
 ## Mounts
 
