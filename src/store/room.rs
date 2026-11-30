@@ -1,0 +1,420 @@
+//! Room for leaves: the volumes that take copies, each with the capacity
+//! stated of it, and what space costs on each.
+//!
+//! A volume takes copies only once its capacity is stated, never guessed:
+//! the repo's own volumes, its database and its shards, under the node's
+//! `capacity`, and each volume added with `hk volume add` under
+//! `[volume.<name>] capacity`. Volumes on one filesystem share one fill,
+//! their capacities summed, as the database and the shards do. New
+//! leaves go on whichever filesystem space costs least on, with the leaf;
+//! structure stays in the repo's own database, where it's queried. With
+//! no capacity stated anywhere, as for a command run with no config,
+//! blocks go where they always have. See the wiki's "Replication as a
+//! Balance", "Choosing a volume".
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::balance::Fill;
+use crate::block::Block;
+use crate::dag::Provenance;
+use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
+
+/// How long what's stored on each filesystem is believed, as measured
+/// and placed since, before it's measured again: others write to the
+/// repo too, and let go of what's in it.
+const MEASURED: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// The capacities stated: the repo's own volumes', which is the node's
+/// `capacity`, and each other volume's, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capacities {
+    pub own: Option<u64>,
+    pub volumes: BTreeMap<String, u64>,
+}
+
+impl Capacities {
+    /// As a repo's config states them, the repo's own volumes' as `own`.
+    pub fn of(config: &crate::config::Config, own: Option<u64>) -> Self {
+        let volumes = config.volume.iter().filter_map(|(name, volume)| Some((name.clone(), volume.capacity?))).collect();
+        Self { own, volumes }
+    }
+}
+
+/// What came of loading volumes by their capacities.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Loading {
+    /// Whether the repo's own volumes take copies, having a capacity.
+    pub own: bool,
+    /// The attached volumes which take no copies, having none.
+    pub unstated: Vec<String>,
+    /// The volumes a capacity's stated for which aren't attached.
+    pub missing: Vec<String>,
+    /// How many volumes take copies, the repo's own counting as one.
+    pub loaded: usize,
+}
+
+/// The volumes on one filesystem that take copies: what they may hold
+/// together, and what they hold, as last measured and placed since.
+#[derive(Debug)]
+pub struct Filesystem {
+    pub names: Vec<String>,
+    /// The volumes, by index in the catalog's.
+    volumes: Vec<usize>,
+    pub capacity: u64,
+    /// Its device, if it's mounted somewhere: what volumes sharing it are
+    /// known by.
+    dev: Option<u64>,
+    path: Option<PathBuf>,
+    stored: Cell<u64>,
+    /// Of what's stored, what's held only for the public.
+    public: Cell<u64>,
+}
+
+impl Filesystem {
+    /// What's stored here, as last measured and placed since.
+    pub const fn stored(&self) -> u64 {
+        self.stored.get()
+    }
+
+    /// Of that, what's held for the public.
+    pub const fn public(&self) -> u64 {
+        self.public.get()
+    }
+
+    /// How full it is for the node's own copies: as if what's held for
+    /// the public weren't there, so it costs `(S − P)/(C − S)`.
+    pub fn fill(&self) -> Fill {
+        let public = self.public().min(self.stored());
+        Fill { stored: self.stored().saturating_sub(public), capacity: self.capacity.saturating_sub(public) }
+    }
+
+    /// The space others may fill: what's under the capacity, and free on
+    /// the disk, if that's known.
+    pub fn room(&self) -> u64 {
+        let under = self.capacity.saturating_sub(self.stored());
+        self.path.as_deref().and_then(free_space).map_or(under, |free| free.min(under))
+    }
+
+    fn took(&self, bytes: u64) {
+        self.stored.set(self.stored().saturating_add(bytes));
+    }
+
+    fn gave(&self, bytes: u64) {
+        self.stored.set(self.stored().saturating_sub(bytes));
+    }
+}
+
+/// A volume's device, if it's mounted somewhere.
+fn dev_of(path: Option<&Path>) -> Option<u64> {
+    std::fs::metadata(path?).ok().map(|meta| meta.dev())
+}
+
+impl Catalog {
+    /// Take copies on the volumes these capacities are stated for, and on
+    /// no others. Volumes on one filesystem share one fill.
+    pub fn load_volumes(&mut self, capacities: &Capacities) -> Loading {
+        let own = self.placed_volumes();
+        let mut loading = Loading { own: capacities.own.is_some(), ..Loading::default() };
+        let mut units: Vec<(Vec<usize>, u64)> = capacities.own.map(|capacity| (own.clone(), capacity)).into_iter().collect();
+        for (v, volume) in self.volumes.iter().enumerate() {
+            if own.contains(&v) {
+                continue;
+            }
+            match capacities.volumes.get(&volume.name) {
+                Some(&capacity) => units.push((vec![v], capacity)),
+                None => loading.unstated.push(volume.name.clone()),
+            }
+        }
+        loading.missing = capacities.volumes.keys().filter(|name| !self.volumes.iter().any(|volume| volume.name == **name)).cloned().collect();
+        loading.loaded = units.len();
+        let mut filesystems: Vec<Filesystem> = Vec::new();
+        for (volumes, capacity) in units {
+            let path = volumes.first().and_then(|&v| self.volumes.get(v)?.path()).map(Path::to_owned);
+            let dev = dev_of(path.as_deref());
+            let names: Vec<String> = volumes.iter().filter_map(|&v| Some(self.volumes.get(v)?.name.clone())).collect();
+            match filesystems.iter_mut().find(|filesystem| dev.is_some() && filesystem.dev == dev) {
+                Some(filesystem) => {
+                    filesystem.volumes.extend(volumes);
+                    filesystem.names.extend(names);
+                    filesystem.capacity = filesystem.capacity.saturating_add(capacity);
+                },
+                None => filesystems.push(Filesystem { names, volumes, capacity, dev, path, stored: Cell::new(0), public: Cell::new(0) }),
+            }
+        }
+        self.filesystems = filesystems;
+        self.measured.set(None);
+        loading
+    }
+
+    /// The filesystems that take copies.
+    pub fn filesystems(&self) -> Result<&[Filesystem]> {
+        self.measure_if_stale()?;
+        Ok(&self.filesystems)
+    }
+
+    /// The repo's own volumes, the database and the shards: those new
+    /// blocks are placed in as they always were.
+    pub(super) fn placed_volumes(&self) -> Vec<usize> {
+        let mut own: Vec<usize> = self.placement.iter().map(|&(v, _)| v).collect();
+        own.sort_unstable();
+        own.dedup();
+        own
+    }
+
+    /// The repo's own volumes, and those that take copies: those whose
+    /// copies this node may let go of.
+    pub(super) fn own_volumes(&self) -> Vec<usize> {
+        let mut own = self.placed_volumes();
+        own.extend(self.filesystems.iter().flat_map(|filesystem| filesystem.volumes.iter().copied()));
+        own.sort_unstable();
+        own.dedup();
+        own
+    }
+
+    /// Measure what's stored on each filesystem again, and what of it's
+    /// held for the public, as trim last found.
+    pub fn measure(&self) -> Result<()> {
+        for filesystem in &self.filesystems {
+            let ids: Vec<String> = filesystem.volumes.iter().filter_map(|&v| self.ids.get(v)).map(ToString::to_string).collect();
+            let on = format!("SELECT block FROM blocks WHERE volume IN ({})", ids.join(", "));
+            let stored: i64 = self.db.conn()
+                .prepare_cached(&format!("SELECT coalesce(sum(size), 0) FROM (SELECT max(size) AS size FROM holdings WHERE block IN ({on}) GROUP BY block)"))?
+                .query_row([], |row| row.get(0))?;
+            let public: i64 = self.db.conn()
+                .prepare_cached(&format!(
+                    "SELECT coalesce(sum(size), 0) FROM (SELECT max(h.size) AS size FROM uses u JOIN holdings h ON h.block = u.block
+                     WHERE u.public AND u.lease > ?1 AND u.block IN ({on}) GROUP BY u.block)"
+                ))?
+                .query_row([i64::try_from(super::now()).unwrap_or(i64::MAX)], |row| row.get(0))?;
+            filesystem.stored.set(u64::try_from(stored).unwrap_or_default());
+            filesystem.public.set(u64::try_from(public).unwrap_or_default());
+        }
+        self.measured.set(Some(std::time::Instant::now()));
+        Ok(())
+    }
+
+    fn measure_if_stale(&self) -> Result<()> {
+        if self.measured.get().is_none_or(|at| at.elapsed() >= MEASURED) {
+            self.measure()?;
+        }
+        Ok(())
+    }
+
+    /// The filesystems with room for this much, cheapest with it first.
+    fn cheapest_for(&self, size: u64) -> Vec<usize> {
+        let mut found: Vec<(f64, usize)> = self.filesystems.iter().enumerate().filter(|(_, filesystem)| filesystem.room() >= size).map(|(f, filesystem)| (filesystem.fill().cost_with(size), f)).collect();
+        found.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        found.into_iter().map(|(_, f)| f).collect()
+    }
+
+    /// The filesystem space costs least on, if any take copies.
+    fn cheapest(&self) -> Result<Option<&Filesystem>> {
+        Ok(self.filesystems()?.iter().min_by(|a, b| a.fill().cost().total_cmp(&b.fill().cost())))
+    }
+
+    /// The filesystem a volume's on, if it takes copies.
+    fn filesystem_of(&self, v: usize) -> Option<&Filesystem> {
+        self.filesystems.iter().find(|filesystem| filesystem.volumes.contains(&v))
+    }
+
+    /// Note bytes let go of on a volume, till what's stored is measured
+    /// again.
+    pub(super) fn gave(&self, v: usize, bytes: u64) {
+        if let Some(filesystem) = self.filesystem_of(v) {
+            filesystem.gave(bytes);
+        }
+    }
+
+    /// How full this node is for its own copies, if that's known: where
+    /// space costs least, which is where a block it's sent would go.
+    pub fn fill(&self) -> Result<Option<Fill>> {
+        Ok(self.cheapest()?.map(Filesystem::fill))
+    }
+
+    /// Where this catalog would keep a block another node sends it: the
+    /// filesystem space costs least on, with its room and how full it is;
+    /// with none taking copies, its own volume, or failing that its first.
+    pub fn offer(&self) -> Result<Offer> {
+        if let Some(filesystem) = self.cheapest()?
+            && let Some(&id) = filesystem.volumes.first().and_then(|&v| self.ids.get(v))
+        {
+            return Ok(Offer { risks: self.risks(id)?, free: Some(filesystem.room()), fill: Some(filesystem.fill()) });
+        }
+        let v = self.own().unwrap_or_default();
+        let (Some(&id), Some(volume)) = (self.ids.get(v), self.volumes.get(v)) else {
+            return Ok(Offer { risks: Vec::new(), free: None, fill: None });
+        };
+        Ok(Offer { risks: self.risks(id)?, free: volume.path().and_then(free_space), fill: None })
+    }
+
+    /// The most room for a block on any filesystem that takes copies; with
+    /// none, what's free on the catalog's own volume, if that's known.
+    pub fn room(&self) -> Result<Option<u64>> {
+        if self.filesystems.is_empty() {
+            return Ok(self.offer()?.free);
+        }
+        Ok(self.filesystems()?.iter().map(Filesystem::room).max())
+    }
+
+    /// How full the public's share is, if what it's of is known: what's
+    /// held for the public, of `share` of every capacity together. The
+    /// public's share is the node's, whatever volume its copies are on.
+    pub fn public_fill(&self, share: f64) -> Result<Option<Fill>> {
+        let filesystems = self.filesystems()?;
+        if filesystems.is_empty() {
+            return Ok(None);
+        }
+        let capacity = filesystems.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.capacity));
+        let public = filesystems.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.public()));
+        Ok(Some(Fill { stored: public, capacity: crate::balance::share_of(capacity, share) }))
+    }
+
+    /// What space costs the copies of a block on these volumes, by label:
+    /// the most it costs on any of them, as all of them would go; full for
+    /// a copy on a volume that takes none. None if no volume takes copies,
+    /// so how full this node is isn't known.
+    pub fn copy_cost(&self, labels: &[Vec<u8>]) -> Result<Option<f64>> {
+        if self.filesystems()?.is_empty() {
+            return Ok(None);
+        }
+        let cost = labels
+            .iter()
+            .map(|label| {
+                let v = self.volumes.iter().position(|volume| volume.label().as_slice() == label.as_slice());
+                v.and_then(|v| self.filesystem_of(v)).map_or(f64::INFINITY, |filesystem| filesystem.fill().cost())
+            })
+            .fold(0.0, f64::max);
+        Ok(Some(cost))
+    }
+
+    /// Put a leaf on whichever filesystem space costs least on with it,
+    /// of those with room; or as a range of the file it's from, if it's
+    /// kept in place, which takes no room. None if no volume takes copies
+    /// or has room, to place it as blocks always were.
+    pub(super) fn place_leaf(&self, block: &Block, provenance: Provenance<'_>) -> Result<Option<Placement>> {
+        if self.filesystems.is_empty() {
+            return Ok(None);
+        }
+        for &(v, s) in &self.placement {
+            let Some(store) = self.volumes.get(v).and_then(|volume| volume.stores().get(s)) else {
+                continue;
+            };
+            if store.name() == "offset" && store.put_from(block, provenance)? == Put::Stored {
+                return Ok(Some((v, store.name().to_owned())));
+            }
+        }
+        self.measure_if_stale()?;
+        for f in self.cheapest_for(crate::dag::len64(block.data())) {
+            if let Some(placed) = self.place_on(f, block, provenance)? {
+                return Ok(Some(placed));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Put a block on a filesystem: in the repo's own volumes as their
+    /// stores are offered blocks, if it holds them, then in each other
+    /// volume's stores in turn. None if none takes it.
+    fn place_on(&self, f: usize, block: &Block, provenance: Provenance<'_>) -> Result<Option<Placement>> {
+        let Some(filesystem) = self.filesystems.get(f) else {
+            return Ok(None);
+        };
+        let placed = self.placed_volumes();
+        let theirs = self.placement.iter().copied().filter(|(v, _)| filesystem.volumes.contains(v));
+        let others = filesystem.volumes.iter().copied().filter(|v| !placed.contains(v)).flat_map(|v| (0..self.volumes.get(v).map_or(0, |volume| volume.stores().len())).map(move |s| (v, s)));
+        for (v, s) in theirs.chain(others) {
+            let Some(store) = self.volumes.get(v).and_then(|volume| volume.stores().get(s)) else {
+                continue;
+            };
+            if store.name() != "offset" && store.put_from(block, provenance)? == Put::Stored {
+                filesystem.took(crate::dag::len64(block.data()));
+                return Ok(Some((v, store.name().to_owned())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether two volumes are on one filesystem, or one disk, so that two
+    /// copies on them would be lost together: the same device, or a
+    /// `disk:` risk in common, which also catches btrfs subvolumes and LVM
+    /// volumes of one disk, which are distinct devices.
+    fn same_filesystem(&self, a: usize, b: usize) -> Result<bool> {
+        let dev = |v: usize| dev_of(self.volumes.get(v).and_then(|volume| volume.path()));
+        if let (Some(x), Some(y)) = (dev(a), dev(b))
+            && x == y
+        {
+            return Ok(true);
+        }
+        let (Some(&x), Some(&y)) = (self.ids.get(a), self.ids.get(b)) else {
+            return Ok(false);
+        };
+        let disks = |id: Id| -> Result<Vec<String>> { Ok(self.risks(id)?.into_iter().filter(|risk| risk.starts_with("disk:")).collect()) };
+        let theirs = disks(y)?;
+        Ok(disks(x)?.iter().any(|risk| theirs.contains(risk)))
+    }
+
+    /// A filesystem of this node's that a leaf's copies here could move
+    /// to, worth `value` to the node, being `size` bytes: the cheapest
+    /// that has room for it and costs no more than that with it, holds no
+    /// copy of it, and shares no filesystem with a copy here that stays.
+    /// None for a leaf that's a range of a file kept in place. Asked of a
+    /// copy worth less than its space where it is, what's found is
+    /// cheaper.
+    pub fn cheaper_for(&self, key: Key<'_>, size: u64, value: f64) -> Result<Option<usize>> {
+        let placed = self.placements(key)?;
+        if placed.iter().any(|(_, form)| form == "offset") {
+            return Ok(None);
+        }
+        let own = self.own_volumes();
+        let (mine, staying): (Vec<usize>, Vec<usize>) = placed.iter().map(|&(v, _)| v).partition(|v| own.contains(v));
+        self.measure_if_stale()?;
+        for f in self.cheapest_for(size) {
+            let Some(filesystem) = self.filesystems.get(f) else {
+                continue;
+            };
+            if filesystem.fill().cost_with(size) > value {
+                break;
+            }
+            if mine.iter().any(|v| filesystem.volumes.contains(v)) {
+                continue;
+            }
+            let mut apart = true;
+            for &here in &filesystem.volumes {
+                for &stays in &staying {
+                    apart &= !self.same_filesystem(here, stays)?;
+                }
+            }
+            if apart {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Move a leaf's copies in this node's own volumes to a filesystem of
+    /// its, as `cheaper_for` found: placed there first, then let go of
+    /// where they were. Returns whether it moved.
+    pub fn move_to(&self, key: Key<'_>, f: usize) -> Result<bool> {
+        let (Some(block), Some(id), Some(filesystem)) = (self.readable(key)?, self.db.lookup(key)?, self.filesystems.get(f)) else {
+            return Ok(false);
+        };
+        let own = self.own_volumes();
+        let from: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v) && !filesystem.volumes.contains(v)).collect();
+        self.db.atomically(|| {
+            let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
+                return Ok(false);
+            };
+            self.record(id, &placed)?;
+            for placement in &from {
+                if let Some(bytes) = self.named(placement)?.remove(key)? {
+                    self.gave(placement.0, bytes);
+                    self.unrecord(id, placement.0)?;
+                }
+            }
+            Ok(true)
+        })
+    }
+}

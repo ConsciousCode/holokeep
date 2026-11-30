@@ -1,0 +1,129 @@
+//! Room for leaves: placement by what space costs on each volume.
+
+use super::*;
+
+/// Attach an in-memory database volume of raw blocks, on no disk, so a
+/// filesystem of its own.
+fn extra(router: &mut Catalog, name: &str) {
+    let db = Db::memory().expect("db");
+    let volume = Volume::sqlite(name, db.clone(), vec![Box::new(RawStore::open(db).expect("raw"))]).expect("volume");
+    router.add(name, volume).expect("add");
+}
+
+fn capacities(own: Option<u64>, volumes: &[(&str, u64)]) -> Capacities {
+    Capacities { own, volumes: volumes.iter().map(|&(name, capacity)| (name.to_owned(), capacity)).collect() }
+}
+
+/// The volumes a block is on, by name.
+fn on(router: &Catalog, block: &Block) -> Vec<String> {
+    router.placements(block.cid().multihash()).expect("placements").into_iter().filter_map(|(v, _)| Some(router.volumes.get(v)?.name.clone())).collect()
+}
+
+fn put(router: &Catalog, block: &Block) {
+    router.put_block(block, CidVersion::V1).expect("put");
+}
+
+fn label(router: &Catalog, name: &str) -> Vec<u8> {
+    router.volumes.iter().find(|volume| volume.name == name).map(|volume| volume.label().to_vec()).expect("volume")
+}
+
+#[test]
+fn leaves_go_where_space_costs_least_and_structure_stays() {
+    let mut router = router();
+    extra(&mut router, "usb");
+    let loading = router.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
+    assert_eq!(loading, Loading { own: true, unstated: Vec::new(), missing: Vec::new(), loaded: 2 });
+    assert_eq!(router.filesystems().expect("filesystems").len(), 2, "on no disk, each its own");
+    let leaves: Vec<Block> = [100, 100, 50, 50].iter().enumerate().map(|(i, &len)| raw(&vec![u8::try_from(i).unwrap_or_default(); len])).collect();
+    for leaf in &leaves {
+        put(&router, leaf);
+    }
+    let placed: Vec<Vec<String>> = leaves.iter().map(|leaf| on(&router, leaf)).collect();
+    assert_eq!(placed, [["db"], ["usb"], ["db"], ["usb"]], "each where it's cheaper with it, the first of equals");
+    let stored: Vec<u64> = router.filesystems().expect("filesystems").iter().map(Filesystem::stored).collect();
+    assert_eq!(stored, [150, 150]);
+    // The database is cheaper now, but structure would stay there anyway
+    put(&router, &raw(&[9; 10]));
+    let data = crate::dagcbor::to_vec(&crate::model::Ipld::List(vec![crate::model::Ipld::Link(leaves[1].cid().clone().into())])).expect("encode");
+    let structure = Block::hash(Cidv1Spec::new(DAG_CBOR_CODEC, MultihashFunc::Sha2_256), data.into());
+    put(&router, &structure);
+    assert_eq!(on(&router, &structure), ["db"]);
+    // What's offered is the cheapest
+    let offer = router.offer().expect("offer");
+    assert_eq!(offer.fill, Some(crate::balance::Fill { stored: 150, capacity: 1000 }));
+    assert_eq!(router.room().expect("room"), Some(850));
+}
+
+#[test]
+fn a_volume_with_no_capacity_takes_no_copies() {
+    let mut router = router();
+    extra(&mut router, "usb");
+    extra(&mut router, "spare");
+    // Nothing stated, blocks go where they always have
+    let before = raw(b"before");
+    put(&router, &before);
+    assert_eq!(on(&router, &before), ["db"]);
+    assert_eq!(router.copy_cost(&[label(&router, "db")]).expect("cost"), None, "how full isn't known");
+    let loading = router.load_volumes(&capacities(None, &[("usb", 1000), ("gone", 5)]));
+    assert_eq!(loading, Loading { own: false, unstated: vec!["spare".to_owned()], missing: vec!["gone".to_owned()], loaded: 1 });
+    for i in 0..4u8 {
+        let leaf = raw(&[i; 10]);
+        put(&router, &leaf);
+        assert_eq!(on(&router, &leaf), ["usb"]);
+    }
+    // The repo's own volumes take none, so a copy there costs all there
+    // is, and moves to one that takes it
+    assert_eq!(router.copy_cost(&[label(&router, "db")]).expect("cost"), Some(f64::INFINITY));
+    assert!(router.copy_cost(&[label(&router, "usb")]).expect("cost").is_some_and(f64::is_finite));
+    let key = before.cid().multihash();
+    assert_eq!(router.cheaper_for(key, 6, 1.0).expect("cheaper"), Some(0));
+    assert_eq!(router.cheaper_for(key, 6, 0.0).expect("cheaper"), None, "worth nothing, it's worth no space");
+    assert!(router.move_to(key, 0).expect("move"));
+    assert_eq!(on(&router, &before), ["usb"]);
+    assert_eq!(router.get_block(&before.cid().clone().into()).expect("get"), Some(before.clone()));
+    assert!(router.own_labels().contains(&label(&router, "usb")), "what's on it this node may let go of");
+    assert!(!router.own_labels().contains(&label(&router, "spare")));
+}
+
+#[test]
+fn copies_dont_move_beside_a_copy_on_the_same_disk() {
+    let mut router = router();
+    extra(&mut router, "usb");
+    extra(&mut router, "stay");
+    router.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
+    let leaf = raw(b"leaf");
+    put(&router, &leaf);
+    let key = leaf.cid().multihash();
+    let (Some(id), Some(stay)) = (router.db.lookup(key).expect("lookup"), router.volumes.iter().position(|volume| volume.name == "stay")) else {
+        panic!("no leaf, or no stay");
+    };
+    assert!(router.copy_into(stay, id, &leaf).expect("copy"));
+    assert_eq!(on(&router, &leaf), ["db", "stay"]);
+    router.add_risk("usb", "disk:one").expect("risk");
+    router.add_risk("stay", "disk:one").expect("risk");
+    assert_eq!(router.cheaper_for(key, 4, 1.0).expect("cheaper"), None, "usb is on the disk stay is on");
+    router.remove_risk("stay", "disk:one").expect("unrisk");
+    assert_eq!(router.cheaper_for(key, 4, 1.0).expect("cheaper"), Some(1));
+}
+
+#[test]
+fn volumes_on_one_filesystem_share_a_fill_as_the_config_says() {
+    let scratch = Scratch::new("room-shared");
+    let repo = scratch.path().join("repo");
+    Catalog::open_repo(&repo).expect("open").add_volume("usb", &scratch.path().join("usb")).expect("add");
+    std::fs::write(repo.join(crate::config::FILE), "[node]\ncapacity = 1000\n\n[volume.usb]\ncapacity = 500\n").expect("config");
+    let router = Catalog::open_repo(&repo).expect("reopen");
+    let filesystems = router.filesystems().expect("filesystems");
+    let shared: Vec<(Vec<String>, u64)> = filesystems.iter().map(|filesystem| (filesystem.names.clone(), filesystem.capacity)).collect();
+    assert_eq!(shared, [(vec!["db".to_owned(), "shards".to_owned(), "usb".to_owned()], 1500)]);
+    assert!(router.room().expect("room").is_some_and(|room| room <= 1500));
+}
+
+#[test]
+fn the_publics_share_is_of_every_capacity_together() {
+    let mut router = router();
+    assert_eq!(router.public_fill(0.1).expect("fill"), None);
+    extra(&mut router, "usb");
+    router.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
+    assert_eq!(router.public_fill(0.1).expect("fill"), Some(crate::balance::Fill { stored: 0, capacity: 200 }));
+}

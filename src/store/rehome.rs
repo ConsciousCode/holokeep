@@ -72,7 +72,7 @@ impl Catalog {
         let threshold = self.shards.as_ref().and_then(|shards| shards.threshold).unwrap_or_default();
         let file = i64::try_from(u64::from(crate::unixfs::DataType::File)).unwrap_or_default();
         // Volumes are attached ones' ids, which are integers
-        let own = self.own_volumes().iter().filter_map(|&volume| self.ids.get(volume)).map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        let own = self.placed_volumes().iter().filter_map(|&volume| self.ids.get(volume)).map(ToString::to_string).collect::<Vec<_>>().join(", ");
         // The name's kept off an index: every link in a file has the same
         // one, so that'd be searched through for each step
         let rows: Vec<(Id, Vec<u8>, i64)> = self.db.conn()
@@ -134,11 +134,6 @@ impl Catalog {
         Ok(true)
     }
 
-    /// The repo's own volumes, by index, as placements have them.
-    fn own_volumes(&self) -> Vec<usize> {
-        self.placement.iter().map(|&(volume, _)| volume).collect()
-    }
-
     /// Keep a file whole if every leaf is a block of its own, whole in the
     /// delta store with nothing a delta on it, or a block in this repo's
     /// shards, and those in the delta store take most of their size there:
@@ -156,7 +151,7 @@ impl Catalog {
         if !self.raw_leaves(candidate.root, &mut leaves)? {
             return Ok(false);
         }
-        let own = self.own_volumes();
+        let own = self.placed_volumes();
         // What the delta store takes of the leaves it has, and which those are
         let mut stored = 0_i64;
         let mut in_delta = Vec::with_capacity(leaves.len());

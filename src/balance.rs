@@ -129,6 +129,12 @@ pub fn weight(cost: f64) -> f64 {
     1.0 / cost.max(1e-12)
 }
 
+/// A share of some bytes, rounded down: as seconds, which scale by a
+/// float without a cast, exactly to 2^53.
+pub fn share_of(bytes: u64, share: f64) -> u64 {
+    std::time::Duration::from_secs(bytes).mul_f64(share.clamp(0.0, 1.0)).as_secs()
+}
+
 /// A count as a float, for ratios: exact to 2^53, near enough past it.
 fn lossy(n: u64) -> f64 {
     // Two halves, each exact

@@ -16,10 +16,9 @@ A node's **cost** of space is the odds of it being full:
 c(p) = p / (1 − p)
 ```
 
-Here `p` is how full the node is. It's the amount stored divided by the node's
-`capacity` (see [[Configuration]]). A node without a capacity divides the amount
-stored by the sum of the amount stored and the free disk space, so other uses of
-the disk only count insofar as they consume free space.
+Here `p` is how full the volume holding the copy is. It's the amount stored on
+the volume divided by the volume's capacity, which is always stated (see
+[[#Choosing a volume]] and [[Configuration]]).
 
 The cost `c` is 1 when the node is half full, 9 at 90% and 99 at 99%, and it
 grows without limit as the node fills up. This replaces *watermarks* (fixed fill
@@ -75,9 +74,9 @@ however many of its volumes (storage locations) hold the block. A volume that tw
 members share, such as a network storage device (NAS) that both mount, also counts
 only once.
 
-Which of its volumes a node puts a copy on, and whether a node should hold more
-than one copy, are matters of the node's own placement, to be worked out later
-(see [[#Bits and access]] for a proposal).
+Which of its volumes a node puts a copy on is the node's own placement (see
+[[#Choosing a volume]]). Whether a node should hold more than one copy is still to
+be worked out (see [[#Bits and access]] for a proposal).
 The risks that volumes share (see [[Replication and Retention#Risks]]) are meant
 for that decision, not for this one. Counting *tolerance* (how many risks must
 fail to lose a block) instead of members would bring risks into this calculation.
@@ -112,10 +111,56 @@ what it says. If it's removed, the last value becomes the mean of the prior, and
 estimation continues from there. So setting it and then removing it resets the
 estimate.
 
+## Choosing a volume
+
+A node keeps copies only on volumes whose capacity is stated: the repo's own
+volumes (its database and its shards) under the node's `capacity`, and each volume
+added with `hk volume add` under `capacity` in its own `[volume.<name>]` section
+(see [[Configuration#Volumes]]). No capacity is guessed from the free space, since
+only you know how much of a disk is meant for holokeep. A volume without a
+capacity takes no copies, and a node with no volume that has one won't start.
+
+Each volume has its own cost, `c(p)`, worked out from its own fill and its own
+capacity. Adding up a node's volumes into one capacity would hide a full volume
+behind an empty one: a node with one full disk and one empty one would look half
+full, though the empty disk could take a copy at no cost at all. Volumes on one
+filesystem (the same device) do share one fill, against their capacities added
+up, as the repo's own database and shards always have, since they fill the same
+disk.
+
+- **New leaves** go on the volume whose space would cost least with the leaf, of
+  those with room for it. When two would cost the same, the first wins, the repo's
+  own volumes first. Over time, this fills the node's volumes evenly. Structure
+  always goes in the repo's own database, where it's queried. A leaf that's a
+  range of a file imported in place stays a range of that file, which takes no
+  room. With no capacity stated anywhere, as for a command run on a repo with no
+  config, blocks go where [[Storage#Placement]] says.
+- **What's offered** to other members is the volume where space costs least: its
+  room, and how full it is. There's still one offer per block from each node, so
+  nothing between nodes changes. The mesh chooses among nodes in the same way that
+  a node chooses among its volumes.
+- **Trim** weighs a copy against what space costs on the volume it's on. A copy
+  on a volume that takes no copies is weighed as if that volume were full. A copy
+  worth less than its space where it is, but worth its space on another of the
+  node's volumes, is moved there, rather than handed off or dropped. No copy is
+  added. The next trim doesn't move it back, since the copy is worth its space
+  where it went, counted as stored there.
+- **No two copies on one filesystem.** A copy doesn't move to a volume on the same
+  device as a copy that stays on another volume here, or on the same disk (see
+  [[Replication and Retention#Risks]]). Since `k` counts members for now (see
+  [[#What counts as a copy]]), a node keeps one copy of a block on its own
+  volumes, so this matters only when a copy moves.
+
+The public's share (see [[Cooperation]]) stays one share of the whole node, of
+every volume's capacity added up. Copies held for the public aren't about
+durability, so it doesn't matter which volume they're on beyond what it costs. A
+public leaf goes on whichever volume costs least, as any new leaf does.
+
 ## Bits and access
 
 **Proposed, not built.** This would replace counting members (see [[#What counts
-as a copy]]) once nodes place copies on particular volumes.
+as a copy]]), now that nodes place copies on particular volumes (see
+[[#Choosing a volume]]).
 
 A copy protects against two different losses:
 
@@ -148,32 +193,6 @@ kind of copy is preferred. The preference comes from the sum:
   settles for this when no other node will take it.
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
-
-### Choosing a volume
-
-Each volume has its own cost, `c(p)`, worked out from its own fill and its own
-`capacity`. Adding up a node's volumes into one capacity would hide a full volume
-behind an empty one: a node with one full disk and one empty one would look half
-full, though the empty disk could take a copy at no cost at all.
-
-So a node weighs a copy on each of its volumes, as value minus that volume's cost,
-and offers the best of them. The mesh chooses among nodes in the same way that a
-node chooses among its volumes. A node is then simply a set of volumes that share
-one way of being reached. There's still one offer per block from each node, so
-nothing between nodes changes. When two volumes would add the same value, the
-cheaper one wins. Over time, that spreads copies so that the node's volumes fill
-evenly.
-
-A node never puts two copies of a block on one filesystem. Volumes on the same
-device share one fill, as the repo's own database and shards do, and a volume on
-the same device as one already holding the block, or on the same disk (see
-[[Replication and Retention#Risks]]), adds nothing as another copy. Each
-volume's `capacity` is stated explicitly; none is assumed.
-
-The public's share (see [[Cooperation]]) would stay one share of the whole node.
-Copies held for the public aren't about durability, so it doesn't matter which
-volume they're on beyond what it costs. A public leaf would go on whichever volume
-costs least.
 
 ### Two failure rates
 
@@ -308,8 +327,8 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
 
 ## Not decided
 
-- **Placement within a node**: which volume a copy goes on, and when a node should
-  hold a second copy. [[#Bits and access]] proposes an answer. A machine with
+- **A second copy within a node**: when a node should hold a second copy, on
+  another of its disks. [[#Bits and access]] proposes an answer. A machine with
   several disks would then behave somewhat like a mirrored array (RAID 1),
   protecting against disk failures but not against loss of the machine. Whether
   the risks volumes share (see [[Replication and Retention#Risks]]) should also
@@ -331,4 +350,5 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
   The rules on this page would apply unchanged among those candidates.
 
 Source: `src/balance.rs`, with its use in `src/net/durability.rs` and
-`src/net/trim.rs`; `src/store/uses.rs` for local value.
+`src/net/trim.rs`; `src/store/room.rs` for choosing a volume;
+`src/store/uses.rs` for local value.

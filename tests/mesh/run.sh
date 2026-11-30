@@ -80,9 +80,12 @@ machine() {
     on "$name" mkdir -p /soup
 }
 
-# Start a node's daemon, with any more arguments, and wait till it answers
+# Start a node's daemon, with any more arguments, and wait till it answers.
+# A node takes copies only on volumes with a capacity, so it has one,
+# all but empty, unless it's said
 node_up() {
     local name=$1; shift
+    case " $* " in *" --capacity "*) ;; *) set -- "$@" --capacity 100G ;; esac
     podman exec -d "$run-$name" sh -c "exec hk node run $* >>/tmp/node.log 2>&1"
     wait_for "$name's node to run" on "$name" hk node status
 }

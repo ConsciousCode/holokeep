@@ -30,7 +30,6 @@ use tokio::net::unix::OwnedWriteHalf;
 use super::mesh::{self, Error, Members, Place, Result, unless_busy};
 use super::durability::Report;
 use super::node::{AuditId, Event, FetchId, Node, TrimId};
-use super::trim::Space;
 use crate::cid::CidRef as _;
 use crate::store::{Db, ExternalFile, Mount};
 
@@ -459,13 +458,14 @@ pub fn trim(place: &Place) -> Result<Option<super::trim::Report>> {
         let mut words = line.split_whitespace();
         if words.next() == Some("trimmed") {
             let mut number = || words.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_default();
-            let (considered, dropped, freed, handed, public) = (number(), number(), number(), number(), number());
+            let (considered, dropped, freed, handed, public, moved) = (number(), number(), number(), number(), number(), number());
             return Ok(Some(super::trim::Report {
                 considered: usize::try_from(considered).unwrap_or_default(),
                 dropped: usize::try_from(dropped).unwrap_or_default(),
                 handed: usize::try_from(handed).unwrap_or_default(),
                 freed,
                 public: usize::try_from(public).unwrap_or_default(),
+                moved: usize::try_from(moved).unwrap_or_default(),
             }));
         }
         if line.starts_with("unknown command") {
@@ -682,7 +682,7 @@ fn control_socket(place: &Place, shared: bool) -> Result<UnixListener> {
 
 /// A node alone, its swarm's key no member's, made a member of a mesh:
 /// started again, as that mesh's node, if it's in one now.
-fn join_mesh(place: &Place, listen: &Listen, balance: Balance) -> Result<Option<Node>> {
+fn join_mesh(place: &Place, listen: &Listen, balance: &Balance) -> Result<Option<Node>> {
     let (mut joined, alone) = open_node(place)?;
     if alone {
         return Ok(None);
@@ -730,7 +730,7 @@ fn notice_change(node: &mut Node, remounts: &mut Remounts, path: PathBuf, again:
 
 /// Join the mesh this node's been made a member of, if it can now. Returns
 /// whether that's been dealt with.
-fn join_now(node: &mut Node, alone: &mut bool, place: &Place, listen: &Listen, balance: Balance) -> Result<bool> {
+fn join_now(node: &mut Node, alone: &mut bool, place: &Place, listen: &Listen, balance: &Balance) -> Result<bool> {
     match join_mesh(place, listen, balance) {
         Ok(joined) => {
             if let Some(joined) = joined {
@@ -748,18 +748,36 @@ fn join_now(node: &mut Node, alone: &mut bool, place: &Place, listen: &Listen, b
 }
 
 /// How the daemon weighs copies against space: what it means to keep at
-/// most, and the chance of a copy being lost.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// most on each volume, the share of that given to the public, and the
+/// chance of a copy being lost.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Balance {
-    pub space: Space,
+    pub capacities: crate::store::Capacities,
+    pub cooperative: f64,
     pub copy_loss: f64,
 }
 
 impl Balance {
-    fn set(self, node: &mut Node) -> Result<()> {
-        node.set_space(self.space);
+    /// Weigh as this says, on whichever volumes have a capacity, saying
+    /// which don't; and refuse to run with none, there being nowhere to
+    /// keep copies.
+    fn set(&self, node: &mut Node) -> Result<()> {
+        node.set_cooperative(self.cooperative);
         node.set_copy_loss(self.copy_loss);
-        node.measure()
+        let loading = node.load_volumes(&self.capacities)?;
+        if !loading.own {
+            eprintln!("warning: the repo's own volumes have no capacity set, so they take no copies: set one with --capacity or `capacity` in config.toml");
+        }
+        for name in &loading.unstated {
+            eprintln!("warning: volume {name} has no capacity set, so it takes no copies: set one as `capacity` under [volume.{name}] in config.toml");
+        }
+        for name in &loading.missing {
+            eprintln!("warning: config.toml sets a capacity for volume {name}, but no volume {name} is attached");
+        }
+        if loading.loaded == 0 {
+            return Err(Error::Invalid("no volume has a capacity set, so there's nowhere to keep copies: set one with --capacity or `capacity` in config.toml, or `capacity` under [volume.<name>] for a volume added with `hk volume add`".into()));
+        }
+        Ok(())
     }
 }
 
@@ -848,7 +866,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 answer_patiently(&mut node, place, stream, copies, collecting, alone, &mut join, &mut waiting).await?;
                 joining |= join;
                 if joining {
-                    joining = !join_now(&mut node, &mut alone, place, &listen, balance)?;
+                    joining = !join_now(&mut node, &mut alone, place, &listen, &balance)?;
                 }
             },
             _ = redial.tick() => {
@@ -866,7 +884,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 }
                 // Anything that was busy before, tried again
                 if joining {
-                    joining = !join_now(&mut node, &mut alone, place, &listen, balance)?;
+                    joining = !join_now(&mut node, &mut alone, place, &listen, &balance)?;
                 }
                 for path in std::mem::take(&mut changed_again) {
                     notice_change(&mut node, &mut remounts, path, &mut changed_again)?;
@@ -1160,10 +1178,10 @@ impl Waiting {
                 (self.auditing.remove(&id), format!("audited {} {} {}\n", report.advertised, report.copied, report.short))
             },
             Event::Trimmed { id, report } => {
-                if report.dropped > 0 || self.trimming.contains_key(&id) {
-                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed, {} held for the public", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed), report.public);
+                if report.dropped > 0 || report.moved > 0 || self.trimming.contains_key(&id) {
+                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed, {} held for the public, {} moved to another volume here", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed), report.public, report.moved);
                 }
-                (self.trimming.remove(&id), format!("trimmed {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public))
+                (self.trimming.remove(&id), format!("trimmed {} {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public, report.moved))
             },
             Event::Checked { id, known } => (self.checking.remove(&id), checked(&known)),
             Event::Fetched { id, .. } if self.for_amino.contains_key(&id) => {
@@ -1290,14 +1308,21 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     let _ = writeln!(out, "trickle\t{:.1}s", node.trickle_interval().as_secs_f64());
     let free = node.catalog().offer()?.free;
     let _ = writeln!(out, "free\t{}", free.map_or_else(|| "unknown".to_owned(), crate::health::bytes));
-    let space = node.space();
-    let _ = writeln!(out, "capacity\t{}", space.capacity.map_or_else(|| "none".to_owned(), crate::health::bytes));
-    let _ = writeln!(out, "stored\t{}", crate::health::bytes(space.stored()));
-    if let Some(fill) = node.fill()? {
-        let _ = writeln!(out, "full\t{:.1}%, space costing {:.3}", fill.share() * 100.0, fill.cost());
+    for filesystem in node.catalog().filesystems()? {
+        let fill = filesystem.fill();
+        let _ = writeln!(
+            out,
+            "volumes\t{}: {} of {}, {:.1}% full, space costing {:.3}",
+            filesystem.names.join(" "),
+            crate::health::bytes(filesystem.stored()),
+            crate::health::bytes(filesystem.capacity),
+            fill.share() * 100.0,
+            fill.cost(),
+        );
     }
-    let public = node.space().public_fill(free).map_or_else(String::new, |fill| format!(", {:.1}% of it, space costing {:.3}", fill.share() * 100.0, fill.cost()));
-    let _ = writeln!(out, "public\t{} held of a {}% share{public}", crate::health::bytes(space.public()), space.share * 100.0);
+    let held = node.catalog().filesystems()?.iter().fold(0u64, |sum, filesystem| sum.saturating_add(filesystem.public()));
+    let public = node.catalog().public_fill(node.cooperative())?.map_or_else(String::new, |fill| format!(", {:.1}% of it, space costing {:.3}", fill.share() * 100.0, fill.cost()));
+    let _ = writeln!(out, "public\t{} held of a {}% share{public}", crate::health::bytes(held), node.cooperative() * 100.0);
     let _ = writeln!(out, "copy loss\t{}", node.copy_loss());
     let _ = writeln!(out, "ttl\t{}", crate::config::duration_text(node.ttl()));
     let _ = writeln!(out, "collecting\t{}", if collecting { "yes" } else { "no" });

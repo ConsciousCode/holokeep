@@ -528,8 +528,10 @@ Some notation used in the table:
   that volume is at risk from (see [[Replication and Retention]]).
 - An **offer** is
   `{risks: [string], free: uint | null, fill?: {stored: uint, capacity: uint}}`.
-  `fill` says how full the member is, which determines how costly space is to
-  it (see [[Replication as a Balance]]). Older builds omit it.
+  It describes the member's volume where space costs least: `free` is the room
+  there, and `fill` says how full it is, which determines how costly space is to
+  the member (see [[Replication as a Balance#Choosing a volume]]). Older builds
+  omit `fill`.
 - `user?` stands for the optional field `user: CID`: the key of the user whose
   blocks the request concerns. Older builds omit it (see
   [[#Users sharing a mesh]]).

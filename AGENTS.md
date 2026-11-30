@@ -107,10 +107,11 @@ works. This is what neither says.
   whether it states intent or merely tunes a process that could find
   its own level.
 - **Copies are a balance, not a count** (built 2026-11-28; the wiki's
-  "Replication as a Balance"). Space costs a node `p/(1−p)`, `p` its
-  stored over its `capacity` (once `target`), or over stored + free with none (the
-  user chose this so a disk's other files don't cut default
-  durability). A block's `k`-th copy is worth `q^(k−n)`, `n` its
+  "Replication as a Balance"). Space costs a volume `p/(1−p)`, `p` what's
+  stored on its filesystem over the capacities stated there (the node's
+  `capacity`, once `target`, for the repo's own volumes). Stored + free
+  for a node with none, the user's first choice, gave way on 2026-11-30
+  to capacities always stated (see "Placement per volume"). A block's `k`-th copy is worth `q^(k−n)`, `n` its
   `copies`, `q` the chance of losing a copy (`copy-loss`, 0.1). Add
   where worth ≥ the member's cost with the block, drop where worth <
   cost here; both count the block as stored, which is what stops
@@ -129,10 +130,10 @@ works. This is what neither says.
   offering its best value minus marginal cost, never a summed capacity
   (it hides a full disk behind an empty one); the public's share stays
   node-wide. `q_node` measurable from sightings, `q_volume` stays
-  `copy-loss`. To be built with per-volume capacity, in three steps;
-  see "Next: placement per volume" below. A node whose fill isn't known (no free space
-  reported, as in the in-memory node tests) costs 1, so `copies` acts
-  as a count there. Not built: estimating `q` from losses (Beta prior
+  `copy-loss`. Built in three steps, the first (cost per volume) done;
+  see "Placement per volume" below. A node whose fill isn't known (no
+  volume with a capacity, as in the in-memory node tests that set none)
+  costs 1, so `copies` acts as a count there. Not built: estimating `q` from losses (Beta prior
   `(lost+1)/(seen+10)` over the `TTL` window, `copy-loss` then fixing it
   till removed, a reset); the user doubts it's worth it, losses being
   rare and catastrophic. Local value `ℓ` (built 2026-11-28) is one
@@ -321,34 +322,39 @@ it, which the user may want cancelled with the command; `hk block get`
 falling back to Amino as `cat` and `get` do; a "hold no copies" setting
 for a relay like miny; `strip = true` for a smaller binary.
 
-## Next: placement per volume (decided 2026-11-30)
+## Placement per volume (step 1 built 2026-11-30)
 
-Step 1 of the wiki's "Bits and access", all local, nothing new on the
-wire:
+Step 1 of the wiki's "Bits and access" is built (`src/store/room.rs`),
+all local, nothing new on the wire:
 
-- **Today**: `place()` is a fixed list, so new blocks go only to the
-  main database and shards; volumes from `hk volume add` get blocks only
-  by `hk volume replicate` (the old tolerance-by-risks model). `stored()`,
-  `Space` and `measure` are one fill for the node; `offer()` is the own
-  volume's free space.
-- **Capacity per volume is explicit** (the user's call): stated, never
-  guessed. Config is where intent lives, so `[volume.<name>] capacity`
-  beside the node's `capacity`, which stays the main volumes'. The
-  shape's still to settle in the session that builds it.
-- **Fill per filesystem**: the database and shards volumes share one
-  disk, so volumes on one device share a fill.
-- **No two copies on one filesystem**: a volume on the same device
-  (`st_dev`) as one already holding a block is worth nothing for another
-  copy. `st_dev` misses btrfs subvolumes and LVM volumes on one disk
-  (distinct devices, same disk), so a shared `disk:` risk counts as the
-  same filesystem too. That's placement's use of risks, which the
-  balance itself still leaves out.
-- **New leaves go on the cheapest volume** that can take them; trim
-  weighs a copy against its own volume's cost, and may move a leaf to a
-  cheaper volume of the same node (no copy added). The node's offer is
-  its cheapest volume's `Fill`, so the wire format holds.
-- `hk volume replicate` is to fold into the balance once placement does
-  its job (fewer moving parts).
+- **Capacities are stated, never guessed**: `[volume.<name>] capacity`,
+  and the node's `capacity` for the repo's own volumes (db and shards).
+  A volume without one takes no copies, with a warning; `hk node run`
+  refuses to start with none loaded. The user chose (2026-11-30) that
+  this holds for the repo's own volumes too, so every machine needs a
+  `capacity` now, and the mesh tests pass `--capacity 100G` unless a
+  scenario says one. The old fill of stored + free (for a node with no
+  capacity) is gone.
+- **The catalog owns it**, not the node: `Catalog::open_repo` loads the
+  capacities from the config (the main mesh's `capacity`), so `hk add`
+  places leaves the same way as the daemon; the daemon loads again with
+  its flag or mesh's value (`daemon::Balance`). What's stored per
+  filesystem is measured by SQL at most once a minute and counted as
+  it's placed or let go of in between; `trim::Space` is gone.
+- **Fill per filesystem** (same `st_dev`), capacities summed. In-memory
+  volumes (tests) are on no device, so each is a filesystem of its own.
+- **New raw leaves** go on the cheapest filesystem with room, after the
+  offset store (a range of a file kept in place costs nothing); with
+  nothing loaded or no room, the old fixed order. Structure stays in
+  the main database.
+- **Trim** weighs each copy against its own filesystem's cost
+  (`copy_cost`); a copy on an own volume that isn't loaded costs
+  infinity, so it moves off. A copy that goes but is worth its space on
+  another loaded filesystem is moved there (`cheaper_for`, `move_to`)
+  before handing off; never beside a staying copy on the same device or
+  `disk:` risk. Loaded volumes count as own (droppable, collectable).
+- **The offer** is the cheapest filesystem's room and fill.
 
-Then step 2, `k_volume` and `k_node` with a mesh scenario of a shared
-volume; step 3, `q_node` measured from sightings.
+Next, step 2: `k_volume` and `k_node`, with a mesh scenario of a shared
+volume, and `hk volume replicate` folded into the balance; step 3,
+`q_node` measured from sightings.

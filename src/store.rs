@@ -41,6 +41,7 @@ mod ipld;
 pub mod merge;
 mod offset;
 pub mod rehome;
+mod room;
 pub mod overlay;
 mod raw;
 mod shards;
@@ -58,6 +59,7 @@ pub use shards::ShardStore;
 pub use unixfs::UnixfsStore;
 pub use compact::{Compact, Compaction, Outcome, Space};
 pub use rehome::Rehomed;
+pub use room::{Capacities, Filesystem, Loading};
 pub use git::GitDeltas;
 pub use volume::{Volume, tolerance};
 
@@ -536,6 +538,10 @@ pub struct Catalog {
     guest: Option<(Link, std::collections::HashSet<Vec<u8>>)>,
     /// Leaves read here for this node's own ends, not yet written.
     uses: std::cell::RefCell<uses::Uses>,
+    /// The volumes that take copies, by filesystem (see `room`).
+    filesystems: Vec<room::Filesystem>,
+    /// When what's stored on each was last measured.
+    measured: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 /// Asks a running node to fetch blocks, just them, saying whether it
@@ -768,10 +774,15 @@ impl Catalog {
         let mut catalog = Self::with_shards(db, Some(shards))?;
         // Uses fade over the ttl the repo's configured with; a config that
         // won't read is said so by whatever reads it for itself
-        let ttl = crate::config::Config::load(dir).ok().and_then(|config| config.node.ttl).unwrap_or(crate::config::TTL);
-        catalog.uses = std::cell::RefCell::new(uses::Uses::new(ttl));
+        let config = crate::config::Config::load(dir).unwrap_or_default();
+        catalog.uses = std::cell::RefCell::new(uses::Uses::new(config.node.ttl.unwrap_or(crate::config::TTL)));
         catalog.locate(0, &path)?;
         catalog.attach_known()?;
+        // Leaves go where the config says there's room, as the main mesh's
+        // node weighs it; a node of another mesh, or told otherwise, loads
+        // its own
+        let own = config.node.capacity.or(config.node.target);
+        catalog.load_volumes(&Capacities::of(&config, own));
         catalog.catch_up_if_free()?;
         catalog.sign_as(dir)?;
         // Once there's a key to say it with, in one sign; another time if
@@ -1594,7 +1605,7 @@ impl Catalog {
         if let Some(&(v, s)) = placement.iter().find(|&&(v, s)| volumes.get(v).is_none_or(|volume| volume.stores().get(s).is_none())) {
             return Err(Error::UnknownStore(format!("volume {v}, store {s}")));
         }
-        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)) };
+        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)), filesystems: Vec::new(), measured: std::cell::Cell::new(None) };
         for volume in volumes {
             catalog.attach(volume)?;
         }
@@ -2242,12 +2253,10 @@ impl Catalog {
         Ok(found.into_values().collect())
     }
 
-    /// The labels of the volumes new blocks are placed in, the repo's own:
+    /// The labels of the repo's own volumes and those that take copies:
     /// those whose copies this node can let go of.
     pub fn own_labels(&self) -> Vec<Vec<u8>> {
-        let mut labels: Vec<Vec<u8>> = self.placement.iter().filter_map(|&(v, _)| Some(self.volumes.get(v)?.label().to_vec())).collect();
-        labels.dedup();
-        labels
+        self.own_volumes().into_iter().filter_map(|v| Some(self.volumes.get(v)?.label().to_vec())).collect()
     }
 
     /// Where a leaf is in the repo's own volumes, if every copy there can
@@ -2258,7 +2267,7 @@ impl Catalog {
         if key.code() == IDENTITY || self.cids(key)?.iter().any(|cid| cid.codec() != crate::cid::RAW_CODEC) {
             return Ok(None);
         }
-        let own: Vec<usize> = self.placement.iter().map(|&(v, _)| v).collect();
+        let own = self.own_volumes();
         let placed: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v)).collect();
         if placed.is_empty() {
             return Ok(None);
@@ -2387,7 +2396,7 @@ impl Catalog {
         if key.code() == IDENTITY {
             return Ok(None);
         }
-        let own: Vec<usize> = self.placement.iter().map(|&(v, _)| v).collect();
+        let own = self.own_volumes();
         let placed: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v)).collect();
         if placed.is_empty() || placed.iter().any(|(_, form)| form == "claims") {
             return Ok(None);
@@ -2512,6 +2521,7 @@ impl Catalog {
                     let Some(bytes) = self.named(placement)?.remove(key.as_ref())? else {
                         return Err(Error::Volume(format!("{} can't let {key:?} go", placement.1)));
                     };
+                    self.gave(placement.0, bytes);
                     freed = freed.saturating_add(bytes);
                     self.unrecord(id, placement.0)?;
                 }
@@ -2730,16 +2740,6 @@ impl Catalog {
             .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         volumes.into_iter().map(|(volume, label)| Ok(Replica { label, risks: self.risks(volume)? })).collect()
-    }
-
-    /// Where this catalog would keep a block another node sends it: its own
-    /// volume, or failing that its first.
-    pub fn offer(&self) -> Result<Offer> {
-        let v = self.own().unwrap_or_default();
-        let (Some(&id), Some(volume)) = (self.ids.get(v), self.volumes.get(v)) else {
-            return Ok(Offer { risks: Vec::new(), free: None, fill: None });
-        };
-        Ok(Offer { risks: self.risks(id)?, free: volume.path().and_then(free_space), fill: None })
     }
 
     /// A block as it can be read now, verified, under the first CID it was
@@ -4280,8 +4280,15 @@ impl Catalog {
         Ok(())
     }
 
-    /// Offer a block to each store in turn.
+    /// Place a block: a leaf where space costs least (see `room`), and
+    /// anything else, or a leaf with nowhere taking copies with room for
+    /// it, offered to each store in turn.
     fn place(&self, block: &Block, provenance: Provenance<'_>) -> Result<Placement> {
+        if block.cid().codec() == crate::cid::RAW_CODEC
+            && let Some(placed) = self.place_leaf(block, provenance)?
+        {
+            return Ok(placed);
+        }
         for &(volume, store) in &self.placement {
             let Some(store) = self.volumes.get(volume).and_then(|v| v.stores().get(store)) else {
                 continue;

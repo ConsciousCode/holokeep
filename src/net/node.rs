@@ -63,7 +63,7 @@ use crate::multihash::Multihash;
 use crate::store::BlockIndex;
 use super::mesh::{Error, Members, Result, unless_busy};
 use super::structure::{self, Cursors, Notice, Wants};
-use super::trim::{self, Ack, Dropped, Grant, Intent, Space, Trim};
+use super::trim::{self, Ack, Dropped, Grant, Intent, Trim};
 use crate::cid::{Cid as _, CidRef};
 use crate::model::Link;
 use crate::store::{Catalog, ExternalFile};
@@ -330,14 +330,15 @@ struct Group<R> {
 /// there is, the chance of a copy being lost, and what space costs each
 /// member, as it last said.
 struct Weighing {
-    space: Space,
+    /// The share of every capacity given to the public, `cooperative`.
+    cooperative: f64,
     copy_loss: f64,
     costs: HashMap<PeerId, f64>,
 }
 
 impl Default for Weighing {
     fn default() -> Self {
-        Self { space: Space::default(), copy_loss: crate::balance::PRIOR, costs: HashMap::new() }
+        Self { cooperative: crate::config::COOPERATIVE, copy_loss: crate::balance::PRIOR, costs: HashMap::new() }
     }
 }
 
@@ -1578,10 +1579,21 @@ impl Node {
         Ok(arrived)
     }
 
-    /// Weigh the repo's space as this says: under its capacity, if it has
-    /// one, else what's stored and free together.
-    pub const fn set_space(&mut self, space: Space) {
-        self.weighing.space = space;
+    /// Take copies on the volumes these capacities are stated for, and on
+    /// no others (see `store::room`).
+    pub fn load_volumes(&mut self, capacities: &crate::store::Capacities) -> Result<crate::store::Loading> {
+        let loading = self.catalog.load_volumes(capacities);
+        self.catalog.measure()?;
+        Ok(loading)
+    }
+
+    /// Give this share of every capacity to the public, `cooperative`.
+    pub const fn set_cooperative(&mut self, share: f64) {
+        self.weighing.cooperative = share;
+    }
+
+    pub const fn cooperative(&self) -> f64 {
+        self.weighing.cooperative
     }
 
     /// Weigh copies by this chance of losing one.
@@ -1601,18 +1613,12 @@ impl Node {
     /// Measure what's stored here again, and what of it's held for the
     /// public.
     pub fn measure(&mut self) -> Result<()> {
-        self.weighing.space.update(self.catalog.stored()?);
-        self.weighing.space.held_for_public(self.catalog.public_bytes()?);
-        Ok(())
+        Ok(self.catalog.measure()?)
     }
 
-    pub const fn space(&self) -> Space {
-        self.weighing.space
-    }
-
-    /// How full this node is, if that's known.
+    /// How full this node is, if that's known: where space costs least.
     pub fn fill(&self) -> Result<Option<crate::balance::Fill>> {
-        Ok(self.weighing.space.fill(self.catalog.offer()?.free))
+        Ok(self.catalog.fill()?)
     }
 
     /// What space costs here, for the node's own copies.
@@ -1623,7 +1629,7 @@ impl Node {
     /// What space costs the public's share here: 1, if how full the node
     /// is isn't known, as copies cost then.
     pub fn public_cost(&self) -> Result<f64> {
-        Ok(crate::balance::cost(self.weighing.space.public_fill(self.catalog.offer()?.free), 0))
+        Ok(crate::balance::cost(self.catalog.public_fill(self.weighing.cooperative)?, 0))
     }
 
     /// What space costs the member it costs least of these, as each last
@@ -1700,6 +1706,7 @@ impl Node {
             group.report.handed = group.report.handed.saturating_add(report.handed);
             group.report.freed = group.report.freed.saturating_add(report.freed);
             group.report.public = group.report.public.saturating_add(report.public);
+            group.report.moved = group.report.moved.saturating_add(report.moved);
         }
         if group.parts.is_empty()
             && let Some(group) = self.trim_groups.remove(&id)
@@ -1800,7 +1807,7 @@ impl Node {
                 let mut grant = match self.serving(&peer, request.user())? {
                     Some(local) => {
                         let mut trims: Vec<&mut Trim> = self.trims.values_mut().map(|(_, trim)| trim).collect();
-                        self.catalog.viewing(local.uid, |catalog| trim::answer(catalog, &me, &peer, &request, &mut trims, &self.weighing.space))??
+                        self.catalog.viewing(local.uid, |catalog| trim::answer(catalog, &me, &peer, &request, &mut trims))??
                     },
                     None => Grant::default(),
                 };
@@ -2092,7 +2099,7 @@ impl Node {
             },
             request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
                 let haves = match self.serving(&peer, request.user())? {
-                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request, &self.weighing.space))??,
+                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??,
                     None => Haves::default(),
                 };
                 // The advertiser may be gone already
@@ -2130,15 +2137,10 @@ impl Node {
                     let _ = self.swarm.behaviour_mut().push.send_response(channel, kept);
                     return self.took_guest_claims(&local, &claims);
                 }
-                let size = request.size();
                 let kept = match self.serving(&peer, request.user())? {
-                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_push(catalog, &self.sightings, &peer, request, &self.weighing.space))??,
+                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_push(catalog, &self.sightings, &peer, request))??,
                     None => Kept::default(),
                 };
-                // Counted against the capacity till it's measured again
-                if !kept.is_empty() {
-                    self.weighing.space.took(size);
-                }
                 let _ = self.swarm.behaviour_mut().push.send_response(channel, kept);
                 return Ok(());
             },

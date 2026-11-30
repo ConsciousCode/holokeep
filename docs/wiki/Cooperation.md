@@ -41,10 +41,11 @@ gives strangers a fifth of the weight of a peer that only gives.
 
 ## The share
 
-`cooperative`, in the [[Configuration]], is the share of the node's `capacity`
-(the most it intends to store) that's given to the public, written as `"20%"` or
-`0.2`. It's 10% unless set. The share is taken out of the capacity, not added to
-it, so the amount stored never exceeds `capacity`.
+`cooperative`, in the [[Configuration]], is the share of the node's capacity
+(the most it intends to store, every volume's capacity added up) that's given to
+the public, written as `"20%"` or `0.2`. It's 10% unless set. The share is taken
+out of the capacity, not added to it, so the amount stored never exceeds the
+capacity.
 
 Let:
 
@@ -68,6 +69,12 @@ c_own    = (S − P) / (C − S)
   way, because their cost grows without limit as the disk fills.
 
 Neither purpose leaves space idle that the other would use.
+
+The share is one share of the whole node, whichever volumes its copies are on:
+copies held for the public aren't about durability, so a public leaf goes on
+whichever volume costs least, as any new leaf does. `c_own` is worked out for
+each filesystem the node's volumes are on, with its own `C`, `S` and `P` (see
+[[Replication as a Balance#Choosing a volume]]).
 
 ## What's held for whom
 
@@ -170,13 +177,6 @@ first.
 - **Load.** How much is served, and how fast, is limited by Bitswap (the block
   exchange protocol) according to credit, not by the share. The share concerns
   storage space, not bandwidth.
-
-## Not decided
-
-- **Per volume.** Once `capacity` applies to individual volumes (storage
-  locations), the share would most likely stay one share of the whole node, with
-  each public leaf going on whichever volume costs least. See
-  [[Replication as a Balance#Bits and access]].
 
 ## Counting it
 

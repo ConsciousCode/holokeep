@@ -17,6 +17,9 @@
 //! [mesh.work]         # the node of `--mesh work`, over [node]
 //! listen = "/ip4/0.0.0.0/tcp/4111"
 //!
+//! [volume.backup]     # a volume from `hk volume add`
+//! capacity = "500G"   # the most to keep on it
+//!
 //! [[mount]]           # mounted by `hk node run` while it runs
 //! dir = "~/soup"
 //!
@@ -55,6 +58,10 @@ pub struct Config {
     /// Each other mesh's node, by name, over `node`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mesh: BTreeMap<String, Node>,
+    /// Each volume added with `hk volume add`, by name: the repo's own
+    /// volumes are `[node]`'s `capacity`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volume: BTreeMap<String, Volume>,
     /// What the main mesh's node mounts while it runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mount: Vec<Mount>,
@@ -205,6 +212,16 @@ impl Listen {
     }
 }
 
+/// A volume added with `hk volume add`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Volume {
+    /// The most to keep on it. Unsaid, it takes no copies: a volume's
+    /// capacity is stated, never guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "size", serialize_with = "show_size")]
+    pub capacity: Option<u64>,
+}
+
 /// A directory to mount the soup on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -253,6 +270,11 @@ impl Config {
                 return Err(format!("[mesh.{name}]: clients are of the main mesh"));
             }
         }
+        for name in config.volume.keys() {
+            if name == "db" || name == "shards" {
+                return Err(format!("[volume.{name}]: the repo's own volumes' capacity is [node]'s `capacity`"));
+            }
+        }
         let mut names = std::collections::HashSet::new();
         for service in &config.serve {
             if service.name.is_empty() || !names.insert(service.name.as_str()) {
@@ -265,7 +287,7 @@ impl Config {
     /// As TOML, to read or to start a file from: `[node]`, each key of
     /// `unsaid` under what it's for, commented out as what it is unless
     /// said if this doesn't say it; then the rest, and, of `[mesh]`,
-    /// `[[mount]]` and `[[serve]]` not said, an example commented out.
+    /// `[volume]`, `[[mount]]` and `[[serve]]` not said, an example commented out.
     /// What it says is read back as this.
     pub fn show(&self, unsaid: &[Unsaid]) -> Result<String, String> {
         use std::fmt::Write as _;
@@ -288,6 +310,7 @@ impl Config {
         }
         let examples = [
             (self.mesh.is_empty(), "# [mesh.work]          # the node of `--mesh work`, over [node]\n# listen = \"/ip4/0.0.0.0/tcp/4111\"\n"),
+            (self.volume.is_empty(), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
             (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n"),
         ];
@@ -517,6 +540,11 @@ mod tests {
             target = "40G"
             cooperative = "25%"
 
+            [volume.backup]
+            capacity = "500G"
+
+            [volume.usb]
+
             [[mount]]
             dir = "~/soup"
 
@@ -536,6 +564,7 @@ mod tests {
         assert_eq!(parse_share("0.2"), Ok(0.2));
         assert!(Config::parse("[node]\ncooperative = 2").is_err(), "a share is at most all");
         assert_eq!(config.node("other").copies, Some(3), "a mesh unsaid is [node]'s");
+        assert_eq!((config.volume.get("backup").and_then(|volume| volume.capacity), config.volume.get("usb").map(|volume| volume.capacity)), (Some(500 << 30), Some(None)));
         assert_eq!((main.relay, work.relay), (Some(true), Some(true)));
         assert_eq!((main.amino_routers, main.amino_gateway_requests), (Some(Vec::new()), Some(16)));
         assert_eq!((main.copy_loss, work.copy_loss), (Some(0.05), Some(0.05)));
@@ -559,6 +588,8 @@ mod tests {
             "[mesh.main]\ncopies = 3",
             "[mesh.work]\nclients = true",
             "[[mount]]\nread-only = true",
+            "[volume.backup]\ncapacty = \"1G\"",
+            "[volume.db]\ncapacity = \"1G\"",
             "nodes = 1",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");

@@ -10,9 +10,10 @@
 //! A copy here is worth what it adds to its block's copies, one for each
 //! member holding one, weighed as `balance` says, and what it's used here
 //! (`store::uses`), which doesn't fall however many copies there are, so
-//! what's used is kept as a cache. Space costs the odds of this node's
-//! being full, the copy included; one worth less than its space is let
-//! go of.
+//! what's used is kept as a cache. Space costs the odds of the
+//! filesystem it's on being full, the copy included (see `store::room`);
+//! one worth less than its space is let go of, or moved to another
+//! volume of this node's where it's worth its space, no copy added.
 //! So there's no line at which trimming starts: as a node fills, the
 //! copies past what blocks want go first, then more, but never the last
 //! copy of anything.
@@ -63,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 use crate::multihash::Multihash;
-use crate::balance::{Fill, Scales, Worth};
+use crate::balance::{Scales, Worth};
 use crate::store::uses::Values;
 use crate::store::{BlockIndex as _, Catalog, Offer, Replica};
 
@@ -135,91 +136,6 @@ pub fn drops_before(key: &[u8], a: &PeerId, b: &PeerId) -> bool {
     score(key, a, 1.0) < score(key, b, 1.0)
 }
 
-/// Where the repo's space stands: the most to keep here, if there's a
-/// most, the share of it the public's, and what's stored, as last
-/// measured and taken in since, and of that what's held for the public.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Space {
-    pub capacity: Option<u64>,
-    /// The share of the capacity given to the public, `cooperative`.
-    pub share: f64,
-    stored: u64,
-    public: u64,
-}
-
-impl Space {
-    pub const fn new(capacity: Option<u64>) -> Self {
-        Self { capacity, share: crate::config::COOPERATIVE, stored: 0, public: 0 }
-    }
-
-    /// Give this share of the capacity to the public.
-    #[must_use]
-    pub const fn with_share(mut self, share: f64) -> Self {
-        self.share = share;
-        self
-    }
-
-    /// Take in what's held for the public, as measured.
-    pub const fn held_for_public(&mut self, bytes: u64) {
-        self.public = bytes;
-    }
-
-    /// What's held for the public, as last measured.
-    pub const fn public(&self) -> u64 {
-        self.public
-    }
-
-    /// How full the public's share is, if what it's of is known: what's
-    /// held for it, of the share of the capacity.
-    pub fn public_fill(&self, free: Option<u64>) -> Option<Fill> {
-        let capacity = Fill::of(self.stored, self.capacity, free)?.capacity;
-        Some(Fill { stored: self.public, capacity: lossy_share(capacity, self.share) })
-    }
-
-    /// Take in what's stored here, as measured.
-    pub const fn update(&mut self, stored: u64) {
-        self.stored = stored;
-    }
-
-    /// Note what's been taken in since what's stored was measured.
-    pub const fn took(&mut self, bytes: u64) {
-        self.stored = self.stored.saturating_add(bytes);
-    }
-
-    /// What's stored here, as last measured, and taken in since.
-    pub const fn stored(&self) -> u64 {
-        self.stored
-    }
-
-    /// How full it is for its own copies, with this much free, if that's
-    /// known: as if what's held for the public weren't there, so it costs
-    /// `(S − P)/(C − S)`.
-    pub fn fill(&self, free: Option<u64>) -> Option<Fill> {
-        let public = self.public.min(self.stored);
-        Fill::of(self.stored.saturating_sub(public), self.capacity.map(|capacity| capacity.saturating_sub(public)), free)
-    }
-
-    /// The space others may fill: what's free, if that's known, and under
-    /// the capacity, if there is one; None if neither.
-    pub const fn room(&self, free: Option<u64>) -> Option<u64> {
-        let under = match self.capacity {
-            Some(capacity) => Some(capacity.saturating_sub(self.stored)),
-            None => None,
-        };
-        match (free, under) {
-            (Some(free), Some(under)) => Some(if free < under { free } else { under }),
-            (Some(room), None) | (None, Some(room)) => Some(room),
-            (None, None) => None,
-        }
-    }
-}
-
-/// A share of some bytes, rounded down: as seconds, which scale by a
-/// float without a cast, exactly to 2^53.
-fn lossy_share(bytes: u64, share: f64) -> u64 {
-    std::time::Duration::from_secs(bytes).mul_f64(share.clamp(0.0, 1.0)).as_secs()
-}
-
 /// What a trim did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
@@ -233,6 +149,8 @@ pub struct Report {
     pub freed: u64,
     /// Leaves looked at that were held for the public instead.
     pub public: usize,
+    /// Leaves moved to a volume of this node's they're worth more on.
+    pub moved: usize,
 }
 
 /// A block this node means to let go of.
@@ -248,6 +166,8 @@ struct Candidate {
     refused: bool,
     /// What its copies are worth, or None if it's the public's alone.
     worth: Option<Worth>,
+    /// What space costs its copies here, on the volumes they're on.
+    cost: f64,
     /// What it's used here, `ℓ`, and served the public.
     used: Values,
     /// The member it's handed to, and how many copies there were before,
@@ -256,8 +176,19 @@ struct Candidate {
 }
 
 impl Candidate {
-    const fn new(mine: Vec<Replica>, staying: Vec<Replica>, worth: Option<Worth>, used: Values) -> Self {
-        Self { mine, staying, granted: BTreeMap::new(), refused: false, worth, used, to: None }
+    const fn new(mine: Vec<Replica>, staying: Vec<Replica>, worth: Option<Worth>, cost: f64, used: Values) -> Self {
+        Self { mine, staying, granted: BTreeMap::new(), refused: false, worth, cost, used, to: None }
+    }
+
+    /// What space costs it here, its own copies' and the public's share.
+    const fn costs(&self, public: f64) -> Costs {
+        Costs { own: self.cost, public }
+    }
+
+    /// What the copies here are worth to this node: what they add to its
+    /// copies, and what it's used here.
+    fn value(&self) -> f64 {
+        self.worth.map_or(0.0, |worth| worth_here(worth, self.without(), self.now())) + self.used.here
     }
 
     /// How many copies there are with those here: this node's one, and
@@ -276,7 +207,7 @@ impl Candidate {
     /// Whether the copies here are worth their space to this node, `cost`:
     /// what they add to its copies, and what it's used here.
     fn own(&self, cost: f64) -> bool {
-        self.worth.map_or(0.0, |worth| worth_here(worth, self.without(), self.now())) + self.used.here >= cost
+        self.value() >= cost
     }
 
     /// Whether it's held for the public, not being worth its space to this
@@ -324,8 +255,8 @@ pub struct Trim {
     awaiting: HashSet<OutboundRequestId>,
     /// Whether what a member would value more is handed off to it.
     hand_off: bool,
-    /// What space costs here.
-    costs: Costs,
+    /// What space costs the public's share here.
+    public: f64,
     /// Where each member which answered would keep a block.
     offers: BTreeMap<PeerId, Offer>,
     /// Pushes of what's handed off, unanswered.
@@ -336,19 +267,21 @@ pub struct Trim {
 
 impl Trim {
     /// Of these blocks, those whose copies here could go and are worth
-    /// less than their space costs here (`scales.cost`), by the copies
+    /// less than their space costs on the volumes they're on (or
+    /// `scales.cost`, if how full they are isn't known), by the copies
     /// elsewhere as sighted, and aren't held for the public, which costs
     /// `public`; `hand_off`, handing them to members they'd be worth more
     /// to. Marks which are held for the public. Returns the trim and the
     /// intents to send every peer.
     pub fn start(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], scales: Scales, public: f64, hand_off: bool, keys: impl IntoIterator<Item = Multihash>) -> Result<(Self, Vec<Intent>)> {
-        let costs = Costs { own: scales.cost, public };
         let own = catalog.own_labels();
+        // What can't be handed off or spared may still move here
+        let moving = catalog.filesystems()?.len() > 1;
         let mut trim = Self {
             candidates: BTreeMap::new(),
             awaiting: HashSet::new(),
             hand_off,
-            costs,
+            public,
             offers: BTreeMap::new(),
             pushing: HashSet::new(),
             decided: false,
@@ -371,13 +304,16 @@ impl Trim {
                 continue;
             };
             let (mine, staying): (Vec<Replica>, Vec<Replica>) = catalog.replicas(key.as_ref())?.into_iter().partition(|replica| own.contains(&replica.label));
+            let labels: Vec<Vec<u8>> = mine.iter().map(|replica| replica.label.clone()).collect();
+            let cost = catalog.copy_cost(&labels)?.unwrap_or(scales.cost);
             let sighted: Vec<Replica> = sightings.of(key.as_ref())?.into_iter().filter(|(peer, _)| peers.contains(peer)).map(|(_, replica)| replica).collect();
             // As sightings have it, till members say
-            let mut seen = Candidate::new(mine, staying.iter().chain(&sighted).cloned().collect(), worth, used);
+            let mut seen = Candidate::new(mine, staying.iter().chain(&sighted).cloned().collect(), worth, cost, used);
+            let costs = seen.costs(public);
             let public = seen.public(costs);
             catalog.mark_public(key.as_ref(), public)?;
             trim.report.public = trim.report.public.saturating_add(usize::from(public));
-            if seen.goes(costs) && (hand_off || seen.spare()) {
+            if seen.goes(costs) && (hand_off || moving || seen.spare()) {
                 seen.staying = staying;
                 trim.candidates.insert(bytes, seen);
             }
@@ -442,21 +378,35 @@ impl Trim {
     }
 
     /// Once every member's answered, what's to go: of what's still worth
-    /// less than its space here by what members said, handing off, what
-    /// to hand to whom first, a member it's worth more to whose copy would
-    /// make up for those here, about `HANDING` at most; and what can go
-    /// now, with another copy left.
+    /// less than its space here by what members said, first what's worth
+    /// its space on another volume of this node's, which is moved there
+    /// now; then, handing off, what to hand to whom first, a member it's
+    /// worth more to whose copy would make up for those here, about
+    /// `HANDING` at most each; and what can go now, with another copy
+    /// left.
     pub fn decide(&mut self, catalog: &Catalog) -> Result<(Vec<Multihash>, Handing)> {
         self.decided = true;
         let (mut now, mut hand) = (Vec::new(), Handing::new());
         let mut sent: BTreeMap<PeerId, u64> = BTreeMap::new();
-        let mut handing = 0u64;
+        let (mut handing, mut moving) = (0u64, 0u64);
         for (key, candidate) in &mut self.candidates {
             let Ok(multihash) = <Multihash>::decode(key) else {
                 continue;
             };
-            if candidate.refused || !candidate.goes(self.costs) {
+            if candidate.refused || !candidate.goes(candidate.costs(self.public)) {
                 continue;
+            }
+            // Moved here, there are as many copies as before, and it's
+            // worth its space where it is
+            if candidate.worth.is_some() && moving < HANDING {
+                let size = catalog.held_size(multihash.as_ref())?.unwrap_or_default();
+                if let Some(f) = catalog.cheaper_for(multihash.as_ref(), size, candidate.value())?
+                    && catalog.move_to(multihash.as_ref(), f)?
+                {
+                    moving = moving.saturating_add(size);
+                    self.report.moved = self.report.moved.saturating_add(1);
+                    continue;
+                }
             }
             // One that holds none makes up for the copy here; what's the
             // public's alone is never pushed
@@ -531,8 +481,8 @@ impl Trim {
 /// Answer an intent: the copies held here of what it names, refusing
 /// what a trim here lets go of first, and giving way where the asker
 /// does; and where this would keep a block handed to it.
-pub fn answer(catalog: &Catalog, me: &PeerId, peer: &PeerId, intent: &Intent, trims: &mut [&mut Trim], space: &Space) -> Result<Grant> {
-    let mut grant = Grant { offer: Some(offered(catalog, space)?), ..Grant::default() };
+pub fn answer(catalog: &Catalog, me: &PeerId, peer: &PeerId, intent: &Intent, trims: &mut [&mut Trim]) -> Result<Grant> {
+    let mut grant = Grant { offer: Some(offered(catalog)?), ..Grant::default() };
     for key in &intent.keys {
         let Ok(multihash) = <Multihash>::decode(key) else {
             continue;
@@ -563,23 +513,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn space_is_under_the_capacity_and_whats_free() {
-        let mut space = Space::new(Some(1000));
-        space.update(600);
-        assert_eq!(space.room(Some(5000)), Some(400), "what's under the capacity");
-        assert_eq!(space.room(Some(250)), Some(250), "or what's free, if less");
-        assert_eq!(space.room(None), Some(400));
-        space.took(100);
-        assert_eq!(space.room(None), Some(300), "less what's been taken since");
-        assert_eq!(space.fill(Some(5)), Some(Fill { stored: 700, capacity: 1000 }));
-        let mut untargeted = Space::new(None);
-        untargeted.update(100);
-        assert_eq!(untargeted.room(Some(50)), Some(50));
-        assert_eq!(untargeted.fill(Some(300)), Some(Fill { stored: 100, capacity: 400 }), "what's stored and free together");
-        assert_eq!(untargeted.fill(None), None);
-    }
-
-    #[test]
     fn copies_here_are_worth_each_failure_they_add() {
         let worth = Worth { n: 2, q: 0.1 };
         assert!(worth_here(worth, 2, 2).abs() < f64::EPSILON, "adding nothing, worth nothing");
@@ -594,8 +527,8 @@ mod tests {
         let worth = Some(Worth { n: 2, q: 0.1 });
         let replica = |label: u8| Replica { label: vec![label], risks: Vec::new() };
         let at = |own: f64| Costs { own, public: f64::INFINITY };
-        let idle = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, Values::default());
-        let used = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, Values { here: 1.5, ..Values::default() });
+        let idle = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, 1.0, Values::default());
+        let used = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, 1.0, Values { here: 1.5, ..Values::default() });
         assert!(idle.goes(at(1.0)), "a third copy, worth 0.1, at half full");
         assert!(!used.goes(at(1.0)), "read about once and a half a ttl");
         assert!(used.goes(at(2.0)), "but not past two thirds full");
@@ -607,30 +540,20 @@ mod tests {
         let asked = |served: f64| Values { served, leased: true, ..Values::default() };
         // A copy adding nothing, the volumes staying holding it, that the
         // public asks for daily, of ten strangers
-        let third = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], Some(Worth { n: 2, q: 0.1 }), asked(7.0));
+        let third = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], Some(Worth { n: 2, q: 0.1 }), 1.0, asked(7.0));
         assert!(!third.goes(Costs { own: 1.0, public: 0.0 }), "the share empty, it's held");
         assert!(third.public(Costs { own: 1.0, public: 0.0 }));
         assert!(!third.goes(Costs { own: 1.0, public: 7.0 }), "till the share's seven eighths full");
         assert!(third.goes(Costs { own: 1.0, public: 7.5 }));
         assert!(!third.public(Costs { own: 0.0, public: 0.0 }), "worth its space to the node, space costing nothing, it's the node's own");
         // Its lease lapsed, nothing holds it for the public
-        let lapsed = Candidate::new(vec![replica(1)], vec![replica(2)], Some(Worth { n: 1, q: 0.1 }), Values { leased: false, ..asked(7.0) });
+        let lapsed = Candidate::new(vec![replica(1)], vec![replica(2)], Some(Worth { n: 1, q: 0.1 }), 1.0, Values { leased: false, ..asked(7.0) });
         assert!(lapsed.goes(Costs { own: 1.0, public: 0.0 }));
         // The public's alone: worth nothing but what it's asked, and can go
         // with no other copy
-        let only = Candidate::new(vec![replica(1)], Vec::new(), None, asked(0.1));
+        let only = Candidate::new(vec![replica(1)], Vec::new(), None, 0.5, asked(0.1));
         assert!(!only.goes(Costs { own: 0.5, public: 0.1 }) && only.goes(Costs { own: 0.5, public: 0.2 }));
         assert!(only.spare(), "no one's to lose");
-        // The share's cost and the node's own
-        let mut space = Space::new(Some(1000)).with_share(0.2);
-        space.update(600);
-        space.held_for_public(100);
-        assert_eq!(space.public_fill(None), Some(Fill { stored: 100, capacity: 200 }), "half the share");
-        assert!((space.public_fill(None).map_or(0.0, Fill::cost) - 1.0).abs() < 1e-12);
-        assert!((space.fill(None).map_or(0.0, Fill::cost) - 500.0 / 400.0).abs() < 1e-12, "(S − P)/(C − S)");
-        space.held_for_public(0);
-        assert!((space.fill(None).map_or(0.0, Fill::cost) - 1.5).abs() < 1e-12, "nothing the public's, as ever");
-        assert!(Space::new(Some(1000)).with_share(0.0).public_fill(None).is_some_and(|fill| fill.cost().is_infinite()), "no share, nothing held");
     }
 
     #[test]

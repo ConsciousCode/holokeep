@@ -47,6 +47,12 @@ A *store* is the code that keeps blocks in one particular form. When a
 block is put into a repo, it's offered to each store in the order below,
 and the first store that accepts it keeps it.
 
+A raw leaf (a block holding a file's data) first goes on whichever volume
+space would cost least on, of those with a capacity stated (see
+[[Replication as a Balance#Choosing a volume]]), and is offered to that
+volume's stores in this order. Everything else stays in the repo's own
+volumes.
+
 1. **UnixFS** (tables `unixfs_nodes`, `unixfs_links`): dag-pb nodes (the
    encoding UnixFS uses) that this store can rebuild exactly. That means
    every link has a name and a size, there's no mode or mtime (file

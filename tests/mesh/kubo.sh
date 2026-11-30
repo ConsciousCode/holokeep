@@ -121,7 +121,7 @@ say "an hk node in Amino, joined by the hub alone"
 machine hk
 on hk hk node id >/dev/null
 sh_on hk "printf '[node]\namino-bootstrap = [\"$hub\"]\n' > ~/.holokeep/config.toml"
-podman exec -d "$run-hk" sh -c "exec hk node run --amino >>/tmp/node.log 2>&1"
+podman exec -d "$run-hk" sh -c "exec hk node run --amino --capacity 100G >>/tmp/node.log 2>&1"
 wait_for "hk to join its Amino" sh_on hk "grep -q 'in Amino as' /tmp/node.log"
 hk_id=$(sh_on hk "grep 'in Amino as' /tmp/node.log | tail -1 | awk '{ print \$NF }'")
 wait_for "the hub to have hk in its DHT" sh_on hub "ipfs stats dht wan | grep -q $hk_id"
@@ -148,7 +148,7 @@ say "an hk node joined by no one finds the provider by asking the hub as a route
 machine loner
 on loner hk node id >/dev/null
 sh_on loner "printf '[node]\namino-bootstrap = []\namino-routers = [\"http://$(ip_of hub):8080\"]\n' > ~/.holokeep/config.toml"
-podman exec -d "$run-loner" sh -c "exec hk node run --amino >>/tmp/node.log 2>&1"
+podman exec -d "$run-loner" sh -c "exec hk node run --amino --capacity 100G >>/tmp/node.log 2>&1"
 wait_for "the loner to join its Amino" sh_on loner "grep -q 'in Amino as' /tmp/node.log"
 on loner hk dag fetch "$big" >/dev/null || fail "the loner couldn't fetch $big through the router"
 [ "$(on loner hk cat "$big" | sha256sum)" = "$(on provider ipfs cat "$big" | sha256sum)" ] || fail "the loner fetched something else"
@@ -183,7 +183,7 @@ say "an hk node behind a NAT reserves a slot on the hub, and Kubo fetches what i
 machine natted "$net-nat"
 on natted hk node id >/dev/null
 sh_on natted "printf '[node]\namino-bootstrap = [\"$hub\"]\namino-routers = []\n' > ~/.holokeep/config.toml"
-podman exec -d "$run-natted" sh -c "exec hk node run --amino >>/tmp/node.log 2>&1"
+podman exec -d "$run-natted" sh -c "exec hk node run --amino --capacity 100G >>/tmp/node.log 2>&1"
 wait_for "the natted node to join its Amino" sh_on natted "grep -q 'in Amino as' /tmp/node.log"
 natted_id=$(sh_on natted "grep 'in Amino as' /tmp/node.log | tail -1 | awk '{ print \$NF }'")
 timeout=120 wait_for "the natted node to find it's behind a NAT, and be reached through the hub" sh_on natted "hk node amino | grep -q 'reached through [1-9][0-9]* relay'"

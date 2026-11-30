@@ -34,6 +34,9 @@ door = true
 [mesh.work]         # the node of `hk node run --mesh work`, over [node]
 listen = "/ip4/0.0.0.0/tcp/4111"
 
+[volume.backup]     # a volume added with `hk volume add`
+capacity = "500G"
+
 [[mount]]           # kept mounted by the main mesh's node
 dir = "~/soup"
 ```
@@ -52,8 +55,8 @@ the main mesh, since two nodes can't share a network port.
 | ------------ | ----------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `listen`     | multiaddr (a libp2p network address) | port 4011 (main), any port (others) | The address on which to listen for mesh members (`--listen`).                                    |
 | `copies`     | integer                 | 2                               | How many failures it takes to lose a block, at the level blocks settle at while members are half full (`--copies`); see [[Replication as a Balance]]. |
-| `capacity`   | size                    | none                            | The most data to keep here. How full the node is, is measured against this (`--capacity`). Without it, fullness is measured against the stored data plus the free space, and `hk node run` warns. This key was once called `target`, which is still accepted, with a warning. |
-| `cooperative` | share (`"20%"` or `0.2`) | 10%                           | The share of `capacity` given to what peers on Amino (the public IPFS network) ask for, taken out of the capacity. It's also the credit (standing) of a stranger who asks; see [[Cooperation]]. |
+| `capacity`   | size                    | none                            | The most data to keep on the repo's own volumes, its database and its shards (`--capacity`). How full they are is measured against this. Without it, they take no copies, and `hk node run` warns; with no capacity for any volume (see [[#Volumes]]), `hk node run` refuses to start. This key was once called `target`, which is still accepted, with a warning. |
+| `cooperative` | share (`"20%"` or `0.2`) | 10%                           | The share of every volume's capacity, added up, given to what peers on Amino (the public IPFS network) ask for, taken out of the capacity. It's also the credit (standing) of a stranger who asks; see [[Cooperation]]. |
 | `copy-loss`  | number                  | 0.1                             | The chance that a copy is lost, used to weigh what each copy is worth (`--copy-loss`); see [[Replication as a Balance]]. |
 | `ttl`        | duration                | `"7d"`                          | How long a sighting (a report that another member holds a copy) is believed. This is how long a member may be away before the data it holds is copied again elsewhere. It's also how long condemned data (marked for deletion) waits before it may be deleted; see [[Replication and Retention]]. |
 | `low-water`, `high-water` | size       | none                            | These no longer do anything. They're still accepted, with a warning, so that an older file can be read.    |
@@ -76,6 +79,23 @@ A **size** is a number of bytes, or a string with the suffix `K`, `M`, `G` or `T
 (powers of 1024). A **duration** is a string with the suffix `ms`, `s`, `m`, `h` or `d`,
 such as `"250ms"`, `"30s"` or `"7d"`. `ping` and `idle` have no command-line flags; they
 apply to any node the repo opens, including the one used by `hk node join`.
+
+## Volumes
+
+A `[volume.<name>]` section states the capacity of a volume added with
+`hk volume add` (see [[Storage]]). The repo's own volumes, `db` and `shards`,
+take `capacity` from the node instead, so there's no `[volume.db]`.
+
+| Key        | Type | Default | Meaning |
+| ---------- | ---- | ------- | ------- |
+| `capacity` | size | none    | The most data to keep on the volume. Without it, the volume takes no copies, and `hk node run` warns. |
+
+A capacity is always stated, never guessed from the free space, since only you
+know how much of a disk is meant for holokeep. Volumes on one filesystem share
+one fill (how full they are), measured against their capacities added up. See
+[[Replication as a Balance#Choosing a volume]].
+
+`hk node run` also warns about a section naming a volume that isn't attached.
 
 ## Mounts
 

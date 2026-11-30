@@ -9,6 +9,7 @@ use crate::testutil::Scratch;
 use crate::unixfs;
 
 mod converge;
+mod room;
 
 fn router() -> Catalog {
     Catalog::standard(Db::memory().expect("db")).expect("router")

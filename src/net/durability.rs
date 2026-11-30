@@ -502,7 +502,7 @@ pub fn choose<'a>(key: &[u8], now: usize, offers: impl IntoIterator<Item = (&'a 
 
 /// Answer an advert: the copies held here of what it names, noting the
 /// advertiser's copies of those, and where this node would keep a block.
-pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, advert: &Advert, space: &super::trim::Space) -> Result<Haves> {
+pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, advert: &Advert) -> Result<Haves> {
     let mut held = Vec::new();
     for (key, theirs) in &advert.blocks {
         let Ok(multihash) = decode(key) else {
@@ -516,16 +516,14 @@ pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, ad
         }
         held.push((key.clone(), catalog.replicas(multihash.as_ref())?));
     }
-    Ok(Haves { held, offer: Some(offered(catalog, space)?) })
+    Ok(Haves { held, offer: Some(offered(catalog)?) })
 }
 
-/// Where this node would keep a block it's sent: its own volume, with
-/// the room under its capacity, if it has one, and the account's quota;
-/// and how full it is.
-pub fn offered(catalog: &Catalog, space: &super::trim::Space) -> Result<Offer> {
+/// Where this node would keep a block it's sent: where space costs it
+/// least, with the room there, and within the account's quota; and how
+/// full it is.
+pub fn offered(catalog: &Catalog) -> Result<Offer> {
     let mut offer = catalog.offer()?;
-    offer.fill = space.fill(offer.free);
-    offer.free = space.room(offer.free);
     if let Some((_, left)) = catalog.quota_left()? {
         offer.free = Some(offer.free.map_or(left, |free| free.min(left)));
     }
@@ -534,9 +532,9 @@ pub fn offered(catalog: &Catalog, space: &super::trim::Space) -> Result<Offer> {
 
 /// Keep what's pushed, if there's room and each block matches its CID,
 /// noting the sender's copies of what's kept.
-pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push: Push, space: &super::trim::Space) -> Result<Kept> {
+pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push: Push) -> Result<Kept> {
     let size = push.size();
-    if space.room(catalog.offer()?.free).is_some_and(|room| size > room) {
+    if catalog.room()?.is_some_and(|room| size > room) {
         return Ok(Kept::default());
     }
     // Nor past what the account's allowed
@@ -1131,7 +1129,6 @@ mod tests {
     fn a_push_past_the_accounts_quota_is_refused() {
         let (db, mut catalog, _) = catalog_of(0);
         let sightings = Sightings::open(db).expect("sightings");
-        let marks = super::super::trim::Space::new(None);
         let peer = libp2p::identity::Keypair::generate_ed25519().public().to_peer_id();
         let block = |data: &[u8]| Block::hash(crate::cid::Cidv1Spec::default(), data.into());
         let push = |block: &Block| Push {
@@ -1142,16 +1139,16 @@ mod tests {
         };
         catalog.set_quota(Some(100));
         let small = block(&[1; 60]);
-        let kept = answer_push(&catalog, &sightings, &peer, push(&small), &marks).expect("push");
+        let kept = answer_push(&catalog, &sightings, &peer, push(&small)).expect("push");
         assert_eq!(kept.kept.len(), 1);
         assert_eq!(catalog.quota_left().expect("left"), Some((100, 40)));
         // Another 60 bytes would be 120
         let more = block(&[2; 60]);
-        assert!(answer_push(&catalog, &sightings, &peer, push(&more), &marks).expect("push").kept.is_empty());
+        assert!(answer_push(&catalog, &sightings, &peer, push(&more)).expect("push").kept.is_empty());
         assert!(!catalog.has(more.cid().multihash()).expect("has"));
         // And its offers say as much
         let advert = Advert::default();
-        assert_eq!(answer_advert(&catalog, &sightings, &peer, &advert, &marks).expect("advert").offer.and_then(|offer| offer.free), Some(40));
+        assert_eq!(answer_advert(&catalog, &sightings, &peer, &advert).expect("advert").offer.and_then(|offer| offer.free), Some(40));
     }
 
     #[test]

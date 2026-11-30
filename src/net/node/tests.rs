@@ -1088,7 +1088,7 @@ async fn where_space_is_spare_blocks_have_more_copies_than_asked_till_its_dear()
     // Each all but empty, so space costs next to nothing, and a third copy
     // of two is worth having
     for node in [&mut a, &mut b, &mut c] {
-        node.set_space(trim::Space::new(Some(1 << 30)));
+        capacity(node, 1 << 30);
         node.measure().expect("measure");
     }
     let id = a.audit(2).expect("audit");
@@ -1098,7 +1098,8 @@ async fn where_space_is_spare_blocks_have_more_copies_than_asked_till_its_dear()
     }
     // A quarter full, a's space costs a third: more than a third copy's
     // worth, less than a second's, so it lets go of the third
-    a.set_space(trim::Space::new(Some(a.space().stored().saturating_mul(4))));
+    let stored = a.catalog().stored().expect("stored");
+    capacity(&mut a, stored.saturating_mul(4));
     a.measure().expect("measure");
     let id = a.trim(2, &keys(&blocks), false).expect("trim");
     let reports = trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
@@ -1147,7 +1148,7 @@ async fn whats_needed_here_is_handed_to_a_member_with_room() {
     assert_eq!(reports[0].dropped, 0, "{reports:?}");
     // Short of space, handing off, c takes a copy of each leaf first, and
     // a lets go of its
-    a.set_space(trim::Space::new(Some(1)));
+    capacity(&mut a, 1);
     a.measure().expect("measure");
     let id = a.trim(2, &keys(&blocks), true).expect("trim");
     let reports = trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
@@ -1184,7 +1185,7 @@ async fn a_member_without_room_isnt_handed_anything() {
         }
     }
     // c keeps nothing more for others
-    c.set_space(trim::Space::new(Some(0)));
+    capacity(&mut c, 0);
     let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit"))];
     audited(&mut [&mut a, &mut b, &mut c], &audits).await;
     let id = a.trim(2, &keys(&blocks), true).expect("trim");
@@ -1199,7 +1200,7 @@ async fn a_sole_copy_may_move_but_never_goes() {
     let leaf = &blocks[2];
     // Only a holds the leaf, and space there is all but gone: handed to b,
     // whose fill isn't known, as at half full, it's no shorter, so it moves
-    a.set_space(trim::Space::new(Some(1)));
+    capacity(&mut a, 1);
     a.measure().expect("measure");
     let id = a.trim(2, &keys(std::slice::from_ref(leaf)), true).expect("trim");
     let reports = trimmed(&mut [&mut a, &mut b], &[(0, id)]).await;
@@ -1207,11 +1208,35 @@ async fn a_sole_copy_may_move_but_never_goes() {
     assert!(!has(&a, leaf) && has(&b, leaf));
     // And b, with no one to hand it to, a being as full as it means to be,
     // keeps it
-    a.set_space(trim::Space::new(Some(0)));
+    capacity(&mut a, 0);
     let id = b.trim(2, &keys(std::slice::from_ref(leaf)), true).expect("trim");
     let reports = trimmed(&mut [&mut a, &mut b], &[(1, id)]).await;
     assert_eq!(reports[0].dropped, 0, "{reports:?}");
     assert!(has(&b, leaf));
+}
+
+#[tokio::test]
+async fn a_copy_dear_where_it_is_moves_to_a_cheaper_volume_here() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    let leaf = &blocks[2];
+    // A volume on a disk, where the repo's own are in memory, so a
+    // filesystem of its own, all but empty, while the repo's own are full
+    let scratch = crate::testutil::Scratch::new("node-move");
+    a.catalog_mut().add_volume("usb", &scratch.path().join("usb")).expect("add");
+    let volumes = crate::store::Capacities { own: Some(1), volumes: [("usb".to_owned(), 1 << 30)].into() };
+    a.load_volumes(&volumes).expect("load");
+    // The sole copy, so not spare, nor handed off: it moves, no copy added
+    let id = a.trim(2, &keys(std::slice::from_ref(leaf)), false).expect("trim");
+    let reports = trimmed(&mut [&mut a, &mut b], &[(0, id)]).await;
+    assert_eq!((reports[0].moved, reports[0].dropped), (1, 0), "{reports:?}");
+    assert_eq!(a.catalog().store_of(leaf.cid().multihash()).expect("store").as_deref(), Some("flatfs"));
+    assert_eq!(a.catalog().get_block(&leaf.cid().clone().into()).expect("get").as_ref(), Some(leaf));
+    assert!(!has(&b, leaf));
+}
+
+/// Have a node keep at most this much on its own volumes.
+fn capacity(node: &mut Node, bytes: u64) {
+    node.load_volumes(&crate::store::Capacities { own: Some(bytes), ..crate::store::Capacities::default() }).expect("load");
 }
 
 /// Collect everything on a node, and wait for members to answer for what it
