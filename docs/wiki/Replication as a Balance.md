@@ -164,6 +164,12 @@ nothing between nodes changes. When two volumes would add the same value, the
 cheaper one wins. Over time, that spreads copies so that the node's volumes fill
 evenly.
 
+A node never puts two copies of a block on one filesystem. Volumes on the same
+device share one fill, as the repo's own database and shards do, and a volume on
+the same device as one already holding the block, or on the same disk (see
+[[Replication and Retention#Risks]]), adds nothing as another copy. Each
+volume's `capacity` is stated explicitly; none is assumed.
+
 The public's share (see [[Cooperation]]) would stay one share of the whole node.
 Copies held for the public aren't about durability, so it doesn't matter which
 volume they're on beyond what it costs. A public leaf would go on whichever volume

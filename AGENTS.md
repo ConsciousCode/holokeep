@@ -129,7 +129,8 @@ works. This is what neither says.
   offering its best value minus marginal cost, never a summed capacity
   (it hides a full disk behind an empty one); the public's share stays
   node-wide. `q_node` measurable from sightings, `q_volume` stays
-  `copy-loss`. To be built with per-volume capacity. A node whose fill isn't known (no free space
+  `copy-loss`. To be built with per-volume capacity, in three steps;
+  see "Next: placement per volume" below. A node whose fill isn't known (no free space
   reported, as in the in-memory node tests) costs 1, so `copies` acts
   as a count there. Not built: estimating `q` from losses (Beta prior
   `(lost+1)/(seen+10)` over the `TTL` window, `copy-loss` then fixing it
@@ -319,3 +320,35 @@ phase two (relaying wants); a fetch outliving the command that started
 it, which the user may want cancelled with the command; `hk block get`
 falling back to Amino as `cat` and `get` do; a "hold no copies" setting
 for a relay like miny; `strip = true` for a smaller binary.
+
+## Next: placement per volume (decided 2026-11-30)
+
+Step 1 of the wiki's "Bits and access", all local, nothing new on the
+wire:
+
+- **Today**: `place()` is a fixed list, so new blocks go only to the
+  main database and shards; volumes from `hk volume add` get blocks only
+  by `hk volume replicate` (the old tolerance-by-risks model). `stored()`,
+  `Space` and `measure` are one fill for the node; `offer()` is the own
+  volume's free space.
+- **Capacity per volume is explicit** (the user's call): stated, never
+  guessed. Config is where intent lives, so `[volume.<name>] capacity`
+  beside the node's `capacity`, which stays the main volumes'. The
+  shape's still to settle in the session that builds it.
+- **Fill per filesystem**: the database and shards volumes share one
+  disk, so volumes on one device share a fill.
+- **No two copies on one filesystem**: a volume on the same device
+  (`st_dev`) as one already holding a block is worth nothing for another
+  copy. `st_dev` misses btrfs subvolumes and LVM volumes on one disk
+  (distinct devices, same disk), so a shared `disk:` risk counts as the
+  same filesystem too. That's placement's use of risks, which the
+  balance itself still leaves out.
+- **New leaves go on the cheapest volume** that can take them; trim
+  weighs a copy against its own volume's cost, and may move a leaf to a
+  cheaper volume of the same node (no copy added). The node's offer is
+  its cheapest volume's `Fill`, so the wire format holds.
+- `hk volume replicate` is to fold into the balance once placement does
+  its job (fewer moving parts).
+
+Then step 2, `k_volume` and `k_node` with a mesh scenario of a shared
+volume; step 3, `q_node` measured from sightings.
