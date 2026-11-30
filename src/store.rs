@@ -2348,10 +2348,14 @@ impl Catalog {
         uses::public_bytes(&self.db)
     }
 
-    /// The `n` of these worth least here for being used here, never used
-    /// first: what trim looks at first.
+    /// The `n` of these least wanted here, never wanted first: what trim
+    /// looks at first. What's wanted is what's used here, `ℓ`, and what's
+    /// served to Amino's peers, by their credit, together: they're in the
+    /// same units, a use or a serve a life, so one order does for the
+    /// node's own copies and the public's.
     pub fn least_used(&self, keys: Vec<Multihash>, n: usize) -> Result<Vec<Multihash>> {
-        let mut valued = keys.into_iter().map(|key| Ok((self.use_value(key.as_ref())?, key))).collect::<Result<Vec<_>>>()?;
+        let wanted = |key: &Multihash| self.use_values(key.as_ref()).map(|values| values.here + values.served);
+        let mut valued = keys.into_iter().map(|key| Ok((wanted(&key)?, key))).collect::<Result<Vec<_>>>()?;
         valued.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         Ok(valued.into_iter().take(n).map(|(_, key)| key).collect())
     }

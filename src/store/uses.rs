@@ -311,6 +311,12 @@ mod tests {
         catalog.write_uses().expect("write");
         assert!(catalog.leased(structure.cid().multihash()).expect("leased"));
         assert!(catalog.use_value(structure.cid().multihash()).expect("value").abs() < f64::EPSILON);
+        // What's served counts with what's used in what trim looks at first
+        let never = Block::hash(Cidv1Spec::default(), b"a leaf no one wants".as_slice().into());
+        catalog.put_block(&never, CidVersion::V1).expect("put");
+        catalog.note_served(&unread.cid().clone().into(), b"a stranger", 0.1);
+        catalog.write_uses().expect("write");
+        assert_eq!(catalog.least_used(vec![owned(&unread), owned(&never)], 1).expect("order"), [owned(&never)], "what's asked for is looked at after what isn't");
         // Held only for the public, it's counted while its lease holds
         assert_eq!(catalog.public_bytes().expect("public"), 0);
         catalog.mark_public(leaf.cid().multihash(), true).expect("mark");
@@ -320,6 +326,6 @@ mod tests {
         assert!(!catalog.leased(leaf.cid().multihash()).expect("leased"));
         assert_eq!(catalog.drop_copies(leaf.cid().multihash()).expect("drop"), Some(6));
         let rows: i64 = catalog.db.conn().query_row("SELECT count(*) FROM uses", [], |row| row.get(0)).expect("count");
-        assert_eq!(rows, 1, "uses go with the last copy: the structure's stay");
+        assert_eq!(rows, 2, "uses go with the last copy: the structure's and the leaf a stranger asked for stay");
     }
 }

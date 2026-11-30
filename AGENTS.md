@@ -134,8 +134,10 @@ works. This is what neither says.
   Amino serving isn't a use, by the user's choice for now. A row goes
   with the leaf's last copy (`forget_links`), never kept to remember
   popularity: the user's call, as a block moved off can't have been that
-  popular for the space. The same count orders what trim looks at
-  first; `recent.rs`, an in-memory order by what was served to members
+  popular for the space. The same count, with `served` added (the same units),
+  orders what trim looks at first (the user's choice, 2026-11-30, over a
+  second order by `served`; a random trickle with no order may replace it
+  if trim stops walking the DAG); `recent.rs`, an in-memory order by what was served to members
   or Amino, was folded into it (the user prefers fewer moving parts,
   reusing what's there).
 - **The public: pull, not push** (the user's principle, 2026-11-28).

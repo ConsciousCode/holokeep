@@ -100,6 +100,20 @@ Some examples at the default setting:
 This is the same exchange rate as for `ℓ`: one use per `ttl` is worth as much as a
 copy at half full.
 
+### What's looked at first
+
+Trimming doesn't weigh every leaf each time. It takes a random sample and looks
+first at the leaves that are least wanted here, where what's wanted is `ℓ` plus
+`served`. The two can be added because they're in the same units: a use per `ttl`
+and a serve per `ttl` from a peer of full credit are worth the same. So one order
+serves both kinds of copy, and when the share is over-full, the least-asked-for
+leaves are the first to go.
+
+The order only matters while trimming catches up. Each leaf is kept or dropped by
+comparing it with the current cost, so any order ends in the same place. If
+trimming later becomes a trickle that weighs leaves picked at random, with no
+order at all, it would end in the same place too, only more slowly under pressure.
+
 ## How long it's held
 
 Data fetched from Amino that nothing keeps is *condemned* (marked for deletion)
@@ -159,8 +173,6 @@ first.
 
 ## Not decided
 
-- **What's looked at first.** Trimming samples blocks starting with the lowest `ℓ`.
-  For the public's share, it would sample by `served`.
 - **Per volume.** Once `capacity` applies to individual volumes (storage
   locations), the share would be a share of each volume's capacity, and choosing
   which volume a public leaf goes on would be part of placement.
