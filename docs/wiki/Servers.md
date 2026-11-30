@@ -1,60 +1,73 @@
-**Partly implemented.** The first three slices exist: serve claims,
-`[[serve]]` services, the mount reaching an anchor served by its own node
-or, through it, by another machine, the user's own or, as grants let
-them, another user's, and persistence (see [[#Slices]] for what's yet to
-come, which this page describes as the plan, saying so where it does).
+**Partly implemented.** The first three slices (stages of the plan) exist:
 
-A **served anchor** is an [[Anchors and Names|anchor]] whose tree a
-process answers live, over 9P, instead of being read from blocks. It
-appears wherever the anchor is linked, as any anchor does at its
-[[Anchors and Names#Mount points|mount points]]: a mount point names an
-anchor, not a value, so it doesn't matter to a directory whether the
-anchor's state comes from sets or from a server. A server is one more
-source of an anchor's changes, beside the people writing through the
-[[Mount]]; with persistence on, it's a writer whose states become sets
-like anyone's.
+- `serve` claims;
+- `[[serve]]` services in the configuration;
+- the mount reaching an anchor served by its own node, or, through that node, by another
+  machine, belonging either to the same user or, as grants permit, to another user; and
+- persistence.
 
-What this is for: sockets, which are meeting places rather than data and
-mean nothing stored; a machine's shell; `/proc`-like status; and
-gateways to other systems (feeds, APIs, other filesystems), whose fetched
-state is worth keeping.
+See [[#Slices]] for what's still to come. This page describes the full plan, and says
+where something isn't built yet.
+
+## Served anchors
+
+An [[Anchors and Names|anchor]] is a permanent identity whose value changes. Normally its
+value is a tree of stored blocks. A **served anchor** is one whose tree is instead
+produced live by a running process, which answers requests over **9P** (a network file
+protocol).
+
+A served anchor appears wherever the anchor is linked, as any anchor does at its
+[[Anchors and Names#Mount points|mount points]]. A mount point names an anchor, not a
+value, so a directory containing one doesn't care whether the anchor's state comes from
+`set` claims or from a server. A server is simply one more source of changes to an
+anchor, alongside the people writing through the [[Mount]]. With persistence turned on,
+the server is a writer whose states are saved as sets, like anyone else's.
+
+Possible uses:
+
+- sockets, which are meeting places rather than data, so there's nothing to store;
+- a machine's shell;
+- status information, in the style of Linux's `/proc`; and
+- gateways to other systems (feeds, APIs, other filesystems), whose fetched state is
+  worth keeping.
 
 ## Bindings
 
-A binding has two halves, kept apart on purpose.
+A **binding** connects an anchor to the process that serves it. It has two halves, which
+are deliberately kept separate.
 
-- **The routing fact is a claim.** A `serve` [[Claims|claim]] says an
-  anchor is served by a node as a named service. It's public, replicates
-  like any claim, and tells every machine's mount where to send what it's
-  asked of the anchor. It's withdrawn with a tomb, as a keep is.
-- **The implementation is local configuration.** Which socket implements
-  a service, and as whom, is said only in the serving node's own
+- **Where to route requests is a claim.** A `serve` [[Claims|claim]] says that an anchor
+  is served by a particular node under a service name. The claim is public, is replicated
+  like any claim, and tells every machine's mount where to send requests about the anchor.
+  It's withdrawn with a tomb (a retraction), as a keep is.
+- **How the service is implemented is local configuration.** Which socket implements a
+  service, and which user it runs as, is stated only in the serving node's own
   [[Configuration]], never in a claim.
 
-So a claim can never make a node run, open or connect to anything: a
-node serves only the services its own configuration lists, and a claim
-naming a service it doesn't have does nothing.
+So a claim can never cause a node to run, open or connect to anything. A node only serves
+the services listed in its own configuration, and a claim naming a service that the node
+doesn't have does nothing.
 
 ### The `serve` claim
 
-dag-cbor, as claims are:
+It's encoded in dag-cbor, like all claims:
 
 | Key       | Type        | Meaning                                                                    |
 | --------- | ----------- | -------------------------------------------------------------------------- |
 | `claim`   | `"serve"`   | The claim's type.                                                          |
-| `target`  | [anchor]    | The anchor served, alone.                                                  |
-| `node`    | bytes       | The serving node's peer ID.                                                |
+| `target`  | [anchor]    | The served anchor; there's exactly one.                                    |
+| `node`    | bytes       | The peer ID of the serving node.                                           |
 | `service` | string      | The service's name in that node's configuration.                           |
-| `persist` | bool        | Whether the server's states are kept as sets (see [[#Persistence]]).       |
-| `at`      | integer     | When, in milliseconds since the epoch, so binding again is a new claim.    |
+| `persist` | bool        | Whether the server's states are saved as sets (see [[#Persistence]]).      |
+| `at`      | integer     | When the binding was made, in milliseconds since the epoch, so that binding again produces a new claim. |
 
-It counts only signed by a key that may set the anchor, as
-[[Grants]] judge sets. Of the bindings that count for an anchor, the
-latest wins; a tomb of it leaves the one before, or none.
+The claim only counts if it's signed by a key that's allowed to set the anchor, judged
+the way [[Grants]] judge sets. If several bindings count for an anchor, the latest one
+wins. Tombing it restores the previous one, if any.
 
 ### Services
 
-In the serving node's `config.toml`:
+Services are listed in the serving node's `config.toml`:
 
 ```toml
 [[serve]]
@@ -62,175 +75,186 @@ name = "notes"                        # what serve claims name
 socket = "/run/user/1000/notes.9p"    # a Unix socket speaking 9P2000.L
 ```
 
-A service runs as the owner of the configuration that defines it: a
-user's services are in their repo's `config.toml`, and run as them; a
-service as root must be in configuration only root can write, and a node
-refuses one that isn't, as sshd refuses loose key files.
+A service runs as the owner of the configuration that defines it. A user's services are
+defined in their repo's `config.toml` and run as that user. A service running as root
+(the system administrator) must be defined in a configuration that only root can write,
+and a node refuses one that isn't, just as sshd (the SSH server) refuses key files with
+loose permissions.
 
 ## The protocol
 
-9P2000.L, as Linux's v9fs, QEMU's virtio-9p and diod speak it. 9P2000.u
-isn't spoken: it's the older Unix extension .L replaced, and little
-speaks only it. Plain 9P2000, as Plan 9, plan9port and Inferno servers
-speak it, may come later; it's a different message set (`Topen`,
-`Tstat`, `Twstat` rather than `Tlopen`, `Tgetattr`, `Tsetattr`).
+The protocol is **9P2000.L**, the variant of 9P used by Linux's v9fs, QEMU's virtio-9p
+and diod. The variant 9P2000.u isn't supported: it's an older Unix extension that .L
+replaced, and little software speaks only .u. Plain 9P2000, used by Plan 9, plan9port and
+Inferno servers, may be added later; it uses a different set of messages (`Topen`,
+`Tstat`, `Twstat` instead of `Tlopen`, `Tgetattr`, `Tsetattr`).
 
-`Tattach` carries who's asking, filled in by Holokeep and never taken
-from the caller:
+The `Tattach` message (which opens a connection to a file tree) states who is asking.
+Holokeep fills this in; it's never taken from the caller:
 
 | Field     | Value                                                                 |
 | --------- | --------------------------------------------------------------------- |
-| `uname`   | The asking user's root key CID, as text.                              |
-| `n_uname` | The asking user's uid on the serving machine, if local; else `~0`.    |
-| `aname`   | The anchor's CID, as text, so one service may serve several anchors.  |
+| `uname`   | The CID of the asking user's root key, as text.                       |
+| `n_uname` | The asking user's numeric user ID on the serving machine, if the user is local; otherwise `~0`. |
+| `aname`   | The anchor's CID, as text, so that one service can serve several anchors. |
 
-A service trusts these because only Holokeep can connect to its socket:
-the node refuses a socket that isn't owned by the service's user, or that
-lies in a directory anyone else may write.
+A service can trust these values because only Holokeep can connect to its socket: the node
+refuses to use a socket that isn't owned by the service's user, or that's in a directory
+that others can write to.
 
 ## Through the mount
 
-- A served anchor's mount point is a directory whose entries are the
-  server's: lookups walk, listings `Treaddir`, and reads, writes,
-  creation, removal, renames, symlinks and attributes are the .L
-  messages of the same names.
-- Nothing served is cached: entries and attributes have no TTL, and
-  files open with direct I/O, so a size that changes, or isn't known, is
-  read as it is.
-- Requests to a server time out (10 s), failing `ETIMEDOUT`, and are
-  answered on threads of their own (16), apart from the mount's (8), so
-  a slow server holds up only what's asked of it. A served anchor itself
-  is a directory without asking, since what a server's attached to is,
-  so looking it up never waits on its server either.
-- A server that can't be reached, its socket gone or its connection
-  hung up, fails with `ENOTCONN`, and is connected to again on the next
-  request. Not yet: a persisted anchor showing its last set meanwhile
-  (see [[#Persistence]]).
-- Renaming between a served anchor and anything else fails `EXDEV`, as
-  across filesystems, so `mv` copies.
-- An anchor another node serves is reached through this node's (see
-  [[#Across the mesh]]); while this node isn't running, it's
+- A served anchor's mount point is a directory containing the server's entries. Lookups
+  walk the server's tree, listings use `Treaddir`, and reads, writes, creation, removal,
+  renames, symlinks and attribute changes are sent as the 9P2000.L messages of the same
+  names.
+- Nothing served is cached. Entries and attributes have no time-to-live, and files are
+  opened with direct I/O, so a file whose size changes, or isn't known in advance, is read
+  as it actually is.
+- Requests to a server time out after 10 s, failing with `ETIMEDOUT`. They're handled by
+  a separate set of threads (16), apart from the mount's own (8), so a slow server only
+  delays requests made to it. The served anchor itself is known to be a directory without
+  asking, since whatever a server is attached to is one, so looking it up never waits for
+  the server either.
+- If a server can't be reached (its socket is missing, or the connection has hung up),
+  requests fail with `ENOTCONN` (not connected), and the next request tries to connect
+  again. Not yet implemented: showing a persisted anchor's last set in the meantime (see
+  [[#Persistence]]).
+- Renaming between a served anchor and anything else fails with `EXDEV`, as between
+  separate filesystems, so `mv` copies instead.
+- An anchor served by another node is reached through the local node (see
+  [[#Across the mesh]]). While the local node isn't running, requests fail with
   `ENOTCONN`.
 
 ## Across the mesh
 
-A mount reaches an anchor another node serves through its own node, on
-the repo's `serve.sock` (or, where that path's too long for a socket,
-`$XDG_RUNTIME_DIR/hk-<hash>-serve.sock`; never anywhere others may
-write). Only the node's own user may connect, by the socket's peer
-credentials, and the mount connects only to a socket that's its user's.
-Its first line names what it's for, then it speaks 9P2000.L:
+When another node serves an anchor, the mount reaches it through its own node.
+
+### From the mount to its node
+
+The mount connects to the repo's socket `serve.sock`. If that path is too long for a Unix
+socket, the socket is `$XDG_RUNTIME_DIR/hk-<hash>-serve.sock` instead; it's never placed
+anywhere others can write. Only the node's own user may connect, as checked by the
+socket's peer credentials, and the mount only connects to a socket owned by its user. The
+first line sent on the connection states its purpose, and after that the connection speaks
+9P2000.L:
 
 ```
 <anchor> <service> <node's peer ID>\n
 ```
 
-The node answers `Tversion` itself, and sends every other message to the
-serving node over `/holokeep/serve/1.0.0`, a request each, in a
-*session* of the connection's own, the answer coming back as the
-response. Sessions are numbered from the time the node started, in
-nanoseconds, so one from before a restart isn't taken for a new one.
+### From node to node
+
+The local node answers the `Tversion` message itself. It forwards every other message to
+the serving node over the protocol `/holokeep/serve/1.0.0`, one request per message, and
+the answer comes back as the response. Each connection has its own **session**. Sessions
+are numbered starting from the time the node started, in nanoseconds, so a session from
+before a restart can't be mistaken for a new one.
 
 | Request field | Type        | Meaning                                                  |
 | ------------- | ----------- | -------------------------------------------------------- |
-| `user`        | bytes, opt. | The asking node's user's root key CID, as others say it. |
+| `user`        | bytes, opt. | The CID of the root key of the asking node's user, as that node states it. |
 | `session`     | integer     | The session.                                             |
 | `anchor`      | bytes       | The anchor's CID.                                        |
-| `service`     | string      | The service, as the serve claim names it.                |
-| `message`     | bytes       | A whole 9P2000.L message; empty ends the session.        |
+| `service`     | string      | The service name given in the `serve` claim.             |
+| `message`     | bytes       | One complete 9P2000.L message; an empty one ends the session. |
 
-The response is `{message}`, the answer. Requests time out after 30 s, a
-mount's own wait being 10 s.
+The response is `{message}`, holding the answer. Requests time out after 30 s (the mount
+itself waits only 10 s).
 
-The serving node answers `EACCES` unless the anchor is its own
-account's, and its serve claim names this node and the service, which its
-config has; and the asker is either:
+### Who is allowed
 
-- a machine hosting the anchor's owner, as for anything of theirs (see
-  [[Sharing]]), which may do anything; or
-- a machine hosting another user, a **guest** of this node's (see
-  [[Mesh#Users sharing a mesh]]), asking of the owner's view of the
-  anchor, whom [[Grants#Grants on anchors|grants on it]] let read it or
-  write it. A reader may only read: whatever would change anything
-  (opening to write or truncate, creating, writing, removing, renaming,
-  setting attributes) is answered `EROFS`.
+The serving node answers with `EACCES` (access denied) unless all of the following hold:
+the anchor belongs to the node's own account; the anchor's `serve` claim names this node
+and the service; the service is in the node's configuration; and the asker is one of:
 
-Grants are judged at each message, so taking them away shuts a session
-out at once. Only messages it decodes as 9P2000.L's filesystem requests
-go on, else `EOPNOTSUPP`; and an attach is as it says: `uname` the asking
-user's root key, `n_uname` none, as they're no user of this machine,
-`aname` the anchor itself, whoever's view it was asked of. A session is
-for the user and the anchor it was first asked for, as its attach was,
-and anything asked in it for another is `EACCES`. Each session has a
-connection of its own to the service, made as the node's own user, so
-several users share a server, told apart by `uname`; a session ends when
-its asker says so, its asker disconnects, or its service hangs up,
-whatever's waiting answered `ENOTCONN`.
+- a machine hosting the anchor's owner (a machine belonging to that user, as for anything
+  of theirs; see [[Sharing]]), which may do anything; or
+- a machine hosting another user who is a **guest** of this node (see
+  [[Mesh#Users sharing a mesh]]), asking about the owner's view of the anchor, where
+  [[Grants#Grants on anchors|grants on the anchor]] allow that user to read or write it.
 
-A serve claim is shared with guests as the sets of an anchor are: one
-that counts in a view they may read reaches their machines, so their
-mounts show the anchor served there too.
+A user who may only read can do nothing but read: any request that would change something
+(opening for writing or truncating, creating, writing, removing, renaming, setting
+attributes) is answered with `EROFS` (read-only filesystem).
 
-Not yet: a node serving accounts other than its own, and visitors.
+- Grants are checked on every message, so removing them shuts a session out immediately.
+- Only messages that decode as 9P2000.L filesystem requests are passed on; others get
+  `EOPNOTSUPP`.
+- An attach is rewritten to state the truth: `uname` is the asking user's root key,
+  `n_uname` is none (they aren't a user of this machine), and `aname` is the anchor
+  itself, whichever view of it was asked about.
+- A session belongs to the user and anchor that it was first used for, as its attach was.
+  A request in that session for a different one gets `EACCES`.
+- Each session has its own connection to the service, made as the node's own user. So
+  several users share one server, which tells them apart by `uname`.
+- A session ends when the asker says so, when the asker disconnects, or when the service
+  hangs up. Any requests still waiting are answered with `ENOTCONN`.
+
+A `serve` claim is shared with guests in the same way as an anchor's sets: a claim that
+counts in a view the guests may read reaches their machines, so their mounts also show
+the anchor as served.
+
+Not yet implemented: a node serving accounts other than its own, and visitors (keys from
+outside the mesh).
 
 ## Persistence
 
-With `persist` on (`hk serve add --persist`), the serving node's daemon
-keeps the server's tree as sets of the anchor, as if someone had written
-it through the mount, signed by the node's own account: its files become
-blocks as `hk add` makes them, and the anchor's set when what's served
-has changed. It looks every minute, so that's the most often it's set.
+With `persist` turned on (`hk serve add --persist`), the serving node's daemon saves the
+server's tree as sets of the anchor, as though someone had written it through the mount,
+signed by the node's own account. The server's files become blocks as `hk add` would make
+them, and the anchor is set when what's being served has changed. The daemon checks every
+minute, so that's the most often the anchor is set.
 
-- A file or directory whose qid has `QTTMP` (`0x04`), which Plan 9 used
-  for what's left out of its archive, is never kept: a server marks what
-  mustn't be, such as handshakes or a clock, and the rest is kept.
-- Each directory is listed every time, a message or so each. A file is
-  read again only if it seems changed: its qid's version moved, or, for a
-  server that keeps no versions (zero), its size or mtime did. A server
-  with neither has every file read every time.
-- It attaches as the anchor's owner: `uname` the user's root key, and
-  `n_uname` the node's own uid.
-- A server that can't be reached is skipped, and said so once; it's kept
-  again once it's back.
+- A file or directory whose *qid* (9P's identifier for a file) has the `QTTMP` flag
+  (`0x04`), which Plan 9 used for files left out of its archive, is never saved. A server
+  uses this to mark things that mustn't be saved, such as handshakes or a clock, and
+  everything else is saved.
+- Every directory is listed each time, costing about one message per directory. A file is
+  only read again if it appears to have changed: its qid's version number moved, or, for a
+  server that doesn't keep versions (reporting zero), its size or modification time did. If
+  a server provides neither, every file is read every time.
+- The daemon attaches as the anchor's owner: `uname` is the user's root key, and
+  `n_uname` is the node's own user ID.
+- A server that can't be reached is skipped, with one message saying so. Saving resumes
+  when it's reachable again.
 
-Persisted sets are ordinary history: `hk fs log`, replication, trimming
-and everything else take them as they are. The mount still shows the
-server live, never the last set; not yet: showing the last set while the
-server can't be reached.
+The saved sets are ordinary history: `hk fs log`, replication, trimming and everything else
+treat them like any other sets. The mount still shows the live server, never the last saved
+set. Not yet implemented: showing the last set while the server can't be reached.
 
 ## Privilege
 
-The node forwards; it never acts for a caller with privileges of its
-own. Running as root, it must give no user a way to act as root, or as
-anyone else, without authenticating as them, as sshd doesn't.
+A node only forwards requests. It never acts on a caller's behalf using privileges of its
+own. A node running as root must not give any user a way to act as root, or as anyone else,
+without authenticating as them, just as sshd doesn't. The rules are:
 
-1. **Who's asking comes from the kernel or a key**: the uid of a FUSE
-   request, the peer credentials of a Unix socket, or a mesh peer's
-   authenticated device key, mapped to its user. Nothing a message says
-   about who sent it is believed.
-2. **Grants are checked at attach**, for that identity.
+1. **The identity of the asker comes from the kernel or from a key**: the user ID attached
+   to a FUSE request, the peer credentials of a Unix socket, or a mesh peer's
+   authenticated device key, mapped to its user. Nothing a message says about its sender is
+   believed.
+2. **Grants are checked at attach time**, for that identity.
 3. **A service is defined by whoever it runs as** (see [[#Services]]).
-4. **No confused deputy.** A user's service sockets are connected to with
-   that user's credentials, by the user's own mount or by a helper that's
-   dropped to them, never by a root daemon on their behalf, which would
-   bypass the socket's permissions.
-5. **Nothing is on by default**: no services, no persistence, no shell.
+4. **No confused deputy** (a privileged program tricked into misusing its privileges). A
+   user's service sockets are connected to using that user's credentials, either by the
+   user's own mount or by a helper process that has switched to that user. A root daemon
+   never connects on their behalf, since that would bypass the socket's permissions.
+5. **Nothing is enabled by default**: no services, no persistence, no shell.
 
 ## Slices
 
-1. **On one machine** (implemented). The `serve` claim (`hk serve add`,
-   `rm`, `show`), `[[serve]]` configuration, and a 9P2000.L client in the
-   mount for a socket of the mount's own user. Live only, with the rules
-   of [[#Privilege]] and their tests.
-2. **Across the mesh** (implemented). A node protocol carrying 9P to the
-   serving node, which connects to the service as its user (see
-   [[#Across the mesh]]), for the user's own machines and for other
-   users, as grants on the anchor let them read or write it.
-3. **Persistence** (implemented), as above.
-4. **A shell**, as a service: sessions in the manner of Plan 9's `/net`
-   clone files, as the authenticated user only, if their device is
-   granted a shell on that machine; root only as root's own
-   configuration allows, as `/root/.ssh/authorized_keys` does.
+1. **On one machine** (implemented). The `serve` claim (`hk serve add`, `rm`, `show`), the
+   `[[serve]]` configuration, and a 9P2000.L client in the mount for a socket belonging to
+   the mount's own user. Live only, with the rules in [[#Privilege]] and tests for them.
+2. **Across the mesh** (implemented). A protocol between nodes that carries 9P to the
+   serving node, which connects to the service as its own user (see
+   [[#Across the mesh]]). It works for the user's own machines, and for other users whom
+   grants on the anchor allow to read or write it.
+3. **Persistence** (implemented), as described above.
+4. **A shell**, offered as a service: sessions in the style of the clone files in Plan 9's
+   `/net`, only as the authenticated user, and only if their device has been granted a
+   shell on that machine. A root shell only if root's own configuration allows it, as with
+   `/root/.ssh/authorized_keys`.
 
 Source: `src/claim.rs`, `src/store/claims.rs`, `src/served.rs`,
 `src/served/persist.rs`,

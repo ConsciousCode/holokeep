@@ -1,36 +1,40 @@
-A **protected mesh** is friends holding your data encrypted, for mutual
-replication. It's separate from your private mesh: no private claim
-goes there, and the holders learn how much you keep, not what.
+A **protected mesh** is a group of friends who store your data for you in
+encrypted form, so that you replicate each other's data. It's separate from your
+private mesh (your own trusted machines; see [[Mesh]]). None of your private claims
+are sent to it, and the people holding your data learn how much you store, but not
+what it is.
 
 ## Vaults
 
-Each account has a **vault**, an internal account with its own ed25519
-key and a 32-byte secret (`accounts/<uid>.secret`, mode 0600).
-`hk protect add <cid>` encrypts a DAG into it.
+Each account has a **vault**: an internal account with its own ed25519 key and a
+32-byte secret (stored in `accounts/<uid>.secret`, with permissions mode 0600).
+`hk protect add <cid>` encrypts a DAG (a graph of linked blocks) into the vault.
 
-Keys are derived per block with HMAC-SHA256 keyed by the secret:
+The encryption keys are derived separately for each block, using HMAC-SHA256 (a
+keyed hash) with the vault's secret as the key:
 
 ```
 derive(label, data) = HMAC-SHA256(secret, label || 0x00 || data)
 ```
 
-For a block whose plaintext CID is `p` (binary form):
+For a block whose unencrypted (plaintext) CID, in binary form, is `p`:
 
 | Label | Use |
 |---|---|
-| `"key"`, `p` | the XChaCha20-Poly1305 key |
+| `"key"`, `p` | the XChaCha20-Poly1305 encryption key |
 | `"nonce"`, `p` | the first 24 bytes are the nonce |
-| `"bat"`, `p` | the block access token |
-| `"manifest"`, empty | the key for manifests' sealed parts |
+| `"bat"`, `p` | the block access token (BAT; see [[#Block access tokens]]) |
+| `"manifest"`, empty | the key for the encrypted parts of manifests |
 
-The same block encrypts the same way every time within one vault (so
-pushing again is idempotent and duplicates are stored once), but nobody
-without the secret can predict it, so no one can confirm a vault holds a
-file they know, as convergent encryption would allow.
+Within one vault, a given block therefore always encrypts to the same result. This
+means that pushing it again changes nothing, and duplicates are stored once. But no
+one without the secret can predict the result. So no one can confirm that a vault
+holds a file they know, which the technique of convergent encryption would allow.
 
 ## Encrypted block format
 
-An encrypted block is a **raw** sha2-256 block, laid out as Peergos does:
+An encrypted block is stored as a **raw** block with a sha2-256 hash. Its layout
+follows that used by Peergos (an encrypted peer-to-peer file system):
 
 ```
 offset 0   8 bytes   magic "hkbats\x00\x01"
@@ -39,81 +43,94 @@ offset 11  32 bytes  the BAT
 offset 43  …         XChaCha20-Poly1305 ciphertext, with the 43-byte header as associated data
 ```
 
+(*Associated data* is data that the cipher authenticates but doesn't encrypt.)
+
 ## Manifests
 
-A vault keeps a **manifest** of what it encrypted, as a dag-cbor map:
+A vault keeps a **manifest**, a record of what it has encrypted, as a dag-cbor map:
 
 | Key        | Value                                                                                                                                                                      |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `manifest` | the string `"holokeep-vault-1"`                                                                                                                                            |
-| `blocks`   | plain links to the ciphertext blocks, at most 1024, so a holder keeps all of it from one keep                                                                              |
-| `next`     | plain links to further manifests (omitted if none)                                                                                                                         |
-| `sealed`   | a random 24-byte nonce, then XChaCha20-Poly1305 of dag-cbor `{plain: [CID bytes…], root: CID bytes}` under the `"manifest"` key, with associated data `"holokeep-vault-1"` |
-| `bats`     | a list of one token: `derive("bat", sealed)`                                                                                                                               |
+| `blocks`   | plain links to the encrypted blocks, at most 1024, so that a holder can keep all of them with a single keep                                                                |
+| `next`     | plain links to further manifests (omitted if there are none)                                                                                                               |
+| `sealed`   | a random 24-byte nonce, followed by the XChaCha20-Poly1305 encryption of the dag-cbor value `{plain: [CID bytes…], root: CID bytes}` under the `"manifest"` key, with associated data `"holokeep-vault-1"` |
+| `bats`     | a list holding one token: `derive("bat", sealed)`                                                                                                                          |
 
-`plain` says which plaintext CID each entry of `blocks` is, in order,
-and the first manifest's `root` says the DAG's root.
+`plain` lists the plaintext CID of each entry in `blocks`, in the same order. The
+`root` in the first manifest is the CID of the DAG's root.
 
-A holder learns how many blocks there are and their sizes, nothing of
-their content or how they link. `hk protect restore <manifest>` fetches
-what's missing through the vault's meshes, decrypts, checks every block
+A holder learns how many blocks there are and their sizes, but nothing about their
+content or how they link to each other. `hk protect restore <manifest>` fetches
+whatever is missing through the vault's meshes, decrypts it, checks every block
 against its CID, and keeps the root.
 
 ## Holding for a friend
 
 `hk node invite <peer> --mesh <name> --protected --device <vault> --quota <size>`
-makes the friend's vault an internal account here (its user is the
-vault's key, from `hk protect id` on their side). Its daemon hears of,
-holds and serves only that vault's ciphertext, manifests and keeps, and
-takes no more than the quota. Holding for each other is inviting each
-other: each direction is its own mesh. `hk node status` tallies use.
+adds your friend's vault as an internal account on your machine. The user of that
+account is the vault's key, which your friend obtains on their side with
+`hk protect id`. Your daemon (background node process) for that mesh only hears
+about, stores and serves that vault's encrypted blocks, manifests and keeps, and it
+accepts no more than the quota. `hk node status` totals the space used.
+
+To hold data for each other, each of you invites the other. Each direction is a
+separate mesh.
 
 ## Recovery from the passphrase
 
-The first `hk protect add` has the vault keep itself sealed with the
-user's passphrase (`what: "vault"`, sealing its key and secret, see
-[[Keys and Users]]), and the user's sealed root key. A
-machine that has lost everything asks a friend for a new protected
-invite, which carries those sealed blocks and the manifests. Joining
-with it and the passphrase restores the vault and the user, whose root
-certifies the new machine; `hk protect restore` brings the data back.
+The first time you run `hk protect add`, the vault stores a sealed copy of itself,
+encrypted with the user's passphrase (`what: "vault"`, which seals the vault's key
+and secret; see [[Keys and Users]]), along with the user's sealed root key.
+
+If you lose everything, you ask a friend for a new protected invite on a new
+machine. The invite carries those sealed blocks and the manifests. Joining with
+the invite and your passphrase restores the vault and the user, whose root key then
+certifies the new machine. `hk protect restore` brings the data back.
 
 ## Protecting the soup
 
-`hk protect add` copies one DAG into the vault as it is then. `hk protect soup` protects the soup as it goes on: it publishes the root
-anchor, and every anchor mounted in it, as sealed anchors (see
-[[Capabilities]]), with no capability handed out, so no one but the
-account reads them. The vault keeps what's published, so friends
-holding the vault hold it, and the node publishes it again as the
-anchors change, sealing only what's changed. It seals the vault with
-the passphrase too, if `hk protect add` hasn't yet.
+`hk protect add` copies one DAG into the vault as it is at that moment.
+`hk protect soup`, in contrast, protects your whole soup continuously:
 
-Unlike a protected DAG, what's published this way keeps its history as
-heads, follows mount points, and is read through its keys down the
-tree; what a holder learns is the same: how many blocks and how big,
-padded, not how they link or what's in them.
+- It publishes the root anchor, and every anchor mounted within it, as *sealed
+  anchors* (see [[Capabilities]]). No capability (a key granting access) is handed
+  out, so only your account can read them.
+- The vault keeps what's published, so friends holding the vault hold it too.
+- The node publishes again as the anchors change, encrypting only what has changed.
+- It also seals the vault with your passphrase, if `hk protect add` hasn't done so
+  already.
 
-`hk protect recover`, after the vault's recovered with the passphrase
-(see [[#Recovery from the passphrase]]), fetches whatever the vault
-keeps through its protected meshes, then reads back every anchor the
-vault publishes, as its owner, with the read keys derived from the
-vault secret: each one's heads merged and its tree put in the repo. An
-anchor that's nothing here is set to it; one that's something else is
-left be, and said so. It prints each anchor, its value, and `set`,
-`already` or `otherwise here: left be`. So the passphrase and a friend
-bring back the soup itself, not only DAGs protected one by one.
+Data published this way differs from a protected DAG: it keeps its history as heads
+(current versions), it follows mount points, and it's read using keys passed down
+the tree. What a holder learns is the same: how many blocks there are and how big
+they are (with their sizes padded), but not how they link or what's in them.
+
+To recover, first recover the vault with your passphrase (see
+[[#Recovery from the passphrase]]), then run `hk protect recover`. It fetches
+everything the vault keeps through its protected meshes. Then it reads back every
+anchor the vault publishes, as the anchor's owner, using read keys derived from the
+vault secret. It merges each anchor's heads and puts its tree into the repo. If an
+anchor has no value here, it's set to the recovered one. If it has a different
+value here, it's left alone, and the command says so. The command prints each
+anchor, its value, and one of `set`, `already` or
+`otherwise here: left be`.
+
+So your passphrase and a friend are enough to bring back the soup itself, not just
+DAGs that you protected one at a time.
 
 ## Block access tokens
 
-A proof of knowing a block's BAT, to ask for it:
+A **block access token** (BAT) lets someone ask for a block by proving that they
+know the block's token:
 
 ```
 proof = HMAC-SHA256(bat, CID bytes || 0x00 || asker peer ID || 0x00 || u64_be(at))
 ```
 
-It's good for that block, that asker, and 300 seconds either side of
-`at`, and checked in constant time. Nothing asks for proofs yet: only
-members can reach a mesh, so sharing beyond it waits on a way in for
-non-members.
+A proof is valid only for that block and that asker, within 300 seconds either side
+of the time `at`. It's checked in constant time. Nothing requests proofs yet: only
+members can connect to a mesh, so sharing beyond the mesh awaits a way for
+non-members to get in.
 
 Source: `src/vault.rs`, `src/cap.rs` (`recover`), `src/main.rs`.

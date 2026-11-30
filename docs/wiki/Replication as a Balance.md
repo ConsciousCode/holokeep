@@ -1,57 +1,64 @@
-How replication weighs a copy: a block's copies settle where the value
-of one more copy meets the cost of the space it takes, rather than at a
-count set in advance. Space spare is filled with copies, and given back
-as it's needed. How copies are found, sent and let go of is in
-[[Replication and Retention]]. Estimating `q` isn't built yet: `q` is
-what `copy-loss` says, 0.1 by default.
+This page explains how a node decides whether a copy of a block is worth
+having. There's no fixed number of copies set in advance. Instead, each block's
+copies settle at the point where the value of one more copy equals the cost of
+the space it would take. When space is plentiful, it fills with extra copies,
+and the space is given back as it's needed. How copies are found, sent and
+dropped is described in [[Replication and Retention]].
+
+One part isn't built yet: estimating `q`, the chance of losing a copy. For now
+`q` is whatever the setting `copy-loss` says, 0.1 by default.
 
 ## Cost
 
-A node's **cost** of space is the odds of its being full:
+A node's **cost** of space is the odds of it being full:
 
 ```
 c(p) = p / (1 − p)
 ```
 
-where `p` is how full it is: what's stored over its `capacity` (see
-[[Configuration]]), or, with none, over what's stored and free space
-together, so the disk's other uses count only as they take free space.
-`c` is 1 at half full, 9 at 90% and 99 at 99%,
-and has no bound as the node fills. It takes the place of the
-watermarks: there's no line at which a node starts or stops trimming,
-only space growing dearer.
+Here `p` is how full the node is. It's the amount stored divided by the node's
+`capacity` (see [[Configuration]]). A node without a capacity divides the amount
+stored by the sum of the amount stored and the free disk space, so other uses of
+the disk only count insofar as they consume free space.
 
-Cost and value are both taken per byte, so a block's size cancels.
+The cost `c` is 1 when the node is half full, 9 at 90% and 99 at 99%, and it
+grows without limit as the node fills up. This replaces *watermarks* (fixed fill
+levels that trigger action): there's no particular level at which a node starts
+or stops trimming. Space just gets steadily more expensive.
+
+Both cost and value are measured per byte, so the size of a block cancels out.
 
 ## The value of a copy
 
-A copy's **value** is how much it lowers the chance of losing its block,
-in the same units as cost. Every copy is lost within a window with the
-same probability `q` (see **Failure rates**), independently of the
-others, so a block with `k` copies is lost with probability `q^k`, and
-its `k`-th copy takes `q^(k − 1) × (1 − q)` off that. Weighted by how
-much the block matters:
+A copy's **value** is how much it reduces the chance of losing its block, in the
+same units as cost. Assume that within a given time window, each copy is lost with
+the same probability `q` (see [[#Failure rates]]), independently of the others.
+Then a block with `k` copies is lost with probability `q^k`, and its `k`-th copy
+reduces that probability by `q^(k − 1) × (1 − q)`. That reduction is multiplied by
+`I`, a weight for how much the block matters:
 
 ```
 v(k) = I × q^(k − 1) × (1 − q)
 I = 1 / (q^(n − 1) × (1 − q))
 ```
 
-so that
+which simplifies to
 
 ```
 v(k) = q^(k − n)
 ```
 
-`n` is the block's **copies**: a [[Claims|keep]]'s `copies`, or else the
-node's own (`--copies`). `I` is set so that a block's `n`-th copy is
-worth exactly 1: as much as space costs a node at half full. So `n`
-isn't a count to keep, but the copies a block settles at while nodes are
-half full, on average; it's more where space is spare, fewer where it's
-short.
+Here `n` is the block's **copies** setting: the `copies` of a [[Claims|keep]]
+that applies to it, or otherwise the node's own setting (`--copies`).
 
-A node drops the `k`-th copy once `c > v`, as `p > v / (1 + v)`. With
-`q` = 0.1:
+The weight `I` is chosen so that a block's `n`-th copy has a value of exactly 1,
+which equals the cost of space to a node that's half full. So `n` isn't a number
+of copies to maintain. It's the number of copies a block settles at, on average,
+while nodes are half full. A block settles at more copies where space is
+plentiful, and fewer where it's scarce.
+
+A node drops the `k`-th copy once `c > v`, which is the same as `p > v / (1 + v)`.
+With `q` = 0.1:
 
 | copy, of n = 2 | value | worth keeping till the node's past |
 |---|---|---|
@@ -59,159 +66,190 @@ A node drops the `k`-th copy once `c > v`, as `p > v / (1 + v)`. With
 | 3rd | 0.1 | 9.1% |
 | 4th | 0.01 | 0.99% |
 
-and a block with `n` = 3 keeps its 2nd copy till 90.9%.
+Similarly, a block with `n` = 3 keeps its 2nd copy until a node is 90.9% full.
 
-Which of a node's volumes a copy goes on, and whether a node holds more
-than one, is its own placement, to be worked out later: the risks a
-volume shares with others (see [[Replication and Retention#Risks]]) are
-for that, not for this. Here `k` is how many members hold a copy: one
-for each, however many of its volumes it's on, and a volume two
-members share, as a NAS both mount, once. Counting tolerance instead
-would bring risks back in: a risk every member shares, such as a mount
-source, would leave every copy past the first worth nothing, though
-each still guards against its own volume failing.
+### What counts as a copy
+
+Here, `k` is the number of **members** holding a copy. Each member counts once,
+however many of its volumes (storage locations) hold the block. A volume that two
+members share, such as a network storage device (NAS) that both mount, also counts
+only once.
+
+Which of its volumes a node puts a copy on, and whether a node should hold more
+than one copy, are matters of the node's own placement, to be worked out later.
+The risks that volumes share (see [[Replication and Retention#Risks]]) are meant
+for that decision, not for this one. Counting *tolerance* (how many risks must
+fail to lose a block) instead of members would bring risks into this calculation.
+Then a risk shared by every member, such as a common mount source, would make
+every copy after the first look worthless, even though each one still protects
+against the failure of its own volume.
 
 ## Failure rates
 
-**Not yet implemented**: for now `q` is `copy-loss`, or 0.1.
+**Not yet implemented**: for now, `q` is the value of `copy-loss`, or 0.1.
 
-`q` is to be estimated from what's seen, with a prior:
+The plan is to estimate `q` from observed losses, starting from a prior (an
+initial assumption):
 
 ```
 q = (lost + 1) / (seen + 10)
 ```
 
-A prior mean of 0.1, with the weight of 10 observations, so what's seen
-outweighs it once there's more of it than that. An observation is one
-copy over one window, and it's lost if the copy is gone from where it
-was without having been let go of: trims, collection and forgetting are
-said (`dropped`), and don't count. Only observations within the window
-count, the sighting lifetime (`ttl`, 7 days unless set; see
-[[Replication and Retention]]), so the rate follows what's happening
-now.
+This gives a prior mean of 0.1 that carries the weight of 10 observations, so
+real observations outweigh it once there are more than that.
 
-`copy-loss` in [[Configuration]] fixes it. While it's set, `q` is what
-it says. Removed, the last value becomes the prior's mean, and
-estimating goes on from there; so setting it and taking it away again is
-a reset.
+- One observation is one copy over one time window.
+- The copy counts as lost if it disappeared from where it was without having
+  been deliberately let go of. Deliberate removals (trims, collection and
+  forgetting a member) are announced (`dropped`), and don't count.
+- Only observations within the window count. The window is the lifetime of a
+  sighting, `ttl` (7 days unless set; see [[Replication and Retention]]), so the
+  estimated rate follows current conditions.
+
+The setting `copy-loss` in [[Configuration]] fixes `q`. While it's set, `q` is
+what it says. If it's removed, the last value becomes the mean of the prior, and
+estimation continues from there. So setting it and then removing it resets the
+estimate.
 
 ## Adding and dropping
 
-What the audit and the trim each ask of a block today, whether it's
-short of copies and whether a copy here is spare, becomes one
-comparison:
+A node makes two kinds of decisions about a block: an audit asks whether the block
+is short of copies, and a trim asks whether the node's copy is spare. Each is a
+single comparison of value with cost.
 
-- **Adding.** A holder advertises a block while some member's copy would
-  be worth more than space costs that member: `v(new copy) > c(member)`.
-  Of the members for whom it would, the one chosen is the highest
-  weighted rendezvous score (see [[Replication and Retention]]), with
-  weight `1 / c`, so emptier members win in proportion.
-- **Dropping.** A node lets go of its copy once it's worth less than its
-  space costs here: `v(this copy) < c(here)`. Confirming with members
-  first, and the lowest-ranked letting go first, are as now. The last
-  copy never goes.
+- **Adding.** A holder advertises a block if a new copy would be worth more to
+  some member than the space costs that member: `v(new copy) > c(member)`. Among
+  the members for which this is true, the one chosen has the highest *weighted
+  rendezvous score* (a hash-based method that every node computes alike; see
+  [[Replication and Retention]]), with weight `1 / c`, so emptier members are
+  chosen proportionally more often.
+- **Dropping.** A node drops its copy once the copy is worth less than the space
+  costs on this node: `v(this copy) < c(here)`. As described in
+  [[Replication and Retention]], the node first confirms with other members, and
+  the lowest-ranked holder drops first. The last copy is never dropped.
 
-Both are judged with the block counted as stored: adding, by what space
-would cost the member once it's taken the block; dropping, by what it
-costs here, block included. So a copy that's just been taken isn't
-worth dropping where it went, and one just dropped isn't worth taking
-back, and nothing flaps at the margin with nothing to set. A block with
-`k` copies stays at `k` while `c` lies between `v(k + 1)` and `v(k)`,
-a band a factor of `1 / q` wide: the hysteresis the watermarks gave.
-What's chosen within an audit counts what's already been sent to each
-member, as the offers it answered with are of before.
+Both comparisons count the block itself as stored. For adding, the cost is what
+space would cost the member after it has taken the block. For dropping, it's what
+space costs here, block included. Consequently, a copy that was just accepted
+isn't worth dropping where it went, and a copy that was just dropped isn't worth
+taking back. This prevents *flapping* (copies being repeatedly added and removed
+at the boundary) without any extra setting.
 
-What a block settles at is
+A block with `k` copies stays at `k` while `c` is between `v(k + 1)` and `v(k)`.
+That band spans a factor of `1 / q`. It provides the *hysteresis* (resistance to
+switching back and forth) that watermarks used to provide. When several choices
+are made within one audit, they take into account what has already been sent to
+each member, since the offers that members answered with predate those sends.
+
+The number of copies a block settles at is approximately:
 
 ```
 k* ≈ n − ln c / ln (1 / q)
 ```
 
-one copy fewer for each factor of `1 / q` in the odds of being full. A
-copy on a node filling past what it's worth is dropped while an emptier
-node's copy is still worth adding, so blocks move from fuller nodes to
-emptier ones by these two rules, and a last copy, which never drops, is
-handed to the emptier node first, as a trim hands off now.
+In words, each time the odds of being full grow by a factor of `1 / q`, there's
+one copy fewer.
+
+Together, the two rules move blocks from fuller nodes to emptier ones. A copy on
+a node that has filled past the copy's worth gets dropped while a copy on an
+emptier node is still worth adding. A last copy, which is never dropped, is handed
+to an emptier node first, as trimming's hand-off does (see
+[[Replication and Retention#Handing off]]).
 
 ## Local value
 
-A copy is worth something to the node holding it besides durability:
-what it saves that node fetching it, `ℓ`. Its value here is
+Besides adding durability, a copy is also worth something to the node that holds
+it: it saves the node from fetching the block again. This is the block's **local
+value**, `ℓ`. The value of a copy on a given node is therefore:
 
 ```
 v_here(copy) = v(copy) + ℓ(node, store, block)
 ```
 
-`ℓ` doesn't fall as copies are added elsewhere, so a node keeps what it
-uses however well it's replicated, as a cache, and its copy still
-counts towards durability. How a block counts is for the store it's in
-(see [[Storage]]) to say:
+`ℓ` doesn't decrease when more copies exist elsewhere. So a node keeps what it
+uses, as a cache, however well replicated it is, and its copy still counts toward
+durability. How `ℓ` is determined depends on the store the block is in (see
+[[Storage]]):
 
-- **Structure** (UnixFS nodes, IPLD, claims) is kept wherever it's
-  linked to anything held, as now, for backrefs and queries to be
-  answered here: it's always worth keeping, whatever the block.
-- **Leaves** (raw blocks, the sharded store) are worth what they're
-  used: `ℓ` is the uses of the block here, each fading by `e` over the
-  `ttl`, so a block read at a steady rate is worth about how many times
-  it's read in a `ttl`. One read once a `ttl` (a week, by default) is
-  worth keeping till the node's half full, one read daily till it's
-  seven eighths full, and nothing's kept once space costs more.
+- **Structure** (UnixFS nodes, IPLD and claims) is kept wherever it's linked to
+  anything the node holds, as now, so that the node can answer backreference
+  lookups and queries itself. It's always worth keeping, whatever the block.
+- **Leaves** (raw blocks and files in the sharded store) are worth as much as
+  they're used. `ℓ` is the count of uses of the block on this node, where each use
+  fades by a factor of `e` over the `ttl`. So a block read at a steady rate is
+  worth roughly the number of times it's read per `ttl`. A block read once per
+  `ttl` (a week, by default) is worth keeping until the node is half full. One
+  read daily is worth keeping until the node is seven eighths full. And once space
+  costs more than a block's value, it isn't kept for its local value.
 
-A use is a leaf read here for this node's own ends: through a mount,
-`hk cat` or `hk get`, a CAR exported, the gateway. What's read to serve
-a member or Amino, or to audit, isn't one: serving members is what
-durability already counts, and what Amino's peers want of a node is
-another kind of value, counted apart (below). A leaf read again within
-a minute of its last use noted, by the same process, isn't used again,
-so a file read twice at once is one use of each of its leaves.
+### What counts as a use
 
-What's served to Amino's peers is counted beside it, as `served`: each
-serve weighs the asking peer's credit (see [[Claims#Amino]]), once a
-peer a minute, fading over the `ttl` as uses do. It's the public's
-demand, never mixed into `ℓ`. It holds a leaf the node's own worth
-wouldn't, within the share of the capacity `cooperative` gives the
-public; the node's own copies are weighed as if what's held for the
-public weren't there, `(S − P)/(C − S)`, which is `p / (1 − p)` with
-nothing held. See [[Cooperation]].
+A **use** is a read of a leaf on this node for the node's own purposes: through a
+mount, with `hk cat` or `hk get`, in a CAR export, or through the gateway. Reading
+a block to serve a mesh member or an Amino peer, or to audit it, isn't a use.
+Serving members is what durability already accounts for, and demand from Amino
+peers is a different kind of value, counted separately (see below). If the same
+process reads a leaf again within a minute of the last recorded use, it doesn't
+count as another use. So a file that's read twice at the same time counts as one
+use of each of its leaves.
 
-Uses are kept in the catalog's database, one row a block (`uses`: its
-count here and what's served, as of when it was last used, its lease
-and whether it's held for the public), for leaves used here and
-anything served: a block's row goes with its last copy here, and one
-brought back starts again. Reads note them in memory, written every few seconds and as the
-catalog's closed, never waiting for another writer: what can't be
-written now is written next time. They're never sent to members, who
-have no use for them.
+### Served to the public
+
+Blocks served to peers on Amino (the public IPFS network) are counted alongside
+uses, in a separate value called `served`. Each serve adds the asking peer's
+*credit* (how much it's worth, by what it has given and taken; see
+[[Claims#Amino]]), at most once per peer per minute, and the count fades over the
+`ttl` as uses do. `served` measures public demand and is never mixed into `ℓ`.
+
+It can hold a leaf that the node's own valuation wouldn't keep, within the share
+of capacity that the setting `cooperative` gives to the public. The node's own
+copies are weighed as if the data held for the public weren't there, using
+`(S − P)/(C − S)` (`S` stored, `P` held for the public, `C` capacity), which
+equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
+
+### Where uses are stored
+
+- Uses are stored in the catalog's database, one row per block, in the table
+  `uses`. A row holds the block's local use count, its `served` value, both as of
+  when it was last used, its lease, and whether it's held for the public (see
+  [[Cooperation]]).
+- Rows exist for leaves used on this node and for anything served. A block's row
+  is deleted along with the block's last copy here, and a block that comes back
+  starts again from nothing.
+- Reads are noted in memory and written out every few seconds and when the catalog
+  is closed. Writing never waits for another writer: whatever can't be written now
+  is written next time.
+- Uses are never sent to other members, which have no use for them.
 
 ## Cases worth knowing
 
-- **A mesh filling up.** As every node fills, `c` grows without bound
-  and copies fall back towards one, those with the highest `n` last; a
-  write fails only once nothing has room.
-- **Plenty of space.** Copies past `n` fill it, and are the first to go
-  when it's needed.
+- **A mesh filling up.** As all nodes fill, `c` grows without limit and the number
+  of copies falls back toward one, with blocks that have the highest `n` falling
+  last. A write fails only once no node has room.
+- **Plenty of space.** Copies beyond `n` fill the space, and they're the first to
+  go when the space is needed.
 
 ## Not decided
 
-- **Placement within a node**: which volume a copy goes on, and when a
-  node's worth a second one, by the risks its volumes share. A machine
-  with several disks is then a RAID 1 of sorts, guarding against disks
-  failing but not the machine.
-- **Where a block's placed.** Rendezvous could hash what a block was
-  placed as part of, the file an `hk add` made, a fetched DAG, rather
-  than the block itself, so a file's leaves land together. A block may
-  be part of several, so it would be carried with the work as context
-  (a table of placements and blocks, or with an advert), not worked out
-  from links. To be argued on its own.
-- **`ℓ`'s rate of exchange**: a use a `ttl` is worth a copy at half
-  full. The cost of fetching, as measured, may say better: a block a
-  member on the same network has is cheaper to do without than one only
+- **Placement within a node**: which volume a copy goes on, and when a node should
+  hold a second copy, based on the risks its volumes share. A machine with several
+  disks would then behave somewhat like a mirrored array (RAID 1), protecting
+  against disk failures but not against loss of the machine.
+- **Where a block is placed.** Rendezvous hashing could use, instead of the block
+  itself, the thing the block was placed as part of (the file made by an `hk add`,
+  or a fetched DAG), so that a file's leaves end up together. Since a block may be
+  part of several such things, this context would have to travel with the work (for
+  example in a table of placements and blocks, or with an advert) rather than being
+  derived from links. This needs its own discussion.
+- **The exchange rate for `ℓ`**: currently, one use per `ttl` is worth as much as a
+  copy at half full. The measured cost of fetching might be a better guide: a block
+  that a member on the same network has is cheaper to do without than one that only
   a gateway across the world has.
-- **Many nodes.** Weighted rendezvous takes a hash per candidate, and
-  adverts go to every member, each answering. For thousands of nodes,
-  a block's candidates would be the few nearest it by hash, found
-  through a DHT, with offers gossiped in coarse buckets; the rules here
-  are the same among those.
+- **Many nodes.** Weighted rendezvous hashing computes one hash per candidate, and
+  adverts go to every member, each of which answers. With thousands of nodes, a
+  block's candidates would instead be the few nodes closest to it by hash, found
+  through a DHT (distributed hash table), with offers gossiped in coarse buckets.
+  The rules on this page would apply unchanged among those candidates.
 
 Source: `src/balance.rs`, with its use in `src/net/durability.rs` and
 `src/net/trim.rs`; `src/store/uses.rs` for local value.

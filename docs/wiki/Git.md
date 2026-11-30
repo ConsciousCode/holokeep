@@ -1,82 +1,95 @@
-Git objects go into the soup as `git-raw` blocks, one object to a block,
-named by git's own SHA-1. A commit, tree or file is then the same thing
-in the soup as in git, by the same name, and two clones of a repository
-hold the same blocks.
+Holokeep can store git repositories natively. Each git object goes into the soup as
+one `git-raw` block, named by git's own SHA-1 hash. As a result, a commit, tree or
+file is the same thing in the soup as in git, under the same name, and two clones of
+a repository consist of the same blocks.
 
 ## The codec
 
-A `git-raw` block (codec `0x78`, multihash `sha1`, `0x11`) is a git
-object's bytes, uncompressed, header and all:
+A **codec** says how to read a block. A `git-raw` block (codec `0x78`, with a
+`sha1` multihash, `0x11`) contains a git object's bytes, uncompressed and including
+the header:
 
 ```
 <type> <size>\0<content>
 ```
 
-where `<type>` is `commit`, `tree`, `blob` or `tag`, and `<size>` is the
-content's length in decimal. Its SHA-1 is the object's git name, so the
-CID follows from the name alone: the bytes `01 78 11 14` then the SHA-1,
-in base32 (`baf4bcf…`). The same block in Kubo (`ipfs block put --cid-codec
-git-raw --mhtype sha1`) gets the same CID.
+Here `<type>` is `commit`, `tree`, `blob` (a file's contents) or `tag`, and
+`<size>` is the length of the content in decimal. The SHA-1 of these bytes is the
+object's git name. So the block's CID follows from the git name alone: it's the bytes
+`01 78 11 14` followed by the SHA-1, written in base32 (`baf4bcf…`). Putting the
+same block into Kubo (`ipfs block put --cid-codec git-raw --mhtype sha1`) gives the
+same CID.
 
-Its links, as go-ipld-git reads them:
+A block's links are read the way go-ipld-git (the Go library for this) reads them:
 
 | Object | Links |
 |---|---|
 | blob | none |
-| tree | each entry's object, in order, a submodule's commit (mode `160000`) included |
-| commit | `tree`, each `parent`, and the `object` of each `mergetag` |
-| tag | `object` |
+| tree | the object of each entry, in order, including a submodule's commit (mode `160000`) |
+| commit | its `tree`, each `parent`, and the `object` of each `mergetag` |
+| tag | its `object` |
 
-Since every block's links are known, a repository's objects are kept,
-fetched, replicated and collected as any DAG is: a keep of a commit
-keeps its history.
+Because every block's links are known, a repository's objects are kept, fetched,
+replicated and collected like any other DAG (graph of linked blocks). For example,
+keeping a commit keeps its whole history.
 
-A submodule's commit is a link to an object in another repository, so
-it usually isn't here. Kubo's own decoder (go-ipld-git) reads only
-OpenPGP signatures in commits and tags: one signed with SSH fails to
-decode there, though its links here are read as any other's.
+A submodule's commit is a link to an object in a different repository, so it's
+usually not present. Also note that Kubo's own decoder (go-ipld-git) only reads
+OpenPGP signatures in commits and tags. A commit signed with SSH fails to decode in
+Kubo, although Holokeep reads its links like any other's.
 
 ## Importing
 
-`hk git import [<repository>]` reads every object of a repository (a
-working tree, its `.git`, or a bare one): loose objects inflated, and
-packs read entry by entry, deltas applied to their bases, whether those
-are named by offset or by SHA-1, in the pack or already here. Each object
-is checked against its name. It then keeps what each ref names
-(`refs/`, `packed-refs` and `HEAD`), one keep per distinct object, and
-prints each ref's CID and name. `--no-keep` keeps nothing.
+`hk git import [<repository>]` reads every object in a repository, which may be a
+working tree, its `.git` directory, or a bare repository:
 
-What's linked to but in no object here, as a submodule's commits, is
-each keep's `beyond` (see [[Claims#Encoding]]), so the keep doesn't wait on
-it.
+- Loose objects (stored one per file) are decompressed.
+- Packs (files holding many objects, some stored as deltas, that is, as differences
+  from other objects) are read entry by entry. Each delta is applied to its base,
+  whether the base is identified by offset or by SHA-1, and whether the base is in
+  the pack or already in the soup.
+
+Each object is checked against its name. The command then keeps whatever each ref
+names (refs in `refs/` and `packed-refs`, and `HEAD`), with one keep per distinct
+object, and prints each ref's CID and name. With `--no-keep`, nothing is kept.
+
+Some objects may be linked to but not present, such as a submodule's commits. Each
+keep lists these in its `beyond` field (see [[Claims#Encoding]]), so that the keep
+doesn't wait for them.
 
 ## Storage
 
-An object that's a delta in a pack is kept as that delta, in the
-[[Storage#Deltas|delta store]], so its objects take about as much room
-as in the pack: ripgrep's 5.8 MiB pack, 130 MiB of objects, is 5.8 MiB
-of rows, within 0.5% of it. On disk it's 11.6 MB against git's 6.5 MB
-(pack, index and reverse index), mostly for the index of links between
-blocks, which git doesn't keep, and SQLite's page slack. Its blocks are
-still whole objects to anything reading them, and are sent whole between
-nodes.
+An object that a pack stores as a delta is stored by Holokeep as that same delta, in
+the [[Storage#Deltas|delta store]]. So the objects take up about as much room as they
+do in the pack. For example, the ripgrep project's pack is 5.8 MiB and holds 130 MiB
+of objects; in Holokeep they're 5.8 MiB of database rows, within 0.5% of the pack's
+size. The total on disk is 11.6 MB, compared with 6.5 MB for git (pack, index and
+reverse index). The difference is mostly the index of links between blocks, which git
+doesn't keep, plus unused space within SQLite's pages. To anything reading them, the
+blocks are still whole objects, and they're sent whole between nodes.
 
-Objects that come whole, loose or from another node, are made deltas
-after: each commit new to a catalog has its tree compared with its
-parents', path by path, and what a parent has where the commit has
-something else, trees and blobs, is kept as a delta on what the commit
-has, so the newest version of each path is whole. A commit whose
-parents, or the objects compared, aren't here yet waits, and is looked
-at again once git objects stop coming, eight times at most. `hk git
-import` does this as it finishes, and the [[Mesh|mesh]] daemon on its
-announce tick, when no git objects came in the one before. Ripgrep's
-14,184 objects, imported loose, are 3.9 MB of rows: smaller than git's
-own pack, since a file's last version is a better base than what git's
-window of similar objects finds.
+Objects that arrive whole, either loose or from another node, are converted to deltas
+afterwards:
 
-Not yet: `.git` through [[Mount|hk mount]] as `git-raw` (objects written
-there are stored as files, as anything else is); exporting objects back
-into a repository; and the `same` claim tying a blob to the UnixFS file
-of the same bytes.
+- Each commit that's new to a catalog (the node's index) has its tree compared with
+  its parents' trees, path by path.
+- Wherever a parent has something different from the commit, the parent's version
+  (tree or blob) is stored as a delta on the commit's version. So the newest version
+  of each path is stored whole.
+- If a commit's parents, or the objects being compared, aren't here yet, the commit
+  waits. It's examined again once git objects stop arriving, at most eight times.
+
+`hk git import` does this as it finishes. The [[Mesh|mesh]] daemon does it on its
+periodic announce tick, when no git objects arrived during the previous one.
+Ripgrep's 14,184 objects, imported as loose objects, take 3.9 MB of rows. That's
+smaller than git's own pack, because a file's later version makes a better delta base
+than what git finds by searching a window of similar objects.
+
+Not yet implemented:
+
+- viewing `.git` through [[Mount|hk mount]] as `git-raw` blocks (objects written
+  there are stored as files, like anything else);
+- exporting objects back into a repository; and
+- the `same` claim connecting a blob to the UnixFS file with the same bytes.
 
 Source: `src/git.rs`, `src/git/pack.rs`, `src/main.rs` (`git_import`), `src/store/delta.rs`, `scripts/git-compare.sh`.

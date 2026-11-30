@@ -1,119 +1,192 @@
+Everything Holokeep stores is a block, and every block is named by a
+content identifier (CID). This page describes both, how block contents
+are decoded, and the archive format used to export them.
+
 ## Blocks and multihashes
 
-A block is a finite byte string. Its identity is a **multihash**: a hash
-function code, a digest length, and the digest, each length-prefixed by
-an unsigned varint (multiformats). Holokeep treats each hash function as
-collision-free over everything it stores, so the multihash is the
-primary key everywhere.
+A **block** is a finite string of bytes. A block is identified by its
+**multihash**, which has three parts: a code saying which hash function
+was used, the length of the digest (the hash's output), and the digest
+itself. The code and the length are each written as an unsigned varint (a
+variable-length integer, as the multiformats specifications define it).
 
-- Supported functions: SHA-1, SHA-2 (256, 512), SHA-3, BLAKE2b-256,
-  murmur3, and `identity` (code `0x00`), where the digest *is* the data.
-- Digests are capped at **128 bytes**, IPIP-0512's limit for identity
-  multihashes. No real hash function comes close.
-- The same bytes under two hash functions are two distinct logical
-  objects. Equivalence is a claim (`same`, not yet implemented).
+Holokeep assumes that no hash function ever produces the same digest for
+two different pieces of data it stores. The multihash is therefore the
+primary key for a block everywhere.
+
+- The supported functions are SHA-1, SHA-2 (256 and 512 bits), SHA-3,
+  BLAKE2b-256, murmur3, and `identity` (code `0x00`). With `identity`,
+  nothing is hashed: the digest *is* the data.
+- A digest may be at most **128 bytes** long. This is the limit that
+  IPIP-0512 (an IPFS specification proposal) sets for identity
+  multihashes. No real hash function comes close to it.
+- The same bytes hashed with two different hash functions count as two
+  separate objects. A claim can say they're equivalent (a `same` claim;
+  see [[Claims#Same]]).
 
 ## CIDs
 
-A CID adds a version and a codec to a multihash. The codec says how to
-read the bytes; it is *not* part of the block's identity. Stores key by
-multihash, and the CID prefixes a block has been seen under are indexed
-beside it.
+A **CID** is a multihash with two things added: a version and a codec.
+The **codec** says how to decode the block's bytes. The codec is *not*
+part of the block's identity. Stores therefore look blocks up by
+multihash, and separately index the CID prefixes (version and codec) that
+each block has been seen under.
 
-- **CIDv0**: a bare sha2-256 multihash, base58btc (`Qm…`), always dag-pb.
-- **CIDv1**: `varint(1) varint(codec) multihash`, usually base32 lower
-  with the `b` multibase prefix (`bafy…`).
-- A CID's version survives round trips: a link written as v0 stays v0.
-- Varints in CIDs and multihashes must be minimal and at most 9 bytes
-  (values below 2^63). Protobuf varints in dag-pb are LEB128, read
-  leniently, up to 64 bits.
+There are two CID versions:
 
-Codecs used:
+- **CIDv0** is a sha2-256 multihash and nothing more, written in
+  base58btc (these start with `Qm…`). Its codec is always dag-pb.
+- **CIDv1** is `varint(1) varint(codec) multihash`. It's usually written
+  in lower-case base32, prefixed with `b` to say which text encoding
+  (*multibase*) is used (these often start with `bafy…`).
+
+Holokeep preserves a CID's version: a link written as v0 stays v0 when
+it's read and written again.
+
+Varints inside CIDs and multihashes must be written as briefly as
+possible, in at most 9 bytes (so values are below 2^63). The varints in
+dag-pb's protobuf encoding are a different kind (LEB128). Holokeep reads
+those leniently, up to 64 bits.
+
+These are the codecs in use:
 
 | Codec | Code | Used for |
 |---|---|---|
-| raw | `0x55` | File leaves, encrypted blocks, simple tag names. |
-| dag-pb | `0x70` | UnixFS files and directories. |
-| dag-cbor | `0x71` | Claims, sealed keys, manifests, anchors. |
-| dag-json | `0x0129` | Accepted and stored; not produced. |
-| libp2p-key | `0x72` | Keys: identity multihash of the protobuf public key. |
+| raw | `0x55` | The pieces of a file that hold its data (file leaves), encrypted blocks, and the names of simple tags. |
+| dag-pb | `0x70` | UnixFS (the IPFS file format) files and directories. |
+| dag-cbor | `0x71` | Claims, sealed (encrypted) keys, manifests and anchors. |
+| dag-json | `0x0129` | Holokeep accepts and stores it but never produces it. |
+| libp2p-key | `0x72` | Public keys, as an identity multihash of the key in protobuf form. |
 
 ## Identity CIDs
 
-An identity CID holds its block inside itself. Holokeep uses them where
-the content is tiny and naming it shouldn't need a hash:
+An **identity CID** uses the `identity` hash function, so it holds its
+whole block inside itself. Holokeep uses identity CIDs where the content
+is tiny and naming it shouldn't require hashing:
 
-- **Simple tags**: a raw identity CID of the tag's UTF-8 name, the same
-  CID `ipfs add --inline --raw-leaves` makes of the name.
-- **Anchors**: a dag-cbor identity CID of `{"anchor": <16 bytes>}`.
-- **Dissolved claims**: a claim of one target that encodes to 128 bytes
-  or less (see [[Claims]]).
-- **Keys**: a libp2p-key identity CID of the protobuf ed25519 public key
-  (`08 01 12 20` then 32 bytes), so a node's key and its peer ID are one.
+- **Simple tags** (tags that are only a name): a raw identity CID of the
+  tag's name in UTF-8. This is the same CID that
+  `ipfs add --inline --raw-leaves` makes from the name.
+- **Anchors** (permanent identities with changing values; see
+  [[Anchors and Names]]): a dag-cbor identity CID of
+  `{"anchor": <16 bytes>}`.
+- **Dissolved claims**: a claim that has one target and encodes to 128
+  bytes or less (see [[Claims]]).
+- **Keys**: a libp2p-key identity CID of the ed25519 public key in
+  protobuf form (`08 01 12 20`, then 32 bytes). As a result, a node's key
+  and its peer ID (its address on the network) are the same thing.
 
 ## Codecs
 
-Every codec goes through one IPLD data model: null, bool, integer
-(i128, so dag-cbor's full −2^64 … 2^64−1 range fits), float, string,
-bytes, list, map, link. Decoding is strict: duplicate keys, NaN,
-indefinite lengths and malformed CIDs are errors. Valid but
-non-canonical input (unsorted keys, padded integers, short floats,
-whitespace) decodes and is *reported* as non-canonical, because
-specialized stores admit only canonical blocks (see [[Storage]]).
-Nesting is limited to 256 levels.
+Every codec decodes into, and encodes from, one common data model, taken
+from IPLD (the data model behind IPFS). Its value types are null, bool,
+integer, float, string, bytes, list, map and link. Integers are 128-bit
+(i128), so dag-cbor's full range of −2^64 … 2^64−1 fits.
 
-- **dag-cbor**: canonical per the IPLD spec: map keys sorted by length then
-  bytewise, minimal integers, 64-bit floats, links as tag 42 with a
-  leading `0x00`.
-- **dag-json**: per spec where implementations disagree. Integral floats
-  keep `.0`, big integers stay integers, and only `{"/": string}` and
-  `{"/": {"bytes": string}}` are reserved.
-- **dag-pb**: its own strict codec for PBNode/PBLink, with UnixFS on top.
+Decoding is strict. Duplicate map keys, NaN, indefinite lengths and
+malformed CIDs are all errors.
 
-All three pass every fixture in `ipld/codec-fixtures`, and dag-cbor and
-dag-json are differentially fuzzed against `serde_ipld_dagcbor` and
-`serde_ipld_dagjson`.
+Each codec has one **canonical** way to write any given value. Input that
+is valid but not canonical (unsorted keys, padded integers, short floats,
+extra whitespace) still decodes, but the decoder *reports* that it wasn't
+canonical. This matters because the specialized stores accept only
+canonical blocks (see [[Storage]]).
+
+Values may be nested at most 256 levels deep.
+
+- **dag-cbor** is canonical as the IPLD specification defines it: map keys
+  are sorted by length and then byte by byte, integers are written as
+  briefly as possible, floats are 64-bit, and a link is CBOR tag 42
+  followed by the CID with a leading `0x00` byte.
+- **dag-json** follows the specification in the places where existing
+  implementations disagree with each other. A float with a whole value
+  keeps its `.0`, big integers stay integers, and only the two map shapes
+  `{"/": string}` and `{"/": {"bytes": string}}` are reserved.
+- **dag-pb** has its own strict codec for its two structures, PBNode and
+  PBLink. UnixFS is built on top of it.
+
+All three codecs pass every test case in `ipld/codec-fixtures`. The
+dag-cbor and dag-json codecs are also differentially fuzzed: they're fed
+random input and their results compared with those of the independent
+libraries `serde_ipld_dagcbor` and `serde_ipld_dagjson`.
 
 ## CAR files
 
-`hk dag export` writes CARv1, byte-identical to `ipfs dag export`:
-depth-first, each block the first time it's reached. `hk dag import`
-reads CARv1 and CARv2, verifies every block, bounds sections as go-car
-does (8 MiB, headers 32 MiB), and ignores a CARv2 index.
+A **CAR file** is an archive holding many blocks.
 
-`hk dag export --claims` writes that same CAR, then the claims about what's
-in it, each a section of its own, so any reader can read it: a precipitated
-claim under its hash, a dissolved one under its identity CID, with the claim
-as the block. They're sorted by CID bytes. Which claims:
+`hk dag export` writes a CAR of version 1 (CARv1) that is byte for byte
+what `ipfs dag export` writes. It walks the DAG depth first and writes
+each block the first time it reaches it.
 
-- those targeting a block written, and what's about those, however deep: their
-  signatures and tombs. A dissolved claim that's tombed is gone, so its tomb
-  goes for it.
-- for each signature, the claims about its key: certificates, and theirs. Not
-  the signs before it in its chain.
-- what this account can see. Not a set whose value is a block written, which
-  is its anchor's, nor the other claims a sign shares its signature with,
-  though it names them, so a dissolved one can be read there.
+`hk dag import` reads CARv1 and CARv2. It verifies every block against its
+CID. It limits section sizes the same way go-car (the Go CAR library)
+does: 8 MiB per section and 32 MiB for headers. It ignores the index that
+a CARv2 file may contain.
 
-An anchor reached, by a link or a mount point, is followed to what it is now,
-so the DAG under an account's root anchor is its whole soup, and its claims
-include every set: what it was is still said. `--history` follows it to what
-it's been too, passing over and counting what's not here. What's not here is
-fetched through the running node as it's reached, so what only another member
-holds goes too. What can't be had fails the export, unless it's an older
-version or [[Replication and Retention#Lost blocks|reported lost]], when it's
-counted, with the claims about it.
+### Exporting claims
 
-A plain `hk dag export` says how many claims it left out, on stderr.
+`hk dag export --claims` writes the same CAR, followed by the claims about
+what's in it. Each claim is a section of its own, so any CAR reader can
+read the file. A precipitated claim (one stored as an ordinary block) is
+written under its hash. A dissolved claim (one small enough to be held in
+its identity CID) is written under that CID, with the claim as the block.
+The claim sections are sorted by the bytes of their CIDs.
 
-`hk dag import` takes claims as it takes any block. Only a claim signed by a
-key the repo's user has authorized counts, so a fresh repo, whose device key
-is its own user, keeps them only as data until it joins that user.
+These claims are included:
 
-`--sealed-root` adds the user's root key, as it's [[Keys and Users#The sealed root|sealed]], with what keeps it, and it's an error if there's none. Anyone
-with the file can try passphrases offline, so it's opt-in. `hk device restore`
-then opens it with the passphrase, certifies this device and joins that user,
-with no other device needed. A vault's key isn't included, nor the swarm key:
-inviting from there makes a new mesh, not the old one.
+- Claims that target a block being written, and the claims about those
+  claims, to any depth. Claims about claims include their signatures and
+  their tombs (claims that retract them). A dissolved claim that has been
+  tombed no longer exists, so its tomb is included in its place.
+- For each signature, the claims about the signing key: its certificates,
+  and the claims about those. The earlier signatures in the same signature
+  chain are not included.
+- Only claims that the exporting account can see. A `set` claim whose
+  value is a block being written is not included on that account alone,
+  because the set belongs to its anchor, not to the value. A signature can
+  cover several claims. The other claims it covers are not included, even
+  though the signature names them, so a dissolved one can still be read
+  from its CID there.
+
+The export follows an anchor that it reaches, whether through a link or
+through a mount point (a symlink to an anchor), to the anchor's current
+value. Exporting the DAG under an account's root anchor therefore exports
+the account's whole soup. The claims then include every `set`, so the file
+still records what each anchor used to be. With `--history`, the export
+also follows each anchor to its earlier values; any of those that aren't
+here are skipped and counted.
+
+Anything that isn't on this machine is fetched through the running node as
+the export reaches it, so data that only another mesh member holds is
+included too. If something can't be obtained, the export fails. There are
+two exceptions: an older version of an anchor, or a block
+[[Replication and Retention#Lost blocks|reported lost]]. In those cases
+the export continues, and counts the missing block together with the
+claims about it.
+
+A plain `hk dag export`, without `--claims`, prints to stderr how many
+claims it left out.
+
+### Importing claims
+
+`hk dag import` treats claims like any other block. A claim only *counts*
+(has any effect) if it's signed by a key that the repo's user has
+authorized. A fresh repo's user is its own device key, so it stores
+imported claims only as data until it joins the user who signed them.
+
+### The sealed root key
+
+`--sealed-root` adds the user's root key to the file, in its
+[[Keys and Users#The sealed root|sealed]] (passphrase-encrypted) form,
+together with what keeps it. The export fails if there's no sealed root
+key. This option is never on by default, because anyone who has the file
+can try passphrases against the key offline.
+
+With such a file, `hk device restore` opens the root key with the
+passphrase, certifies the current device and joins that user. No other
+device is needed. Two keys are never included: a vault's key, and the
+swarm key (the secret that admits machines to the mesh's network). Inviting
+a machine after restoring this way therefore creates a new mesh rather than
+rejoining the old one.
 
 Source: `src/multihash.rs`, `src/cid/`, `src/dagcbor.rs`, `src/dagjson.rs`, `src/pb.rs`, `src/car.rs`.

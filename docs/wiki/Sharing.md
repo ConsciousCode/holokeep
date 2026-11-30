@@ -1,309 +1,307 @@
-How several users share machines and data. **Most of this page is a
-design, not yet implemented**: what exists is said under its own heading,
-and everything else is planned. When a part is built, its description
-moves to the page it belongs on and this page links to it.
+This page is about how several users share machines and data. **Most of it is a design that
+isn't implemented yet.** What exists today is described under
+[[#What exists]], and everything else is planned. When a part is built, its description
+moves to the page where it belongs, and this page links to it.
 
 ## The trust boundary
 
-A [[Mesh|mesh]]'s machines hold plaintext, and whoever has root on any of
-them can read all of it. So the trust boundary surrounds a mesh's
-machines. Users inside it needn't trust each other: the machines enforce
-what each may do. Meshes overlap only where no trust is needed, as a
-[[Protected Meshes|protected mesh]] holds only ciphertext.
+The machines of a [[Mesh|mesh]] (a group of machines sharing data) hold data unencrypted,
+and anyone with root (administrator) access to any of them can read all of it. So the
+**trust boundary** runs around a mesh's machines. The users inside it don't need to trust
+each other, because the machines enforce what each user may do. Different meshes only
+overlap where no trust is required: for example, a
+[[Protected Meshes|protected mesh]] holds only encrypted data.
 
 | Layer | What it is | Who trusts it | What decides access |
 |---|---|---|---|
-| machine | A mesh member, named by `node.key` (its peer ID), holding plaintext | Every user of the mesh | The swarm key and the roster |
-| user | A root key: a partition of the mesh with permissions of its own | No one need: machines enforce its limits | Roles and grants |
-| device | A key acting for one user, on a machine or a client of one | Its user | The user's `device` certificate |
+| machine | A mesh member, named by `node.key` (its peer ID), holding unencrypted data | Every user of the mesh | The swarm key (the mesh's network secret) and the roster (list of members) |
+| user | A root key: a portion of the mesh with its own permissions | No one needs to: the machines enforce its limits | Roles and grants |
+| device | A key that acts for one user, on a machine or on a client of a machine | Its user | The user's `device` certificate |
 
-Inside the boundary, access is policy that trusted machines enforce.
-Across it, access is capabilities and encryption, since nothing on the
-other side enforces anything.
+Inside the boundary, access is controlled by rules that the trusted machines enforce.
+Across the boundary, access is controlled by *capabilities* (keys that grant access) and
+encryption, because nothing on the other side enforces anything.
 
 ## What exists
 
-- **Accounts.** One repo serves several users, each an account by uid
-  with a device key in `accounts/` (see [[Keys and Users#Accounts]]):
-  a host user's, or one with no login there. What an account sees is
-  what counts for its user, and blocks it has; another account's are as
-  good as absent.
-- **A mesh serves several users.** The main mesh's one daemon serves the
-  owner's account and any other joined to it, and machines tell each
-  other which users they host, each proved by a device key's signature
-  over the machine's peer ID, checked against the user's certificates. A
-  user's blocks are served, noticed and pushed only to machines hosting
-  the user, and audits, trims and fetches run per user among those
-  machines (see [[Mesh#Users sharing a mesh]]).
-- **A daemon's peer ID is its machine's.** Every daemon of a repo uses
-  `node.key` for libp2p, whichever account it acts for.
-- **The owner's device is the machine.** The owner's device key *is*
-  `node.key`, so the owner's devices and the machines are the same keys,
-  and an invite certifies the joining machine as a device as well as
-  giving it `/mesh/machine`.
-- **Other meshes act for one account each** (`--mesh <name>`), with their
-  own swarm key, roster, port and daemon: protected meshes, and any made
-  that way before the main mesh served several.
-- **Grants.** The main mesh's machines and users are those its grants
-  say, a history of claims from a first grant giving the founder `/`
-  (see [[Grants]]): `/mesh/machine` makes a machine, `/mesh/user` a
-  user, `/mesh/grant` lets one give what one holds, and an operator holds
-  `/mesh`. Taking away undoes what was concurrent with it, the senior
-  operator winning, and what's given goes with the giver's power to give
-  it. Machines share grants as they connect.
-- **Grants on anchors.** A user lets others read or write their view of
-  an anchor, or pass those on (see [[Grants#Grants on anchors]]): a
-  grant on an anchor is about the view of whoever it's judged from. A
-  view is an anchor of its own, `{"anchor": <nonce>, "of": <user>}`
-  (see [[Anchors and Names#Views]]), which a reader shows and mounts as
-  any anchor, read-only unless they may write it; mount points within it
-  are to the owner's views too. A set for another's view says so, in
-  `for`; taking write away names what `stands`. Across machines, a user
-  sharing a view with one a member hosts is a **guest** of it (see
-  [[Mesh#Users sharing a mesh]]): what's shared with them goes to and
-  from it, and nothing else, so a reader sees a view on a machine that
-  doesn't host its owner, and what a writer sets for it reaches all the
-  owner's machines. Every user's certificates go with the grants, so any
-  machine can tell who signed what.
-- **Local clients.** With `hk node run --shared`, the host's other users
-  ask the daemon over its socket, as their own accounts.
-- **Remote clients.** A device needn't be a machine: a client keeps a
-  repo of its own, as a cache, and connects to one member, without the
-  swarm key, where the member listens for clients, acting as its user and
-  seeing only what that user may (see [[Mesh#Clients]]). It's no member,
-  so its copies count for nothing and it's told of no members. An agent
-  running on a machine outside the mesh (a hosted assistant) is a client,
-  never a member, or it would hold everyone's plaintext. A **thin client**
-  keeps no repo, just its key and ticket, for a sandbox without a disk:
-  each `hk` command reads, adds, keeps, tags or sets anchors through the
-  member, which says what it's asked as the client's account (see
-  [[Mesh#Thin clients]]). In a mesh with grants a client is the mesh's,
-  given `/mesh/client`: every member serving its user lets it in, so
-  it's cut off only once they're all away.
-- **Visitors.** A user shares a view of an anchor with a key outside the
-  mesh, as with anyone (`hk anchor share`): a key the mesh's grants never
-  named is a visitor, holding `/anchor/read` and nothing more. Members
-  serving the owner let it in where clients connect, as a thin client,
-  and serve it only what those views reach (see [[Mesh#Visitors]]).
-- **Block access tokens** are computed and checked (see
-  [[Protected Meshes#Block access tokens]]), but nothing asks for them.
+### Several users on a machine and in a mesh
+
+- **Accounts.** One repo (a node's storage) serves several users. Each is an account with a
+  numeric user ID and a device key in `accounts/` (see [[Keys and Users#Accounts]]),
+  belonging either to a user of the host computer or to a user with no login there. What an
+  account can see is what counts for its user, plus the blocks it has. Another account's
+  data is treated as nonexistent.
+- **A mesh serves several users.** The main mesh's single daemon serves the owner's account
+  and any other account joined to it. Machines tell each other which users they host,
+  proving each with a device key's signature over the machine's peer ID, which is checked
+  against the user's certificates. A user's blocks are only served, noticed (announced) and
+  pushed to machines that host that user. Audits, trims and fetches run separately per user,
+  among those machines (see [[Mesh#Users sharing a mesh]]).
+- **A daemon's peer ID identifies its machine.** Every daemon of a repo uses `node.key` for
+  libp2p (the networking library), whichever account it acts for.
+- **The owner's device is the machine.** The owner's device key *is* `node.key`. So the
+  owner's devices and the machines are the same keys, and an invite both certifies the
+  joining machine as a device and gives it `/mesh/machine`.
+- **Each other mesh acts for one account** (`--mesh <name>`), with its own swarm key,
+  roster, port and daemon. These are protected meshes, and any meshes created that way
+  before the main mesh could serve several accounts.
+
+### Grants
+
+- **Grants on the mesh.** The main mesh's machines and users are whatever its grants say.
+  Grants (permission claims) form a history that starts with a first grant giving the
+  founder `/`, meaning everything (see [[Grants]]). `/mesh/machine` makes a key a machine,
+  `/mesh/user` makes it a user, `/mesh/grant` lets its holder give what they hold, and an
+  operator holds `/mesh`. Removing a permission undoes whatever was done concurrently with
+  the removal, with the senior operator winning, and what someone gave lapses if they lose
+  the power to give it. Machines share grants when they connect.
+- **Grants on anchors.** A user can let others read or write their view of an anchor (their
+  version of a changing name), or let them pass that access on (see
+  [[Grants#Grants on anchors]]).
+  - A grant on an anchor concerns the view of whichever user it's judged from.
+  - A view is an anchor of its own, `{"anchor": <nonce>, "of": <user>}` (see
+    [[Anchors and Names#Views]]). A reader can show and mount it like any anchor,
+    read-only unless allowed to write it. Mount points inside it also refer to the owner's
+    views.
+  - A set made for another user's view says so, in its `for` field. A grant removing write
+    access names the sets that still stand, in `stands`.
+  - Across machines, a user who shares a view with a user that some member hosts is a
+    **guest** of that member (see [[Mesh#Users sharing a mesh]]). What's shared with the
+    guest travels to and from that member, and nothing else does. So a reader can see a
+    view on a machine that doesn't host its owner, and what a writer sets for it reaches all
+    of the owner's machines.
+  - Every user's certificates are distributed with the grants, so any machine can tell who
+    signed what.
+
+### Clients and visitors
+
+- **Local clients.** With `hk node run --shared`, other users of the host computer send
+  requests to the daemon over its socket, as their own accounts.
+- **Remote clients.** A device doesn't have to be a machine of the mesh. A **client** keeps
+  its own repo as a cache, and connects to one member, on the port where that member listens
+  for clients, without having the swarm key. It acts as its user and sees only what that user
+  may see (see [[Mesh#Clients]]). Since it isn't a member, its copies don't count and it
+  isn't told about members. An agent running on a machine outside the mesh (such as a hosted
+  assistant) must be a client, never a member, because a member would hold everyone's
+  unencrypted data.
+- **Thin clients.** A thin client keeps no repo, only its key and ticket, for a sandbox
+  without a disk. Each `hk` command reads, adds, keeps, tags or sets anchors through the
+  member, which carries out each request as the client's account (see
+  [[Mesh#Thin clients]]).
+- **Clients in a mesh with grants.** There, a client belongs to the mesh, having been given
+  `/mesh/client`. Every member serving its user lets it in, so it's cut off only when all of
+  them are unavailable.
+- **Visitors.** A user can share a view of an anchor with a key from outside the mesh, the
+  same way as with anyone else (`hk anchor share`). A key that the mesh's grants have never
+  mentioned is a visitor, and holds `/anchor/read` and nothing more. Members serving the owner
+  let a visitor in on the clients' port, as a thin client, and serve it only what the shared
+  views reach.
+
+### Block access tokens
+
+Block access tokens (see [[Protected Meshes#Block access tokens]]) are computed and checked,
+but nothing requests them yet.
 
 ## Machines, users and devices
 
-Not yet implemented, beyond what's above.
+Not yet implemented, beyond what's described above.
 
-- **Devices apart from machines.** The owner gets a device key of their
-  own, like any other account's, and `node.key` names only the machine.
-  This waits for machines to be admitted by grants of their own, since
-  until then an invite certifies the joining machine as a device, and
-  one ID is all it needs.
+- **Separating devices from machines.** The owner would get their own device key, like any
+  other account, and `node.key` would identify only the machine. This waits until machines
+  are admitted by grants of their own. Until then, an invite certifies the joining machine as
+  a device, and a single ID is all that's needed.
 
 ## Roles and grants
 
-Grants on the mesh and on anchors, and `stands`, are implemented (see
-[[Grants]]); roles are not yet. Modelled on SQL's, since a SQL
-server, like a member machine, is trusted to enforce them.
+Grants on the mesh and on anchors, including `stands`, are implemented (see [[Grants]]).
+Roles aren't implemented yet. The design is modelled on SQL's permissions, because a SQL
+database server, like a member machine, is trusted to enforce them.
 
 | SQL | Here |
 |---|---|
-| role | A user, or a named role granted to users and other roles. |
+| role | A user, or a named role that's granted to users and to other roles. |
 | superuser, `CREATEROLE` | Mesh commands: `/mesh/machine`, `/mesh/user`, `/mesh/grant`. The **operator** holds `/mesh`. |
-| database owner | The user whose first grant made the mesh: the first operator. |
-| table owner | Every user, of their own view of every anchor, with `/anchor` on it. |
+| database owner | The user whose first grant created the mesh: the first operator. |
+| table owner | Each user, for their own view of every anchor, on which they hold `/anchor`. |
 | `SELECT` | `/anchor/read`: see what an anchor's value reaches. |
-| `INSERT`, `UPDATE` | `/anchor/write`: sets on an anchor count for its owner too. |
+| `INSERT`, `UPDATE` | `/anchor/write`: the holder's sets on an anchor count for its owner too. |
 | `WITH GRANT OPTION` | `/anchor/grant`, `/mesh/grant`: pass on what one has. |
 | `GRANT role TO user` | `/role/member` on the role. |
 | row-level security | Grants on a path within an anchor, if ever needed. |
 
-- **Users are keys.** A user is its root key, a `libp2p-key` CID, much as
-  a `did:key` is. Every key exists; a mesh **recognizes** one as a user
-  once it's given `/mesh/user`. An unrecognized key can't act in the
-  mesh, as a shell account can't be logged into before it's given a
-  role. (Implemented.)
-- **Roles are names** within the mesh, not keys: the machines enforce
-  them, so nothing needs to prove it holds one. A role is the raw
-  identity CID of its name, as a tag is (see [[Claims]]).
-- **The roster is grants too**: admitting a machine is giving it
-  `/mesh/machine`, which only someone holding it and `/mesh/grant` can
-  do, so one user's stolen device can't admit a machine that would then
-  hold everyone's data. (Implemented; a mesh without grants still merges
-  any member's roster into every other's.)
-- **Writers share an anchor** as devices of one user do: each name is a
-  multi-value register, and concurrent writes show as conflicts (see
-  [[Anchors and Names#Conflicts]]). (Implemented.)
-- **Permissions are of the owner's view.** What's granted on an anchor
-  isn't a permission on the anchor everywhere, but the owner's: "I'll
-  take your sets on this as mine". So an anchor imported from another
-  user, or one with a well-known nonce, is still each user's own.
-  (Implemented.)
+- **Users are keys.** A user is identified by its root key, as a `libp2p-key` CID, much like a
+  `did:key` (a standard way of naming an identity by its key). Every key exists, in a sense,
+  but a mesh **recognizes** a key as a user only once it's been given `/mesh/user`. An
+  unrecognized key can't act in the mesh, just as a database account can't log in before it's
+  been given a role. (Implemented.)
+- **Roles are names** within the mesh, not keys. The machines enforce them, so no one needs to
+  prove that they hold one. A role is identified by the raw identity CID of its name, like a
+  tag (see [[Claims]]).
+- **The roster consists of grants too.** Admitting a machine means giving it `/mesh/machine`,
+  which only someone holding both that command and `/mesh/grant` can do. So if one user's
+  device is stolen, it can't admit a machine that would then hold everyone's data.
+  (Implemented. A mesh without grants still merges any member's roster into everyone else's.)
+- **Writers share an anchor** the same way one user's devices do: each name is a multi-value
+  register (it keeps all concurrently written values), and concurrent writes appear as
+  conflicts (see [[Anchors and Names#Conflicts]]). (Implemented.)
+- **Permissions apply to the owner's view.** A grant on an anchor isn't a permission on that
+  anchor everywhere. It belongs to the owner, and means "I'll accept your sets on this as
+  mine". So an anchor imported from another user, or one with a well-known nonce (the bytes
+  inside an anchor), is still separately each user's own. (Implemented.)
 
 ### Commands
 
-Privileges are named as [UCAN](https://github.com/ucan-wg/spec) names
-commands: lower case paths starting with `/`, and a shorter path covers
-the longer ones under it (`/anchor` covers `/anchor/write`, but `/mesh`
-doesn't cover `/meshes`). `/` covers everything. A command names what
-its holder may do itself: being a user is holding `/mesh/user`, and
-recognizing others is holding that and `/mesh/grant`. The mesh's
-commands are implemented, as [[Grants#Commands]] describes; the rest
-aren't yet.
+Privileges are called **commands**, named the way [UCAN](https://github.com/ucan-wg/spec) (a
+specification for delegating permissions) names them: lower-case paths starting with `/`,
+where a shorter path covers the longer ones under it. For example, `/anchor` covers
+`/anchor/write`, but `/mesh` doesn't cover `/meshes`. `/` covers everything. A command
+describes what its holder may do themselves: being a user means holding `/mesh/user`, and the
+ability to recognize others means holding that and `/mesh/grant`. The mesh commands are
+implemented, as described in [[Grants#Commands]]; the rest aren't yet.
 
 | Command | On | Allows |
 |---|---|---|
 | `/mesh/machine` | the mesh | Being a machine of the mesh. |
 | `/mesh/user` | the mesh | Being a user of the mesh. |
-| `/mesh/grant` | the mesh | Giving and taking away mesh commands one holds. |
+| `/mesh/grant` | the mesh | Giving and taking away mesh commands that one holds. |
 | `/anchor/read` | a view of an anchor | Seeing what its value reaches. |
-| `/anchor/write` | a view of an anchor | Sets for its owner's view, which count there. |
-| `/anchor/grant` | a view of an anchor | Granting commands one holds on it. |
+| `/anchor/write` | a view of an anchor | Making sets for the owner's view, which count there. |
+| `/anchor/grant` | a view of an anchor | Granting commands that one holds on it. |
 | `/role/member` | a role | Holding whatever the role holds. |
 
 ### The `grant` claim
 
-Implemented for the mesh, as [[Grants#The grant claim]] describes; what
-follows is the whole design. A `grant` is a [[Claims|claim]] type of its
-own, signed by a device of the user making it (the first, by the
-founder's root key):
+This is implemented for the mesh, as described in
+[[Grants#The grant claim]]; what follows is the whole design. A `grant` is a
+[[Claims|claim]] type of its own, signed by a device of the user who makes it (the first one is
+signed by the founder's root key).
 
 | Key | Type | Meaning |
 |---|---|---|
 | `claim` | `"grant"` | |
-| `target` | `[Link]` | Who it's for: users' root keys, machines' keys, roles. A set, as every claim's is. |
-| `on` | `Link` | The anchor or role it's about; omitted for the mesh. |
-| `add` | `[string]` | Commands given, sorted and distinct; omitted when empty. |
-| `del` | `[string]` | Commands taken away, sorted and distinct; omitted when empty. |
-| `stands` | `[Link]` | Only with `/anchor/write` (or what covers it) in `del`: the last of the targets' sets on `on` that still count. |
-| `prev` | `[Link]` | The latest grants its signer had seen; empty for the first. |
+| `target` | `[Link]` | Who the grant is for: users' root keys, machines' keys, or roles. It's a set, as every claim's targets are. |
+| `on` | `Link` | The anchor or role the grant is about; omitted for the mesh. |
+| `add` | `[string]` | Commands given, sorted and without duplicates; omitted when empty. |
+| `del` | `[string]` | Commands taken away, sorted and without duplicates; omitted when empty. |
+| `stands` | `[Link]` | Present only when `del` includes `/anchor/write` (or a command that covers it): the last of the targets' sets on `on` that still count. |
+| `prev` | `[Link]` | The latest grants the signer had seen; empty for the first. |
 
 ```json
 {"claim": "grant", "add": ["/anchor/write"], "on": {"/": "bafyqag…"}, "prev": [{"/": "bafyrei…"}], "target": [{"/": "bafzaa…"}]}
 ```
 
-- **Grants have a history**: a mesh's grants are one history, by `prev`,
-  as an anchor's sets are, apart from its anchors'.
-- **The mesh is named by its first grant**, which gives the founder `/`,
-  making them its first operator.
-- **Taking away is a grant**, never a [[Claims|tomb]]: a tomb has no
-  place in a history, so it can't say what came before or after it.
-- **A grant counts if its signer could make it** in the state its `prev`
-  names. Whether someone was an operator when they signed is then one
-  answer, which every machine works out alike from the same grants,
-  whatever order they arrived in.
-- **Taking away undoes what was concurrent with it.** A grant by someone
-  who loses a command it needed doesn't count unless the taking away came
-  after it (named it, or something after it, in its `prev`): whether the
-  command was taken from them, or went because whoever gave it to them
-  was taken away. So a stale or stolen device can't act in the window
-  before it hears it's lost a command, nor ever after by naming grants
-  from before then: there's no cutoff by time, since a grant naming an
-  old `prev` is concurrent with the taking away, however late it's made.
-  When two operators take each other's away concurrently, the one made
-  operator earlier in the history keeps it; the founder always does.
-- **Writes after access is taken away.** Sets on a shared anchor don't
-  name the grants they saw, or a writer whose access was taken away could
-  claim to have seen an old state forever. Instead, taking
-  `/anchor/write` away names, in `stands`, the last of the grantee's sets
-  that count, as revoking a device does (see
-  [[Keys and Users#Revocation]]); a set of theirs not before one of those
-  doesn't count, though it stays in history.
-- What was given goes when its giver can no longer give it, however
-  that comes about (taking away their `grant` command, the command
-  itself, or `/mesh/user`), unless someone else gave it too.
-- A grant gives or takes away, not both of the same: nothing in its
-  `add` may overlap anything in its `del`, so each grant means one
-  thing.
-- **Revoking a device** works for grants as for other claims (see
-  [[Keys and Users#Revocation]]): those it signed up to the sign trusted
-  are signed again and still count; those after don't, whatever `prev`
-  they name, since its chain of signs is the boundary, not a time. The
-  revocation and signing again travel with the grants to every machine.
+- **Grants have a history.** A mesh's grants form one history, linked through `prev`, just as
+  an anchor's sets do. It's separate from the histories of the mesh's anchors.
+- **The mesh is identified by its first grant**, which gives the founder `/`, making them its
+  first operator.
+- **Removal is also a grant**, never a [[Claims|tomb]] (retraction). A tomb has no position in
+  a history, so it can't express what came before or after it.
+- **A grant counts if its signer was able to make it** in the state named by its `prev`. So
+  whether someone was an operator when they signed has a single answer, which every machine
+  computes the same way from the same grants, whatever order they arrived in.
+- **Removal undoes concurrent grants.** Suppose someone loses a command that one of their
+  grants needed. That grant doesn't count unless the removal came after it, meaning the removal
+  named it (or something after it) in its `prev`. This applies whether the command was taken
+  from the person directly, or lapsed because whoever had given it to them was removed. So a
+  stale or stolen device can't act in the window before it learns it has lost a command, nor
+  can it act later by naming grants from before the removal. There's no cutoff based on time,
+  since a grant that names an old `prev` is concurrent with the removal however late it's made.
+  When two operators concurrently remove each other's permissions, the one who became an
+  operator earlier in the history keeps them; the founder always does.
+- **Writes after access is removed.** Sets on a shared anchor don't record which grants they
+  saw. If they did, a writer whose access had been removed could forever claim to have seen
+  only an older state. Instead, a grant removing `/anchor/write` names, in `stands`, the last of
+  the grantee's sets that count, similar to revoking a device (see
+  [[Keys and Users#Revocation]]). Any of their sets that doesn't come before one of those
+  doesn't count, although it stays in the history.
+- What someone gave lapses when they can no longer give it, however that happens (losing their
+  `grant` command, the command they gave, or `/mesh/user`), unless someone else also gave it.
+- A single grant may give and take away, but not overlapping things: nothing in its `add` may
+  overlap anything in its `del`. So each grant has a single meaning.
+- **Revoking a device** works for grants as it does for other claims (see
+  [[Keys and Users#Revocation]]). Grants the device signed up to the trusted signature are
+  signed again and still count. Later ones don't, whatever `prev` they name, because the
+  boundary is the device's chain of signatures, not a time. The revocation and the re-signing
+  travel with the grants to every machine.
 
-Prior art: Matrix authorizes each event against the state at the events
-before it; Ink & Switch's Keyhive and `@localfirst/auth` keep signed
-membership histories, and `@localfirst/auth` undoes concurrent acts of
-a removed member as above.
+Prior work: the Matrix messaging protocol authorizes each event against the state formed by the
+events before it. Ink & Switch's Keyhive and `@localfirst/auth` keep signed histories of
+membership, and `@localfirst/auth` undoes concurrent actions by a removed member, as above.
 
 ### Devices and certificates
 
-A user's `device` certificate says a key acts for the user. Whether the
-mesh must also recognize the key depends on what it can reach:
+A user's `device` certificate says that a key acts for the user. Whether the mesh must also
+recognize that key depends on what the key can reach:
 
-- **Devices that only sign**, clients and accounts on another's machine:
-  the certificate is enough. The machine they act through checks it, and
-  that the user is recognized.
-- **A machine hosting only its own user** receives only what counts for
-  that user, so its certificate could be enough, if the mesh lets users
-  add such machines themselves: a setting of the mesh.
-- **A machine hosting other users** holds their plaintext, inside the
-  boundary, so it needs `/mesh/machine` from an operator. (Today every
-  machine does.)
+- **Devices that only sign** (clients, and accounts on someone else's machine): the
+  certificate is enough. The machine the device acts through checks the certificate and that
+  the user is recognized.
+- **A machine hosting only its own user** receives only what counts for that user, so its
+  certificate could be enough, if the mesh allows users to add such machines themselves (this
+  would be a setting of the mesh).
+- **A machine hosting other users** holds their unencrypted data, placing it inside the trust
+  boundary, so it needs `/mesh/machine` from an operator. (Today this is required of every
+  machine.)
 
 ### Meshes don't merge
 
-A mesh's users come into another by being recognized there and importing
-a dump of what they had (`hk dag export`). Kept with their own root key,
-their certificates and signatures come along, so what they said counts
-for them as it did, with nothing signed again; under a new key it
-wouldn't. Merging meshes without sending everything over again may be
-worth looking into for efficiency.
+The users of one mesh join another by being recognized there and importing an export of their
+data (`hk dag export`). If they keep their own root keys, their certificates and signatures come
+along, so what they said counts for them as before, with nothing needing to be signed again.
+Under a new key it wouldn't count. Merging meshes without sending all the data again may be worth
+investigating for efficiency.
 
 ## Across the boundary
 
-Implemented: protected meshes, and visitors reading, writing and
-passing on what's shared with them through a member (see
-[[Mesh#Visitors]]). Not yet: the rest.
+Implemented: protected meshes; and visitors reading, writing and passing on what's shared with
+them, through a member (see [[Mesh#Visitors]]). The rest isn't implemented yet.
 
-- **Friends** hold ciphertext in a protected mesh, as now. A paid storage
-  node is the same: a member of its company's mesh, where its customers
-  are users, and a friend to each customer's mesh.
-- **Capabilities** (designed in [[Capabilities]], not yet implemented).
-  Sharing with someone outside the mesh means giving them keys, not
-  permissions. Each anchor shared is sealed separately, owned by a key
-  of its own that judges what counts in it with no mesh, with keys
-  derived down its tree, so sharing a folder makes it an anchor. A block
-  access token only lets a holder that can't read a block decide whether
-  to hand it over; read access is holding the decryption key.
-- Revoking a capability's read means sealing what's new under a new
-  key, which is one reason grants, not capabilities, are used inside
-  the boundary: there, trust saves the encrypting.
-- **UCAN at the edge.** [UCAN](https://github.com/ucan-wg/spec) tokens,
-  signed chains of delegation from a resource's owner, suit a remote
-  client or someone outside the mesh: a member machine checks the chain
-  when it's used. Inside, they don't fit: revoking is a growing set of
-  revoked tokens with no place in a history, tokens expire by the clock,
-  a required nonce keeps equal grants from being equal blocks, and their
-  checking assumes one executor where every machine checks every claim.
+- **Friends** hold encrypted data in a protected mesh, as they do now. A paid storage node works
+  the same way: it's a member of its company's mesh, in which the customers are users, and it's a
+  friend to each customer's mesh.
+- **Capabilities** (designed in [[Capabilities]]). Sharing with someone outside the mesh means
+  giving them keys rather than permissions. Each shared anchor is encrypted ("sealed")
+  separately and is owned by a key of its own, which determines what counts in it without any
+  mesh, with keys derived down its tree. So sharing a folder turns it into an anchor. A block
+  access token only lets a holder that can't read a block decide whether to hand it over; read
+  access itself means having the decryption key.
+- Revoking someone's read capability means encrypting new content under a new key. This is one
+  reason that grants, not capabilities, are used inside the boundary: there, trust makes the
+  encryption unnecessary.
+- **UCAN at the edge.** [UCAN](https://github.com/ucan-wg/spec) tokens are signed chains of
+  delegation starting from a resource's owner. They suit a remote client or someone outside the
+  mesh, with a member machine checking the chain when it's used. They don't fit inside the mesh:
+  revocation becomes an ever-growing set of revoked tokens with no place in a history; tokens
+  expire according to clocks; a required nonce (random value) means equal grants aren't equal
+  blocks; and their verification assumes a single executor, whereas here every machine checks
+  every claim.
 
 ## Phases
 
-1. One daemon per machine serving every user of the mesh; hosting,
-   serving and placement per user. Done.
-2. The `grant` claim and its history: recognizing users, the operator,
-   and a roster of grants. Done, but for devices apart from machines and
-   named roles.
-3. Grants on anchors, `/anchor/read` and `/anchor/write`, and taking
-   them away. Done: between accounts sharing a repo (3a), and across
-   machines, guests' (3b).
-4. Remote clients. Done: clients keeping a repo of their own as a cache,
-   and thin clients keeping none.
-5. Capabilities for sharing outside the mesh. Begun: visitors, keys
-   outside the mesh that users share views with to read, write and pass
-   on, through a member that enforces it, as native grants, their sets
-   and grants signed by their own keys; and grants that give for a
-   while, by each machine's clock. To come: capabilities no member need
-   enforce, on sealed anchors judged by their own keys.
+1. One daemon per machine serving every user of the mesh, with hosting, serving and placement
+   done per user. **Done.**
+2. The `grant` claim and its history: recognizing users, the operator, and a roster made of
+   grants. **Done**, except for separating devices from machines, and named roles.
+3. Grants on anchors, `/anchor/read` and `/anchor/write`, and removing them. **Done**, both
+   between accounts sharing a repo (3a) and across machines, for guests (3b).
+4. Remote clients. **Done**: clients that keep their own repo as a cache, and thin clients that
+   keep none.
+5. Capabilities for sharing outside the mesh. **Begun**: visitors (keys outside the mesh that
+   users share views with, to read, write and pass on, through a member that enforces this using
+   native grants, with the visitors' sets and grants signed by their own keys), and grants that
+   give access for a limited time, judged by each machine's clock. **To come**: capabilities that
+   no member needs to enforce, on sealed anchors judged by their own keys.
 
 ## Open questions
 
-- Whether giving write back should leave out the sets made while it was
-  taken away, which needs sets to say what they'd seen of the grants.
-- Whether to make every user's root anchor one well-known anchor, each
-  user's being their view of it, so applications can name "the root"
-  without knowing whose (see `IDEAS.md`).
-- The format of a mesh's setting for machines users add themselves.
-- How grants are fetched and checked by a machine joining late: the whole
-  history, as now, or a snapshot of the state with its heads, once there
-  are too many to send each time or to work out quadratically.
+- Whether restoring write access should exclude the sets made while it was removed. That would
+  require sets to record which grants they had seen.
+- Whether to make every user's root anchor one well-known anchor, with each user's root being
+  their view of it, so that applications could refer to "the root" without knowing whose it is
+  (see `IDEAS.md`).
+- The format of the mesh setting about machines that users add themselves.
+- How a machine joining late fetches and checks grants: the whole history, as now, or a snapshot of
+  the current state with its latest grants, once there are too many to send each time or to process
+  at quadratic cost.
 
 Source: `src/account.rs`, `src/grants.rs`, `src/keys.rs`, `src/net/clients.rs`, `src/net/daemon.rs`, `src/net/grants.rs`, `src/net/hosts.rs`, `src/net/mesh.rs`, `src/net/node.rs`, `src/vault.rs`.

@@ -1,139 +1,180 @@
-How a node gives part of its space to Amino's peers: what it holds for
-them, how much, and what it holds back. Copies for the mesh's own sake
-are weighed in [[Replication as a Balance]]; this is the public's share
-beside them.
+A node can give part of its storage space to peers on **Amino**, the public IPFS
+network. This page describes what the node holds for them, how much, and what
+limits it. How the node values copies for its own [[Mesh|mesh]] is described in
+[[Replication as a Balance]]; this page is about the public's share alongside
+that.
 
-Built as below, save what's under "Not decided".
+Everything here is built as described, except what's listed under
+[[#Not decided]].
 
 ## Pull and push
 
-The mesh pushes: a copy's durability is its owner's intent, so copies
-are sent to members till they're worth less than space costs them.
-Amino pulls: what a node holds for the public is what the public asks
-of it, counted where it's asked. Demand isn't shared across the mesh:
-what's wanted of one member says nothing of what's wanted of another,
-which may be elsewhere in the world. Nothing held for the public is
-handed off or pushed to a member. It spreads only by being pulled, a
-node that's asked fetching and holding it (relayed wants, later).
+The mesh and Amino work in opposite directions.
 
-A node doesn't look after any one public block. There's no term for how
-many others provide a block, and no asking: that would tell the DHT or
-a router what's held, and a block worth keeping is kept by whoever
-wants it. Network health is everyone's to give to; any one block's is
-no one's. What the user wants of public content for themselves is
-`ℓ`, as anything else they use.
+- **The mesh pushes.** How durable a copy should be reflects its owner's intent,
+  so copies are sent to members until another copy would be worth less than the
+  space costs them.
+- **Amino pulls.** What a node holds for the public is what the public asks it
+  for, counted on the node that's asked.
+
+Demand isn't shared across the mesh, because what's wanted from one member says
+nothing about what's wanted from another, which may be somewhere else in the
+world. Nothing held for the public is handed off or pushed to another member. It
+spreads only by being pulled: a node that's asked for it would fetch and hold it
+(by relaying others' requests, which comes later).
+
+A node doesn't try to look after any particular public block. How many others
+provide a block isn't a factor, and the node doesn't ask. Asking would reveal to
+the DHT (the network's distributed directory) or a router what the node holds, and
+a block worth keeping will be kept by whoever wants it. Everyone should contribute
+to the network's health, but no one is responsible for any single block. Public
+content that the user wants for themselves is valued as `ℓ` (local value: what a
+copy is worth to the node because it's used there), like anything else they use.
 
 ## Credit
 
-What a peer's worth when it asks, by what it's given this node against
-what it's taken; see [[Claims#Amino]]. A stranger's credit is the
-prior, which is `cooperative`: a node giving a fifth of its space gives
-strangers a fifth of a giver's weight.
+**Credit** is what a peer is worth when it asks for a block, based on what it has
+given this node compared with what it has taken; see [[Claims#Amino]]. A
+stranger's credit is the prior (the starting assumption), which equals the
+`cooperative` setting. So a node that gives a fifth of its space to the public
+gives strangers a fifth of the weight of a peer that only gives.
 
 ## The share
 
-`cooperative` in [[Configuration]] is the share of `capacity` given to
-the public (`"20%"`, or `0.2`; 10% unless said). It's taken out of the
-capacity, not added to it: what's stored never passes `capacity`. With
-`C` the capacity, `S` what's stored, `B = cooperative × C` the share,
-and `P` what's held for the public:
+`cooperative`, in the [[Configuration]], is the share of the node's `capacity`
+(the most it intends to store) that's given to the public, written as `"20%"` or
+`0.2`. It's 10% unless set. The share is taken out of the capacity, not added to
+it, so the amount stored never exceeds `capacity`.
+
+Let:
+
+- `C` be the capacity,
+- `S` be the amount stored,
+- `B = cooperative × C` be the share, and
+- `P` be the amount held for the public.
+
+Space then has a separate cost for each purpose:
 
 ```
 c_public = P / (B − P)
 c_own    = (S − P) / (C − S)
 ```
 
-With nothing held for the public, `c_own` is `p / (1 − p)` as now.
-With the share full, the node's own copies have `C − B` to fill. While
-the public holds less than its share, the node's own copies may use the
-rest; once the public's held more of it, they're the ones that yield,
-since their cost has no bound as the disk fills. Neither leaves space
-idle that the other would use.
+- When nothing is held for the public, `c_own` equals `p / (1 − p)`, as in
+  [[Replication as a Balance]].
+- When the share is full, the node's own copies have `C − B` of space available.
+- While the public holds less than its share, the node's own copies may use the
+  rest. Once the public holds more, the node's own copies are the ones that give
+  way, because their cost grows without limit as the disk fills.
+
+Neither purpose leaves space idle that the other would use.
 
 ## What's held for whom
 
-A leaf (structure is always the node's own) is weighed in turn:
+Each leaf (a block holding file data) is weighed in turn. (Structure, the blocks
+describing how data is organized, always counts as the node's own.) A leaf is:
 
-1. **The node's own**, if `v + ℓ ≥ c_own`: what its copy adds to
-   durability and what it's used here, as trim weighs now.
-2. **The public's**, if not, while `served ≥ c_public`, each counted with
-   the leaf: `served` is what's served of it, by the askers' credit,
-   fading over the `ttl` (see [[Replication as a Balance#Local value]]).
-3. **Let go of** otherwise: handed to a member it's worth more to, if
-   it's the mesh's, as now; just let go of, if it's only the public's.
+1. **The node's own**, if `v + ℓ ≥ c_own`. Here `v` is what the copy adds to
+   durability and `ℓ` is what it's worth because it's used here. This is the same
+   test trimming applies (see [[Replication and Retention#Trimming]]).
+2. Otherwise **the public's**, if `served ≥ c_public`, with both quantities
+   counting the leaf itself. `served` measures how much the leaf has been served,
+   weighted by the credit of those who asked, fading over the `ttl` (see
+   [[Replication as a Balance#Local value]]).
+3. Otherwise **dropped**. If it belongs to the mesh, it's handed to a member to
+   which it's worth more, as usual. If it's only the public's, it's simply
+   deleted.
 
-So a leaf counts against the share only when what it's worth to the
-node and the mesh wouldn't keep it, and what it's worth to the public
-does. A block the node uses and the public wants costs the share
-nothing. One served once a `ttl` to strangers, `served ≈ 0.1` at the
-default, is held while the share is under a tenth full; one served
-daily to ten strangers, `served ≈ 7`, till it's seven eighths full; one
-a peer that gives as much as it takes asks for daily, about 3.5, till
-it's seven ninths full. It's the same rate of exchange as `ℓ`: a use a
-`ttl` is worth a copy at half full.
+So a leaf only counts against the public's share when its value to the node and
+mesh wouldn't keep it but its value to the public does. A block that the node uses
+and the public also wants costs the share nothing.
+
+Some examples at the default setting:
+
+| Demand for a leaf | `served` | Held while the share is less than |
+|---|---|---|
+| Served once per `ttl` to strangers | about 0.1 | a tenth full |
+| Served daily to ten strangers | about 7 | seven eighths full |
+| Asked for daily by a peer that gives as much as it takes | about 3.5 | seven ninths full |
+
+This is the same exchange rate as for `ℓ`: one use per `ttl` is worth as much as a
+copy at half full.
 
 ## How long it's held
 
-What's fetched from Amino and nothing keeps is condemned once
-collection looks at it, and collected after its grace period, a week
-(see [[Replication and Retention]]). Asking for a block holds it from
-collection, by a lease kept with it in `uses`, and a block condemned
-and then leased is pardoned:
+Data fetched from Amino that nothing keeps is *condemned* (marked for deletion)
+once garbage collection looks at it, and deleted after the grace period of a week
+(see [[Replication and Retention]]). When someone asks for a block, that protects
+it from collection with a **lease**, stored with the block in the `uses` table. A
+block that was condemned and then receives a lease is pardoned.
 
 ```
 lease = max(lease, now + credit × ttl)
 ```
 
-A request sets the lease to its asker's credit's worth of time from
-now, if that's later than it is; it never adds to it. A stranger at
-the default buys about 17 hours, a peer giving as much as it takes
-about half a week, one that only gives about a week, as the user's own
-fetch does: the user asks with a credit of one. A burst of requests,
-or a hundred strangers made up for it, buys no more than one does; to
-hold a block longer, it has to be asked for again before the lease
-runs out. Collection passes over a block whose lease hasn't; once it
-has, what nothing keeps goes, as before. Structure is leased as leaves
-are, so a DAG the public asks for stays whole; only leaves count
-against the share, structure being small.
+A request sets the lease to expire after a period proportional to the asker's
+credit, counted from now, if that's later than the current expiry. It never adds
+time on top. At the default settings:
 
-Only what's served can be leased: something fetched `--private` isn't
-served, and asking for what isn't here leases nothing (fetching for
-others is relayed wants, later). The lease is apart from `holdings`,
-which is also whose repo a block is in, and so what they may read.
+| Who asks | Lease lasts about |
+|---|---|
+| A stranger | 17 hours |
+| A peer that gives as much as it takes | half a week |
+| A peer that only gives | a week |
 
-The lease is how lately a leaf's been asked for, `served` how much: a
-leaf leased is still weighed by `served` against `c_public` in the
-share, and space lets go of the least asked for first.
+The user's own fetch also gets about a week, because the user asks with a credit
+of one. A burst of requests, or a hundred strangers invented for the purpose, buys
+no more time than a single request. To hold a block longer, someone has to ask for
+it again before the lease runs out.
+
+Collection skips a block whose lease hasn't expired. Once it has expired, anything
+that nothing keeps is removed as usual. Structure gets leases just as leaves do,
+so a DAG that the public asks for stays whole. Only leaves count against the share,
+since structure is small.
+
+Only data that can be served can be leased: something fetched with `--private`
+isn't served, and asking for data that isn't here creates no lease (fetching on
+behalf of others, relayed requests, comes later). The lease is stored separately
+from the `holdings` table, because `holdings` also records which repo a block
+belongs to, and therefore what that account may read.
+
+The lease records how *recently* a leaf has been asked for, while `served` records
+how *much*. A leaf with a lease is still weighed in the share by comparing
+`served` with `c_public`, and when space is short, the least asked-for blocks go
+first.
 
 ## What it guards against
 
-- **Demand made up.** Peer ids cost nothing, so a stranger's weight is
-  low, and the most made-up demand can hold is the share: it can't
-  crowd out the node's own copies or its cache, only other public
-  leaves. It can't hold a leaf long either: a lease is set, not added
-  to.
-- **Probing what's kept.** Whether a leaf is still here says less of the
-  user once keeping it can be the public's doing too, so the share
-  shouldn't be too small to matter. Flooding demand to see what's let go
-  of reaches only the public's share.
-- **Load.** How much is served, and how fast, is Bitswap's to limit, by
-  credit, not the share's: the share weighs space, not bandwidth.
+- **Fake demand.** Anyone can create new peer IDs at no cost, which is why a
+  stranger's weight is low. At most, invented demand can occupy the public's share:
+  it can't crowd out the node's own copies or its cache, only other public leaves.
+  Nor can it hold a leaf for long, because a lease is set rather than extended.
+- **Probing what's kept.** Once a leaf can be kept because the public wants it,
+  finding that it's still present reveals less about the user. So the share
+  shouldn't be so small that it makes no difference. Someone who floods the node
+  with demand to observe what gets dropped only affects the public's share.
+- **Load.** How much is served, and how fast, is limited by Bitswap (the block
+  exchange protocol) according to credit, not by the share. The share concerns
+  storage space, not bandwidth.
 
 ## Not decided
 
-- **What's looked at first.** Trim samples by `ℓ`, least first; for the
-  share, by `served`.
-- **Per volume.** Once `capacity` is a volume's, the share is of each
-  volume's, and which volume a public leaf goes on is placement's.
+- **What's looked at first.** Trimming samples blocks starting with the lowest `ℓ`.
+  For the public's share, it would sample by `served`.
+- **Per volume.** Once `capacity` applies to individual volumes (storage
+  locations), the share would be a share of each volume's capacity, and choosing
+  which volume a public leaf goes on would be part of placement.
 
 ## Counting it
 
-Which leaves are the public's changes as costs do, so trim marks each
-leaf it weighs, `public` in `uses`, and `P` is the bytes of those marked
-whose leases hold, summed as what's stored is. A mark is only as fresh
-as trim's last look at the leaf, which it corrects as it samples.
-`hk node status` says what's held, of what share, and what space costs
-there; a trim says how many leaves it held for the public.
+Which leaves count as the public's changes as costs change. So when trim weighs a
+leaf, it marks it, in the `public` column of `uses`. `P` is the total size of the
+marked leaves whose leases haven't expired, added up the same way as the total
+amount stored. A mark is only as current as the last time trim examined that leaf;
+trim corrects marks as it samples.
+
+`hk node status` reports how much is held for the public, out of what share, and
+what space costs there. A trim reports how many leaves it held for the public.
 
 Source: the costs and what's held for whom, `src/net/trim.rs`; the
 lease, `served` and the marks, `src/store/uses.rs`; leases held from

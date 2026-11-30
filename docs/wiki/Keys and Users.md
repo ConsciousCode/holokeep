@@ -1,65 +1,88 @@
+Holokeep identifies machines and people by cryptographic keys. This page
+describes those keys, how claims are signed, how a lost device is revoked,
+and how several users can share one repo.
+
 ## Keys
 
-All keys are **ed25519**. A key is named by a CID: the identity multihash
-of its protobuf-encoded public key (`08 01 12 20` then 32 bytes) under
-the `libp2p-key` codec (`0x72`). So a node's key *is* its libp2p peer
-ID. A node's secret is kept as libp2p keeps it, a protobuf keypair, in
-`node.key` in the repo, mode 0600.
+All keys are **ed25519** (a public-key signature scheme). A key is named by
+a CID (content identifier): the identity multihash of its public key in
+protobuf encoding (`08 01 12 20`, then 32 bytes), with the `libp2p-key`
+codec (`0x72`). An identity multihash contains the data itself instead of a
+hash of it. As a result, a node's key *is* its peer ID in libp2p (the
+networking library). A node's secret key is stored the way libp2p stores it,
+as a protobuf keypair, in the file `node.key` in the repo, with permissions
+mode 0600 (readable only by its owner).
 
 ## Devices and users
 
 - A **device** is a node's key.
-- A **user** is a root key. It signs nothing but certificates: a `device`
-  claim naming device keys, signed by the root, says they act for the
-  user; a `tomb` of that claim, signed by the root, revokes it.
+- A **user** is a *root key*. The root key signs only certificates. A
+  certificate is a `device` [[Claims|claim]] that names device keys: signed
+  by the root key, it says those devices act for the user. To revoke a
+  device, the root key signs a `tomb` (retraction) of that claim.
 - Devices sign everything else.
 
-A repo has no user until it makes a mesh: its first `hk node invite`
-generates the root, which certifies this device and the joiner. Until
-then claims are taken at their word, though the node signs them all the
-same, so they count once the user certifies the device. Joining or
-merging meshes is certifying devices; nothing is signed again.
+A repo has no user until it creates a mesh (a group of machines that share
+data). The first `hk node invite` generates the root key, which then
+certifies both this device and the one joining. Before that point, claims
+are accepted on trust. The node signs them anyway, so that they count (take
+effect) once the user certifies the device. Joining meshes or merging them
+consists of certifying devices; nothing has to be signed again.
 
 ## Signatures
 
-A signature is itself a [[Claims|claim]], about the claims it signs:
+A signature is itself a claim, whose targets are the claims it signs:
 
 ```
 {"claim": "sign", "target": [claims…], "by": <key>, "at": <secs>, "prev": <previous sign>, "sig": <64 bytes>}
 ```
 
-- `sig` is ed25519 over the canonical dag-cbor encoding of the same map
-  **without** `sig`.
-- Keeping signatures outside claims means equal claims stay equal blocks
-  whoever makes them (a keep from two devices is one keep with two
-  signs), and small claims can still dissolve.
-- What a batch says is signed once, when the batch commits.
-- **Chains.** Each sign names the device's previous sign as `prev`
-  (omitted for its first), taken under the database's write lock, so an
-  honest key has exactly one chain. A fork (two signs with one `prev`)
-  means a copy of the key is at work; `hk device list` says `forked`.
+- `sig` is the ed25519 signature over the canonical dag-cbor encoding of the
+  same map **without** the `sig` field.
+- Signatures are kept outside the claims they sign. This way, equal claims
+  are still identical blocks no matter who makes them (a keep made on two
+  devices is one keep with two signatures), and small claims can still
+  dissolve (be stored entirely within their own CIDs).
+- When a batch of claims is committed, one signature covers everything in the
+  batch.
+- **Chains.** Each signature names the same device's previous signature in
+  `prev` (omitted on the first). The previous signature is read while holding
+  the database's write lock, so an honest key has exactly one chain. If the
+  chain forks (two signatures with the same `prev`), a copy of the key is in
+  use somewhere, and `hk device list` reports `forked`.
 
 ## Revocation
 
-Revoking a device stops everything it signed from counting, then the
-revoking node re-signs, with its own key, what the revoked device alone
-had signed up to a sign the user names (`hk device log` lists them).
-Nothing made later can be among those, so a thief can't backdate: what
-the device said before it was lost stands, nothing after does.
+Revoking a device does two things:
 
-`hk device log <peer> --claims` lists what each sign says, and whether the
-device is all that makes each claim count. `hk device revoke` lists what'd
-stop counting, trusting what it's told, and asks before going ahead (`--yes`
-when there's no terminal, `--dry-run` to only see). `--until` takes a sign for
-each chain, if the key's forked, as a time can't say which it means. What keeps
-the user's sealed root and root anchor is signed again regardless, as neither
-is any good to lose.
+1. Everything the device signed stops counting.
+2. The node doing the revoking then uses its own key to re-sign whatever only
+   the revoked device had signed, up to a signature that the user names.
+   (`hk device log` lists the signatures.)
+
+Because signatures form a chain, nothing made later can appear among the
+earlier ones, so a thief can't backdate anything. What the device said
+before it was lost still stands, and nothing it said afterwards does.
+
+- `hk device log <peer> --claims` lists what each signature covers, and
+  whether this device's signature is the only thing that makes each claim
+  count.
+- `hk device revoke` lists what would stop counting, trusting what it's told,
+  and asks for confirmation before going ahead. Pass `--yes` when there's no
+  terminal to ask on, or `--dry-run` to only look.
+- `--until` names the last signature to accept. If the key's chain has
+  forked, it takes a signature for each chain, because a time wouldn't say
+  which chain you mean.
+- The claims that keep the user's sealed root and root anchor (the user's
+  top-level directory) are re-signed in any case, since losing either would
+  be harmful.
 
 ## The sealed root
 
-The root key is kept on no machine. It's **sealed** with the user's
-passphrase as a dag-cbor block the mesh keeps like any other, and opened
-only on the node that invites or revokes, then forgotten:
+No machine stores the root key in the clear. Instead it's **sealed**
+(encrypted) with the user's passphrase into a dag-cbor block, which the mesh
+keeps like any other block. It's opened only on a node that's inviting or
+revoking a device, and then forgotten. The block has this form:
 
 ```
 {
@@ -74,59 +97,79 @@ only on the node that invites or revokes, then forgotten:
 }
 ```
 
-- The passphrase goes through argon2id v0x13 with the block's cost and
-  salt to make a 32-byte key. The default cost is RFC 9106's second
-  recommendation: 64 MiB, 3 passes, 4 lanes.
+- The passphrase is turned into a 32-byte key by argon2id version 0x13 (a
+  deliberately slow key derivation function), using the cost settings and
+  salt recorded in the block. The default cost is the second recommendation
+  in RFC 9106: 64 MiB of memory, 3 passes and 4 lanes.
 - The plaintext is the protobuf keypair, followed by anything else sealed
-  with it (a vault's secret).
-- The associated data is the key's CID bytes, then `0x00` and `what` if
-  present, so a sealed block opens only as the key it says.
+  along with it (such as a vault's secret; see [[Protected Meshes]]).
+- The associated data (authenticated along with the ciphertext, but not
+  encrypted) is the bytes of the key's CID, followed by `0x00` and `what` if
+  `what` is present. So a sealed block can only be opened as the key it
+  claims to be.
 
-Whoever holds the passphrase is the user. A stolen device holds no more
-of the root than anyone.
+Whoever holds the passphrase is the user. A stolen device gives its thief no
+more access to the root key than anyone else has.
 
 ## Accounts
 
-One [[Storage|repo]] can serve several users, each an **account** by
-uid, with a device key in `accounts/` (the owner's is `node.key`) and,
-once in a mesh, a user. An account is a host user's, or an unused uid
-for a user the machine hosts who has no login on it. A catalog acts for
-one account at a time: what it says is signed with that account's key,
-and what it sees (tags, keeps, anchors, devices) is what counts for that
-account's user. A daemon serving several accounts looks as each in turn
+One [[Storage|repo]] can serve several users. Each is an **account**,
+identified by a numeric user ID (uid). An account has a device key stored in
+`accounts/` (the repo owner's is `node.key`) and, once it's in a mesh, a
+user. An account belongs either to a user of the host machine, or to an
+otherwise unused uid for a user that the machine hosts but who has no login
+there.
+
+A catalog (the node's index) acts for one account at a time. What it says is
+signed with that account's key, and what it sees (tags, keeps, anchors and
+devices) is what counts for that account's user. A daemon (the background
+node process) serving several accounts views the data as each of them in turn
 (see [[Mesh#Users sharing a mesh]]).
 
-Blocks belong to whoever has them: each account's view is the blocks it
-put here within the grace period, plus whatever a counting keep of its
-reaches. Anything else is as good as absent to it: it can't read it,
-its mesh can't fetch it, and members asking hear nothing of it. Knowing
-a CID isn't being able to read it. The bits are stored once and kept
-while any account has them.
+A block isn't owned by a single account; several can have it. What each
+account can see is:
 
-`hk node run --shared` lets other host users use the daemon's socket,
-identified by `SO_PEERCRED`. The owner and root may ask anything;
-others may fetch, keep and tag as their own account, and what a host user
-fetches is fetched for their account if the mesh serves it.
+- the blocks it stored here within the last grace period (the time before
+  unkept data may be collected); and
+- whatever one of its counting keeps reaches.
 
-Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`.
+Anything else is as good as nonexistent to the account: it can't read it, its
+mesh can't fetch it, and members who ask hear nothing about it. Knowing a
+block's CID doesn't give permission to read it. Each block's bytes are stored
+only once, and are retained as long as any account has them.
+
+`hk node run --shared` lets other users of the host machine use the daemon's
+socket. The daemon identifies them with `SO_PEERCRED` (the operating
+system's report of who is connected). The repo owner and root (the system
+administrator) may ask for anything. Others may fetch, keep and tag as their
+own accounts. What a host user fetches is fetched for that user's account, if
+the mesh serves it.
 
 ## Restoring a user
 
-`hk device restore` makes a repo a device of a user with no other device
-to invite it, from a root key sealed in the repo, as brought by
-`hk dag export --sealed-root`. It tries each user's sealed root here with
-the passphrase, signs a certificate for this device, and joins the user. A
-repo that already has another user refuses. Their other devices stay
-certified, since a lost one can't say it's lost: `hk device revoke` them.
+`hk device restore` makes a repo a device of a user when there's no other
+device to invite it. It needs the user's sealed root key to be in the repo,
+for example brought in by `hk dag export --sealed-root`. The command tries
+the passphrase on each user's sealed root found in the repo, signs a
+certificate for this device, and joins that user. It refuses if the repo
+already has a different user. The user's other devices remain certified,
+because a lost device can't report itself lost: revoke those yourself with
+`hk device revoke`.
 
 ## Recomputing what's authorized
 
-The `authorized` table holds what certificates and their tombs say, and is
-worked out again when a claim that might change it arrives: a certificate,
-a tomb of one, or a signature by a user's root key. A device's signature
-can't change it, so doesn't cost anything. It's of the users with an
-account here and the main mesh's users, as its grants say (`mesh_users`),
-whose certificates go with the grants: so a machine can tell a user's
-devices whether or not it hosts them, to know who signed what's shared
-(see [[Mesh#Users sharing a mesh]]). Which keys a claim counts for is
-still only the accounts' users'.
+The `authorized` table holds the conclusions drawn from certificates and
+their tombs. It's computed again whenever a claim that might change it
+arrives: a certificate, a tomb of a certificate, or a signature by a user's
+root key. A signature by a device can't change the table, so it doesn't cause
+any recomputation.
+
+The table covers the users who have an account here, and also the users of the
+main mesh as its [[Grants|grants]] list them (`mesh_users`). The
+certificates of those mesh users travel with the grants. This lets a machine
+identify a user's devices whether or not it hosts that user, so it knows who
+signed data that's shared (see [[Mesh#Users sharing a mesh]]). Which keys a
+claim counts under is still determined only by the users of the local
+accounts.
+
+Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`.

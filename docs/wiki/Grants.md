@@ -1,251 +1,302 @@
-What users and machines may do in a [[Mesh|mesh]]: grants, a history of
-claims giving and taking away commands. Once a mesh has grants, its
-machines are those given `/mesh/machine`, and its users those given
-`/mesh/user`; and a user may let others read or write their view of an
-anchor (see [[#Grants on anchors]]). Why, and what's planned beyond
-this, is on [[Sharing]].
+**Grants** say what users and machines may do in a [[Mesh|mesh]]. A grant is a
+[[Claims|claim]] that gives or takes away *commands* (permissions), and a mesh's
+grants form a history. Once a mesh has grants:
+
+- its machines are those given the command `/mesh/machine`;
+- its users are those given `/mesh/user`; and
+- a user may let others read or write the user's view of an anchor (see
+  [[#Grants on anchors]]). An *anchor* is a name whose value changes, and a
+  *view* is one user's version of it.
+
+The reasons for this design, and what's planned beyond it, are on [[Sharing]].
 
 ## Commands
 
-A command is a lower case path from `/`: names of letters, digits and
-`-`, each after a `/`, as [UCAN](https://github.com/ucan-wg/spec) names
-them. A command **covers** itself and the longer ones under it:
-`/mesh` covers `/mesh/user`, not `/meshes`, and `/` covers everything.
+A command is a path in lower case, starting at `/`. It consists of names made of
+letters, digits and `-`, each following a `/`. This is how
+[UCAN](https://github.com/ucan-wg/spec), a specification for delegating
+permissions, names commands. A command **covers** itself and every longer command
+under it: `/mesh` covers `/mesh/user` but not `/meshes`, and `/` covers
+everything.
 
 | Command | Allows its holder |
 |---|---|
-| `/mesh/user` | To be a user of the mesh: its accounts are served, and grants need it. |
-| `/mesh/machine` | To be a machine of the mesh: let in, listed, and given plaintext. |
-| `/mesh/client` | To be a [[Mesh#Clients\|client]] of the mesh: a user's device that's no machine, let in by every member serving its user where they listen for clients, and counted on for nothing. `hk node invite --client` gives it. |
-| `/mesh/grant` | To give and take away the mesh commands it holds. |
-| `/mesh` | All of these: an **operator**. |
-| `/` | Everything: the founder. |
-| `/anchor/read` | On a user's view of an anchor: to see it, and what it reaches. |
-| `/anchor/write` | On a user's view of an anchor: sets on it for them count there. |
-| `/anchor/grant` | On a user's view of an anchor: to give and take away the commands on it one holds. |
-| `/anchor` | All of these: a user holds it on their own view of every anchor. |
+| `/mesh/user` | To be a user of the mesh: the user's accounts are served, and using grants requires it. |
+| `/mesh/machine` | To be a machine of the mesh: it's let in, listed, and given unencrypted data. |
+| `/mesh/client` | To be a [[Mesh#Clients\|client]] of the mesh: a user's device that isn't a machine. Every member serving its user lets it in on the port where that member listens for clients, and the mesh relies on it for nothing. `hk node invite --client` gives this command. |
+| `/mesh/grant` | To give and take away those mesh commands that the holder holds. |
+| `/mesh` | All of the above. A holder is called an **operator**. |
+| `/` | Everything. This is held by the founder. |
+| `/anchor/read` | On a user's view of an anchor: to see the view, and what it reaches. |
+| `/anchor/write` | On a user's view of an anchor: to have one's `set` claims on the anchor count there, on the user's behalf. |
+| `/anchor/grant` | On a user's view of an anchor: to give and take away those commands on the view that the holder holds. |
+| `/anchor` | All three of these. Each user holds it on their own view of every anchor. |
 
-A machine is one given `/mesh/machine` itself, and a client one given
-`/mesh/client` itself; an operator holding either by `/mesh` isn't taken
-for one.
+A key counts as a machine only if it was given `/mesh/machine` itself, and as a
+client only if it was given `/mesh/client` itself. An operator, who holds both
+through `/mesh`, isn't thereby treated as a machine or a client.
 
 ## The `grant` claim
 
-A [[Claims|claim]] of type `grant`, never dissolved, signed by a key of
-the user making it: its root key, or a device it certified (see
-[[Keys and Users]]).
+A grant is a claim of type `grant`. It's never dissolved (stored inside its own
+CID). It's signed by a key of the user who makes it: either the user's root key or
+a device key that the root key certified (see [[Keys and Users]]).
 
 | Key | Type | Meaning |
 |---|---|---|
 | `claim` | `"grant"` | |
-| `target` | `[Link]` | Who it's for: users' root keys, machines' keys. |
-| `on` | `Link` | An anchor it's about (see [[#Grants on anchors]]), or a role (planned, kept but not worked out); omitted for the mesh. |
-| `add` | `[string]` | Commands given, sorted and distinct; omitted when empty. |
-| `del` | `[string]` | Commands taken away, sorted and distinct; omitted when empty. |
-| `stands` | `[Link]` | Only with a `del` covering `/anchor/write`: the targets' latest sets on `on` that still count (see [[#Taking write away]]). |
-| `prev` | `[Link]` | The grants its signer had seen last, sorted by CID bytes; empty for the first. |
-| `until` | integer | Only with no `del`: when what it gives goes, in seconds since the epoch (see [[#Expiry]]); omitted for good. |
+| `target` | `[Link]` | Who the grant is for: users' root keys, or machines' keys. |
+| `on` | `Link` | The anchor the grant is about (see [[#Grants on anchors]]), or a role (planned: stored, but not evaluated). Omitted for a grant about the mesh. |
+| `add` | `[string]` | The commands given, sorted and without duplicates; omitted when empty. |
+| `del` | `[string]` | The commands taken away, sorted and without duplicates; omitted when empty. |
+| `stands` | `[Link]` | Present only with a `del` that covers `/anchor/write`: the targets' latest sets on `on` that still count (see [[#Taking write away]]). |
+| `prev` | `[Link]` | The most recent grants that the signer had seen, sorted by CID bytes; empty for the first grant. |
+| `until` | integer | Allowed only without a `del`: the time at which what this grant gives ends, in seconds since the epoch (see [[#Expiry]]). Omitted for a permanent grant. |
 
-At least one of `add` and `del`, and nothing in one overlapping
-(covering, or covered by) anything in the other: `add: ["/mesh"], del:
-["/mesh/machine"]` isn't a grant. Each grant means one thing.
+A grant must have at least one of `add` and `del`. Nothing in one may overlap
+anything in the other, where two commands overlap if one covers the other. For
+example, `add: ["/mesh"], del: ["/mesh/machine"]` isn't a valid grant. This way
+each grant has a single meaning.
 
-### Expiry
-
-A grant that gives, and takes nothing away, may say `until`: what it
-gives is held only before then, by the clock of the machine working it
-out. It's still in the history, and counts, so what was made after it
-stands as it did; but at its time it gives nothing, so what its targets
-passed on of it goes too, as when a giver's power goes, unless someone
-else gave it as well, and what they set till then still counts. Taking
-away has no `until`: it lasts, since an end to it would give back what
-it took, which is a grant's to do.
-
-Every machine works the grants out as of now, so machines whose clocks
-differ disagree for as long as they differ, about grants ending between
-them. Members measure how far apart their clocks are, and a daemon says
-when its own is more than 2 s from the mesh's, but judges by its own
-regardless (see [[Mesh#Clocks]]). A daemon works them out again within 10 s of a grant's time
-passing, and with them who may read and write each view and who's let
-in, so a visitor whose share's gone is shut out. A repo with no daemon
-running works them out as of whenever a grant's next made there.
+Examples:
 
 ```json
 {"add": ["/"], "claim": "grant", "prev": [], "target": [{"/": "bafzaa…"}]}
 {"add": ["/mesh/machine"], "claim": "grant", "prev": [{"/": "bafyrei…"}], "target": [{"/": "bafzaa…"}, {"/": "bafzaa…"}]}
 ```
 
-A mesh's grants are one history by `prev`. The mesh is named by its
-**first grant**, which gives its one target, the founder, `/`, and is
-signed by them. Grants not reaching it by `prev` aren't the mesh's, and
-one naming a grant that isn't here waits for it.
+A mesh's grants form one history, connected through `prev`. The mesh is identified
+by its **first grant**, which has a single target, the **founder**, gives the
+founder `/`, and is signed by the founder. A grant that doesn't lead back to this
+first grant through `prev` doesn't belong to the mesh. A grant that names another
+grant that isn't here yet waits for it.
+
+### Expiry
+
+A grant that gives commands, and takes none away, may include `until`. What it
+gives is then held only before that time, according to the clock of the machine
+doing the evaluation.
+
+- The expired grant stays in the history and still counts, so whatever was made
+  after it stands as before.
+- From the expiry time on, it gives nothing. So whatever its targets passed on from
+  it goes too, just as when a giver loses their power, unless someone else also
+  gave it.
+- Whatever the targets set before then still counts.
+
+A grant that takes commands away can't have an `until`. It lasts, because ending it
+would give back what it took, and giving is what another grant is for.
+
+Every machine evaluates grants as of the current time. So machines whose clocks
+differ will disagree, for as long as their clocks differ, about grants that expire
+in the gap between them. Members measure how far apart their clocks are, and a
+daemon (the background node process) reports when its clock is more than 2 s from
+the mesh's, but it still judges by its own clock (see [[Mesh#Clocks]]).
+
+A daemon re-evaluates the grants within 10 s of a grant's expiry time passing,
+along with who may read and write each view and who is let in. So a visitor whose
+share has ended is shut out. A repo with no daemon running re-evaluates as of the
+next time a grant is made there.
 
 ## Working out who holds what
 
-Every machine works out the same from the same grants, whatever order
-they arrived in. A grant's **signers** are the users whose root key
-signed it, or who certified a key that did and haven't revoked it.
+Every machine reaches the same conclusions from the same set of grants, whatever
+order they arrived in. A grant's **signers** are the users whose root key signed
+it, or who certified a key that signed it and haven't revoked that key.
 
-1. **Valid.** A grant is valid for those of its signers who held, in
-   the state its `prev` names (its ancestors, worked out alone),
-   `/mesh/user`, `/mesh/grant`, and every command in its `add` and
-   `del`. The founder needs nothing.
-2. **Concurrent.** Two grants are concurrent if neither is among the
-   other's ancestors.
-3. **Taking away undoes what was concurrent with it.** A valid grant
-   doesn't count for a signer who no longer holds what it needed in its
-   state at its `prev` with the grants taking away that count and are
-   concurrent with it heeded too: whether a command was taken from
-   them, or went with what they were given by someone taken away (5).
-   Only what its ancestors gave is held there; what's given
-   concurrently makes nothing valid. So naming an old `prev` gains
-   nothing, however late a grant's made. Grants with a `del` are decided
-   first, in order of their most senior signer: the founder, then
-   whoever was given a command covering `/mesh/grant` earliest, by
-   position in the order below. So of two operators taking each other's
-   commands away concurrently, the senior keeps theirs. Then the rest
-   are decided against those that count.
-4. **Taking away wins.** Someone holds a command if a grant that counts
-   gives it to them (an `add` covering it) and no grant that counts,
-   after it or concurrent with it, takes it away (a `del` overlapping
-   it).
-5. **What's given goes with the power to give it.** A grant's `add`
-   holds only while one of its signers holds `/mesh/user`,
-   `/mesh/grant`, and each command it gives, worked out from the founder
-   outwards, so a chain of gifts with no founder at its root holds
-   nothing.
-6. The founder holds everything, always.
+Some terms: a grant's **ancestors** are the grants it leads back to through
+`prev`. The **state** at a grant's `prev` is the result of evaluating just those
+ancestors.
 
-Grants are ordered by depth (the longest `prev` path back to the first)
-and then CID bytes. Every grant's state at its `prev` is worked out
-afresh, and again with what's taken away concurrently with it, if
-anything is: polynomial of low degree in grants, fine for the dozens a
-mesh has.
+1. **Validity.** A grant is *valid* for each of its signers who, in the state at
+   its `prev`, held `/mesh/user`, `/mesh/grant`, and every command in the grant's
+   `add` and `del`. The founder needs nothing.
+2. **Concurrency.** Two grants are *concurrent* if neither is among the other's
+   ancestors.
+3. **Taking away undoes concurrent grants.** Take a valid grant and one of its
+   signers. Evaluate the state at the grant's `prev` again, this time also applying
+   those removal grants (grants with a `del`) that count and are concurrent with
+   this grant. If the signer no longer holds what the grant needed, the grant
+   doesn't count for that signer. This applies whether a command was taken from the
+   signer directly, or disappeared along with what they'd been given by someone who
+   was removed (rule 5). In this check, only what the grant's ancestors gave is
+   held; nothing given concurrently can make a grant valid. So naming an old `prev`
+   gains nothing, however late a grant is made.
 
-A device's revocation is the boundary for what it signed, not a time:
-grants it signed up to the sign trusted are signed again and count,
-those after don't (see [[Keys and Users#Revocation]]).
+   **The order of removals.** Grants with a `del` are decided first, in order of
+   their most senior signer. The founder is most senior, followed by whoever was
+   given a command covering `/mesh/grant` earliest, according to the ordering of
+   grants described below. So if two operators concurrently take away each other's
+   commands, the more senior one keeps theirs. The remaining grants are then
+   decided against the removals that count.
+4. **Removal wins.** Someone holds a command if a counting grant gives it to them
+   (with an `add` that covers it), and no counting grant that is after it or
+   concurrent with it takes it away (with a `del` that overlaps it).
+5. **A gift depends on the power to give it.** A grant's `add` is effective only
+   while one of its signers holds `/mesh/user`, `/mesh/grant` and each command it
+   gives. This is computed starting from the founder and working outwards, so a
+   chain of gifts that doesn't start at the founder gives nothing.
+6. The founder always holds everything.
+
+Grants are **ordered** by depth (the length of the longest `prev` path back to the
+first grant), and then by CID bytes.
+
+The implementation evaluates the state at each grant's `prev` from scratch, and
+evaluates it a second time with concurrent removals applied, if there are any. The
+cost is a low-degree polynomial in the number of grants, which is fine for the few
+dozen grants a mesh has.
+
+When a device is revoked, the boundary for what it signed is a signature, not a
+time: grants it signed up to the trusted signature are signed again and count, and
+later ones don't (see [[Keys and Users#Revocation]]).
 
 ## Grants on anchors
 
-Every user holds `/anchor` on **their own view** of every anchor: what
-the sets that count for them say it is. A grant `on` an anchor is about
-the view of whoever it's judged from, not anything of the anchor's
-everywhere: "I'll take your sets on this as mine". So grants on anchors
-are worked out separately for each user who signed one on that anchor,
-as the **owner** of a view, by the rules above, with the owner in the
-founder's place, `/anchor/grant` in `/mesh/grant`'s, and being a user
-still a matter for the mesh: the signer must hold `/mesh/user` in the
-mesh's state at the grant's `prev` (and with what's taken away
-concurrently heeded), and a giver must hold it still for what they gave
-to be held. A mesh's operators and founder hold nothing on a user's
-view, and no one does once the owner isn't a user.
+Every user holds `/anchor` on **their own view** of every anchor. A view is what
+the sets that count for that user say the anchor is.
 
-**Visitors.** A key that's no user of the mesh, and that the mesh's own
-grants have never named (as founder, user, machine or client, given or
-taken anything), may still be given commands on a user's view: it's a
-**visitor**, and holds there what the grants say, as a user would.
-Being no user, it has no devices: it signs with its own key, which is
-itself. Its sets count where it may write, and taking write away names
-which of them stand, as for a user. Its grants on a view are judged as
-a user's are, where it signs as itself, so it passes on what it may
-give, to users or other visitors, and what it gave goes with its power
-to give it. Its own views are no one's, since it's no user. A user
-taken from the mesh was named by its grants, so keeps nothing as a
-visitor, and signs nothing on a view. See [[Mesh#Visitors]] for how a
-visitor reads, writes and passes on.
+A grant `on` an anchor concerns the view of whichever user it's being judged from.
+It says nothing about the anchor everywhere. Its meaning is: "I'll accept your
+sets on this anchor as mine." So grants on anchors are evaluated separately for
+each user who has signed such a grant on that anchor, treating that user as the
+**owner** of a view. The rules above apply, with these substitutions:
 
-If B holds `/anchor/grant` on U's view of A and passes `/anchor/read` to
-C, that grant is judged in U's view (where B may give it), and in B's
-own (where B holds everything). Taking B's `/anchor/grant` away in U's
-view takes C's read there too, not in B's.
+- the owner takes the founder's place;
+- `/anchor/grant` takes the place of `/mesh/grant`; and
+- being a user is still decided by the mesh: the signer must hold `/mesh/user` in
+  the mesh's state at the grant's `prev` (with concurrent removals applied), and a
+  giver must still hold it for what they gave to be effective.
+
+A mesh's operators and founder have no commands on a user's view merely by being
+operators or founder. And once the owner is no longer a user of the mesh, no one
+holds anything on their view.
+
+### Visitors
+
+A **visitor** is a key that isn't a user of the mesh, and that the mesh's own
+grants have never mentioned (as founder, user, machine or client, whether given or
+taken anything). A visitor may still be given commands on a user's view, and then
+holds there what the grants say, as a user would.
+
+- Not being a user, a visitor has no devices. It signs with its own key, which is
+  the visitor.
+- Its sets count where it may write. When its write access is taken away, the grant
+  names which of its sets still stand, as for a user.
+- Its grants on a view are judged like a user's, where it signs as itself. So it
+  can pass on what it's allowed to give, to users or to other visitors, and what it
+  gave lapses if it loses the power to give it.
+- It has no views of its own, since it isn't a user.
+- A user who has been removed from the mesh was mentioned by its grants, so can't
+  be a visitor, and can't sign anything on a view.
+
+See [[Mesh#Visitors]] for how a visitor reads, writes and passes access on.
+
+### Where a grant is judged
+
+Suppose B holds `/anchor/grant` on U's view of anchor A, and passes `/anchor/read`
+on to C. B's grant is judged in U's view (where B is allowed to give this), and
+also in B's own view (where B holds everything). If B's `/anchor/grant` is then
+taken away in U's view, C also loses read access in U's view, but not in B's.
 
 ### Views
 
-A user's view of an anchor is named by a CID of its own, an anchor
-too (see [[Anchors and Names#Views]]): the identity CID of
-`{"anchor": <its nonce>, "of": <user>}`. What a catalog shows of a view
-is what counts in that user's view of the anchor, if the acting user
-may read it (it's theirs, or they hold `/anchor/read`), and nothing
-otherwise.
+A user's view of an anchor has its own CID, which is also an anchor CID (see
+[[Anchors and Names#Views]]): the identity CID of
+`{"anchor": <its nonce>, "of": <user>}`. What a catalog (the node's index) shows
+for a view is whatever counts in that user's view of the anchor, provided the
+acting user is allowed to read it (because it's their own, or they hold
+`/anchor/read`). Otherwise it shows nothing.
 
-A set counts in owner O's view of anchor A if:
+A set counts in owner O's view of anchor A if one of the first two conditions
+holds, and the third also holds:
 
-- it's for its signer's own view (no `for`), and O signed it; or
-- it's for O's view (`for: O`; see [[Claims]]), and O, a user O has
-  given `/anchor/write` on A, or one whose set stands (below) signed it;
-- and no tomb O signed retracts it.
+- it's for its signer's own view (it has no `for`), and O signed it; or
+- it's for O's view (`for: O`; see [[Claims]]), and it's signed by O, by a user to
+  whom O has given `/anchor/write` on A, or by someone whose set *stands* (see
+  below);
+- and no tomb (retraction) signed by O retracts it.
 
-So the owner and every writer who may read see the same history, and
-concurrent writes merge and conflict as one user's devices' do (see
-[[Anchors and Names#Forks and merges]]). A writer's own view of the
-anchor is apart: a set for O's view doesn't count in theirs.
+As a result, the owner and every writer who may read see the same history, and
+concurrent writes merge and conflict just like writes from one user's several
+devices (see [[Anchors and Names#Forks and merges]]). A writer's own view of the
+anchor is separate: a set made for O's view doesn't count in the writer's view.
 
-A reader sees the blocks the view reaches, whatever it is and was, and
-what that mounts, as though they were their own (see [[Keys and
-Users#Accounts]]), without a keep of their own.
+A reader sees the blocks that the view reaches, in its current and earlier values,
+and what it mounts, as if they were the reader's own (see
+[[Keys and Users#Accounts]]), without needing a keep of their own.
 
 ### Taking write away
 
-Sets don't name the grants their signer had seen, or a writer whose
-write was taken away could claim to have seen an old state forever.
-Instead, a grant taking `/anchor/write` away names, in `stands`, the
-writer's latest sets in the view that still count: `hk anchor unshare`
-names those that none of theirs came after, one for each branch they
-wrote on. A set of theirs that's one of those, or before one by `prev`,
-still counts; any other doesn't, though it stays in history. Giving
-write back makes all of theirs count again, the ones in between too,
-since sets don't say when they were made.
+Sets don't record which grants their signer had seen. If they did, a writer whose
+access had been removed could keep claiming to have seen only an older state, and
+carry on writing. Instead, a grant that takes `/anchor/write` away lists, in
+`stands`, the writer's latest sets in the view that still count.
+`hk anchor unshare` lists those of the writer's sets that none of their other sets
+came after, one for each branch they wrote on.
+
+- A set by that writer still counts if it's one of those listed, or comes before
+  one of them through `prev`.
+- Any other set by them doesn't count, although it remains in the history.
+
+Giving write access back makes all of the writer's sets count again, including
+those made in between, because sets don't record when they were made.
 
 ## Using them
 
-- The first invite of the main mesh's owner (see [[Mesh#Joining]]) makes
-  its first grant, signed with the user's root key, then gives
-  `/mesh/machine` to every member and `/mesh/user` to the user of every
-  other account it serves. `hk node grant init` does the same for a
-  mesh made before there were grants.
-- After that, each invite gives the joining machine `/mesh/machine`,
-  and an invite `--account` for another user gives that user
-  `/mesh/user`, signed by the inviting device. A ticket brings the
-  mesh's first grant and every grant (see [[Mesh#Joining]]).
-- `hk node grant add <who> <command>…` and `hk node grant rm <who>
-  <command>…` give and take away, by peer ID; `hk node grant ls` lists
-  who holds what.
-- A daemon works its grants out afresh as they arrive, lists as members
-  exactly the machines they say are in, lets in and dials only those,
-  and closes connections to any other. A machine taken away is no
-  longer counted as holding copies. Rosters from other members are
-  heeded only for machines the grants say are in.
-- `hk node forget` refuses a machine the grants say is in.
-- `hk anchor share <anchor> <who> read|write|grant|all… [--for <d>]`
-  gives a user commands on the acting user's view of an anchor, or on
-  another's they may pass on, if `<anchor>` is a view of one, for good or
-  for a while (`90s`, `30m`, `12h`, `7d`, `2w`); `hk anchor unshare` takes
-  them away, naming what `stands` of theirs taking write; `hk anchor
-  shared [<anchor>]` lists who holds what on views of anchors the acting
-  user owns or holds something on, and till when, if all of it ends; `hk anchor view <anchor> <owner>`
-  prints a view's CID, to show, mount or set.
-- Who may read and write each view is worked out from the grants into
-  `anchor_access`, and the sets that stand into `anchor_stood`, when a
-  grant's made here and whenever the daemon's grants change, for the
-  SQL that counts sets.
-- An account's user who doesn't hold `/mesh/user` is served to no one:
-  no machine is taken to host them.
+- The first invite made by the owner of the main mesh (see [[Mesh#Joining]])
+  creates the mesh's first grant, signed with the user's root key. It then gives
+  `/mesh/machine` to every member, and `/mesh/user` to the user of every other
+  account the node serves. For a mesh created before grants existed,
+  `hk node grant init` does the same.
+- After that, each invite gives the joining machine `/mesh/machine`. An invite with
+  `--account` for another user gives that user `/mesh/user`. These are signed by
+  the inviting device. A ticket carries the mesh's first grant and every grant (see
+  [[Mesh#Joining]]).
+- `hk node grant add <who> <command>…` and `hk node grant rm <who> <command>…` give
+  and take away commands, identifying the recipient by peer ID. `hk node grant ls`
+  lists who holds what.
+- A daemon re-evaluates grants as they arrive. It lists as members exactly the
+  machines that the grants say are in, only accepts and dials those, and closes
+  connections to any others. A machine that's been removed is no longer counted as
+  holding copies. Rosters (member lists) from other members are only heeded for
+  machines that the grants say are in.
+- `hk node forget` refuses to forget a machine that the grants say is in.
+- `hk anchor share <anchor> <who> read|write|grant|all… [--for <d>]` gives a user
+  commands on the acting user's view of an anchor, or, if `<anchor>` is a view
+  belonging to someone else, on that view, where the acting user may pass them on.
+  The share is permanent, or lasts for a while (`90s`, `30m`, `12h`, `7d`, `2w`).
+- `hk anchor unshare` takes commands away. When taking write access, it names what
+  `stands` of the user's sets.
+- `hk anchor shared [<anchor>]` lists who holds what on views of anchors that the
+  acting user owns or holds something on, and until when, if all of it expires.
+- `hk anchor view <anchor> <owner>` prints a view's CID, which you can show, mount
+  or set.
+- Who may read and write each view is computed from the grants into the table
+  `anchor_access`, and the sets that stand into `anchor_stood`. This happens when a
+  grant is made on this node and whenever the daemon's grants change, so that the
+  SQL queries that count sets can use the results.
+- An account whose user doesn't hold `/mesh/user` isn't served to anyone: no machine
+  is accepted as hosting that user.
 
 ## Sharing grants
 
-`/holokeep/grants/1.0.0`, request-response with the CBOR codec. On
-connecting, and whenever its grants change, a machine sends each member
-`{mesh: CID, have: [CID]}`: the mesh's first grant, and every grant it
-has with what makes each count: the signs of it, and the certificates
-and revocations of the keys that signed them, and of every key each of
-the mesh's users has certified, so any machine can tell a user's devices,
-whether or not it hosts them. The member answers
-`{blocks: [[CID, bytes]]}`: those of these it has that the asker
-doesn't. If the asker has some it doesn't, it asks back. So a
-revocation, or a signing again, travels as a new grant does. Only claims arriving under their own CIDs are
-kept. A machine of another mesh, or without grants, answers with
-nothing; one that knows the first grant but hasn't any grants yet asks
-for them.
+Grants are exchanged between machines over the protocol
+`/holokeep/grants/1.0.0`, a request-response protocol using the CBOR codec.
+
+1. On connecting, and whenever its grants change, a machine sends each member
+   `{mesh: CID, have: [CID]}`: the mesh's first grant, and every grant it has,
+   together with what makes each one count. That includes the signatures on the
+   grants, the certificates and revocations of the keys that signed them, and the
+   certificates and revocations of every key that each user of the mesh has
+   certified. The last part lets any machine identify a user's devices, whether or
+   not it hosts that user.
+2. The member answers `{blocks: [[CID, bytes]]}`: the blocks in that category that
+   it has and the sender doesn't.
+3. If the sender has some that the member lacks, the member asks for them in turn.
+
+So a revocation, or a re-signing, spreads in the same way as a new grant. Only
+claims that arrive under their own correct CIDs are stored. A machine belonging to
+another mesh, or one without grants, answers with nothing. A machine that knows the
+first grant but has no grants yet asks for them.
 
 Source: `src/claim.rs`, `src/grants.rs`, `src/store.rs`, `src/store/claims.rs`, `src/net/grants.rs`, `src/net/node.rs`, `src/net/mesh.rs`, `src/main.rs`, `src/mount.rs`.

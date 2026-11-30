@@ -1,50 +1,78 @@
-Replication and collection pull in opposite directions: one makes copies
-until every block is safe, the other lets go of what's surplus or
-unwanted. Both run as slow trickles rather than schedules.
+This page describes how Holokeep copies blocks between the machines of a
+[[Mesh|mesh]], and how it deletes copies. A *block* is a piece of data named
+by its hash. The members of a mesh are the *nodes*.
 
-How many copies are made and kept settles by a balance of each copy's
-value against the cost of the space it takes, rather than at a count:
-see [[Replication as a Balance]]. `copies` is what a block settles at
-while members are half full.
+Two processes pull in opposite directions. **Replication** makes copies until
+every block is safe. **Retention** lets go of copies that are surplus or
+unwanted, by *trimming* (dropping a spare copy of a block) and *collection*
+(deleting a block that nothing needs). Both run as a slow, continuous trickle
+of small steps rather than on a schedule.
+
+The number of copies that are made and kept isn't a fixed count. It settles
+where the value of each copy balances the cost of the space it takes (see
+[[Replication as a Balance]]). The setting `copies` is the number a block
+settles at while members are half full.
 
 ## Risks
 
-Each volume has a set of **risks**, things whose failure would take every
-volume sharing them:
+Each volume (a place where a node stores bytes) has a set of **risks**: things
+whose failure would destroy every volume that shares them.
 
-- `disk:` each physical disk under the filesystem, found through sysfs
-  past partitions, LVM, RAID and encryption, by WWID or serial number.
-  A mirror's disks are one risk.
-- `host:` the machine (by machine id), for internal disks.
-- a mount source (`nfs4:server:/data`) for filesystems on no disk.
-- `volume:<label hex>`, the volume itself, always.
-- anything said by hand: `hk volume risk add <volume> home`.
+- `disk:`: each physical disk under the filesystem. Holokeep finds these
+  through sysfs (Linux's view of its devices), looking past partitions, LVM,
+  RAID and encryption, and identifies a disk by its WWID or serial number. The
+  disks of a mirror count as a single risk.
+- `host:`: the machine (identified by its machine ID), for internal disks.
+- A mount source (such as `nfs4:server:/data`), for filesystems that aren't on
+  any disk.
+- `volume:<label hex>`: the volume itself, which is always included.
+- Anything you declare by hand, as in `hk volume risk add <volume> home`.
 
-A block's **tolerance** is how many risks would have to fail to lose
-every copy: the smallest set of risks touching every copy. Copies on
-one disk, or in one house, count as one.
+A block's **tolerance** is the number of risks that would have to fail to
+destroy every copy of it. More precisely, it's the size of the smallest set of
+risks that touches every copy. So copies on the same disk, or in the same
+house, count as one.
 
 ## Durability
 
-Each node audits what it holds and advertises (see [[Mesh#Protocols|protocols]]) the blocks another
-copy of would be worth more than space costs the member it costs least,
-as members last said, with the replicas it knows of.
+Each node regularly **audits** the blocks it holds: it checks how well copied
+they are. It **advertises** a block to other members (see
+[[Mesh#Protocols|protocols]]) if another copy of it would be worth more than
+what space costs the member for which space is cheapest, judging by what
+members last reported and by the replicas (copies) the node knows of.
 
-A block's **target** is what its keeps say. Walking up from it, by links
-and from anchors' values to the anchors, each path stops at the first
-block or anchor a [[Claims|keep]] targets; that keep's `copies`, or else the
-mesh's (`hk node run --copies`, default 2), is the path's target, and
-the block's is the most of any path. So a nearer keep says over a
-farther one for what's under it (`hk keep add --copies 1` on what's
-made again easily), and a block shared with something more precious is
-as safe as that. What no keep reaches has the mesh's. Every member answers with what it holds of those
-(correcting the advertiser's belief, both ways) and an offer: its
-volume's risks, its room and how full it is.
+### A block's target
 
-If another copy is still worth having, a member is chosen by **weighted
-rendezvous hashing** over those holding none whose copy would be worth
-more than space would cost them with it, a block's copies counted one
-for each member holding one:
+A block's **target** is the number of copies that its [[Claims|keeps]] ask
+for. (A *keep* is a claim saying to retain some data.) It's determined like
+this:
+
+1. Start at the block and walk upwards, following links back to the blocks that
+   link to it, and from anchors' values to the anchors. (An *anchor* is a name
+   whose value changes.)
+2. Each upward path stops at the first block or anchor that a keep targets.
+   That keep's `copies` is the path's target. If the keep doesn't give one,
+   the mesh's setting is used (`hk node run --copies`, default 2).
+3. The block's target is the highest target of any path.
+
+So for the data under it, a nearer keep overrides a farther one. For example,
+you can use `hk keep add --copies 1` on something that's easy to recreate. And
+a block that's shared with something more precious is kept as safe as the
+precious thing. A block that no keep reaches gets the mesh's setting.
+
+### Making a copy
+
+Every member that receives an advert answers with what it holds of the
+advertised blocks, which corrects the advertiser's beliefs in both directions,
+and with an **offer**: the risks of its volume, how much room it has, and how
+full it is.
+
+If another copy is still worth having, a member is chosen to receive it. The
+candidates are the members that hold no copy and for which a copy would be
+worth more than space would cost them with the block included. A block's copies
+are counted as one for each member holding one. The choice is made by
+**weighted rendezvous hashing**, a method that lets every node arrive at the
+same choice independently:
 
 ```
 draw(key, peer)  = (u32_be(sha256(key || peer_id_bytes)[0..4]) + 1) / (2^32 + 1)
@@ -52,193 +80,291 @@ score(key, peer) = -weight / ln(draw)
 weight           = 1 / cost, with the block and what's been sent it this audit
 ```
 
-The highest score wins, and the block is pushed there. The same hashing,
-unweighted, over the block's holders picks which holder is responsible
-for it, so holders auditing at once send each block once. Every node
-computes the same answer without coordinating. A target that doesn't
-keep what it's sent is passed over for the next.
+The candidate with the highest score wins, and the block is pushed (sent) to
+it. In the formula for `weight`, the cost counts both this block and whatever
+has already been sent to that member during this audit.
 
-**Sightings** (beliefs about others' copies) are kept apart from the
-node's own placement, expire after `ttl` (a week unless set; see
-[[Configuration]]) by the node's own clock unless the peer has stayed
-connected, and are refreshed by advertising a block once its sightings
-pass half their life. So `ttl` is how long a member may be away before
-what it holds is copied again elsewhere: a laptop that's away for a
-fortnight wants one longer than that, or its copies are made again
-while it's gone and trimmed when it's back. The trickle samples every
-block about eight times in a sighting's life, so a shorter `ttl` audits
-more each tick.
+The same hashing, without weights, applied to the members that already hold the
+block, picks which holder is responsible for it. So when several holders audit
+at the same time, each block is only sent once. No coordination is needed,
+because every node computes the same answer. If a chosen member doesn't keep
+what it's sent, it's skipped in favour of the next.
 
-**The audit trickle.** Each tick audits what arrived since the last plus
-a random sample, sized so every block comes up about every 21 hours. A
-tick that makes copies halves the interval (down to 2 s); a calm one
-stretches it by a quarter (up to a minute); membership changes snap it
-back. Intervals are jittered by a fifth.
+### Sightings
+
+A **sighting** is a node's belief that another member has a copy of a block.
+
+- Sightings are stored separately from the record of the node's own copies.
+- A sighting expires after the `ttl` (time to live; a week unless set, see
+  [[Configuration]]), measured by the node's own clock, unless the peer has
+  stayed connected.
+- A sighting is refreshed by advertising the block once the sighting is past
+  half its life.
+
+So `ttl` is how long a member may be away before the blocks it holds are copied
+again somewhere else. For a laptop that will be away for two weeks, you'd want
+a `ttl` longer than that. Otherwise its copies are remade while it's gone, and
+then trimmed when it returns.
+
+The audit trickle (below) samples every block about eight times during a
+sighting's lifetime, so a shorter `ttl` means more auditing on each step.
+
+### The audit trickle
+
+At each tick of its timer, a node audits the blocks that arrived since the
+previous tick, plus a random sample of the others. The sample is sized so that
+every block comes up about every 21 hours.
+
+The time between ticks adapts:
+
+- after a tick that made copies, the interval halves (down to a minimum of
+  2 s);
+- after a quiet tick, it grows by a quarter (up to a maximum of a minute);
+- when the mesh's membership changes, it snaps back.
+
+Each interval is randomly varied (jittered) by up to a fifth.
 
 ## Checking
 
-`hk block where <cid>…` says where each block's copies are: each copy
-here, with its volume's risks; each copy on another member, with when
-it was seen and its risks; its target and whether a keep sets it; and
-its tolerance, naming the risks every copy shares when one failure would
-lose them all.
+`hk block where <cid>…` shows where each block's copies are:
 
-`hk dag health <cid>` sums up the DAG under a CID, walked as keeping
-walks it (anchors to what they are now, keeps to their targets, nothing
-that isn't here): blocks and bytes, the targets, the least and most
-tolerance, what's below its target, what has no copy here or none
-anywhere known, and, for each set of risks that one failure would lose
-blocks to, how many and how much. `hk fs stat --copies <path>` adds the
-same for what's at a path (see [[Mount]]).
+- each copy on this node, with the risks of its volume;
+- each copy on another member, with when it was last seen there and its risks;
+- the block's target, and whether a keep sets it; and
+- its tolerance. When a single failure would destroy all the copies, it names
+  the risks that they all share.
 
-What other members hold comes from the running node. By default it's
-what they've been seen holding, so nothing's asked. `--ask` has the node
-ask each connected member hosting the account about the blocks it hasn't
-been seen with lately (in the second half of a sighting's life), and
-`--ask-all` about all of them. The question is an advert, which a member
-answers with what it holds and does nothing else for, so a member of an
-older build answers too. Answers become sightings, both ways, of what
-this node holds, and only "has it" is cached: a member without a block
-could get it any time, by any means, so it's asked again next time.
-Members not connected are shown from their sightings. Without a node
-running, only copies here are counted, and asking is refused. A client's
-own copies are a cache, so they don't count.
+`hk dag health <cid>` summarizes the whole DAG (graph of linked blocks) under a
+CID. It walks the DAG the way keeping does: it follows anchors to their current
+values and keeps to their targets, and ignores whatever isn't here. It reports:
 
-A copy's being held is all this says. Whether its bytes are still whole
-depends on the storage: a mirror looks after itself, and the audits'
-sampling catches the rest in time.
+- the number of blocks and bytes;
+- the targets;
+- the lowest and highest tolerance;
+- how many blocks are below their target;
+- how many have no copy here, or none known anywhere; and
+- for each set of risks that a single failure would lose blocks to, how many
+  blocks and bytes.
+
+`hk fs stat --copies <path>` adds the same summary for the data at a path (see
+[[Mount]]).
+
+Information about what other members hold comes from the running node:
+
+- By default, it reports what members have previously been seen holding, so
+  nothing is asked.
+- With `--ask`, the node asks each connected member that hosts the account about
+  the blocks it hasn't been seen holding lately (that is, those in the second
+  half of a sighting's life).
+- With `--ask-all`, it asks about all the blocks.
+
+The question is sent as an advert. A member answers an advert by saying what it
+holds, and does nothing else in response, so even a member running an older
+build answers. The answers update this node's sightings of the blocks it holds,
+in both directions. Only the answer "has it" is cached, because a member without
+a block could obtain it at any time, by any means, so it's asked again next
+time. Members that aren't connected are shown according to their sightings.
+
+Without a running node, only the copies on this machine are counted, and asking
+is refused. A client's own copies are only a cache, so they don't count.
+
+All this reports is that a copy is held. Whether the copy's bytes are still
+intact depends on the storage underneath. A mirrored disk takes care of itself,
+and the sampling done by audits eventually catches the rest.
 
 ## Trimming
 
-A node lets go of a copy here once it's worth less than the space it
-takes, as [[Replication as a Balance]] weighs them: every 30 s, of a
-sample, and again at once after a trim that let go of anything. Only
-leaves in its own stores go, never structure, never ranges of files
-imported in place, and never the last copy of anything. Before letting
-go it asks every member what it holds *now* (`trim`), and only what's
-still worth less by the answers goes. A member about to let go of the
-same block refuses unless the asker ranks below it by the holders'
-rendezvous order, so the lowest-ranked goes first. What's let go is
-announced (`dropped`), and members forget their sightings and audit it
-soon.
+A node **trims** (drops) a copy on its disk once the copy is worth less than the
+space it occupies, as [[Replication as a Balance]] weighs them. It does this
+every 30 s for a sample of blocks, and again immediately after any trim that
+dropped something.
 
-A leaf read here, through a mount or `hk cat`, is worth what it saves
-fetching it again besides what its copy adds to durability, so what's
-used here is kept as a cache however many copies there are (see
-[[Replication as a Balance#Local value]]).
+Only certain copies can be dropped:
 
-What's looked at first is what's worth least for being used here: each
-trim takes a random sample twice its size and looks at the half used
-least, by that same count, never used first. So what a node holds
-settles into what's wanted of it, with no age to set, and it's
-remembered across restarts. What's served to Amino's peers isn't
-counted, so a node serving the public keeps no more of what they ask
-for than of anything else; that's a value of its own, still to be
-designed.
+- only **leaves** (blocks holding file data) in the node's own stores;
+- never **structure** (blocks that describe how data is organized);
+- never ranges of files that were imported in place; and
+- never the last copy of anything.
 
-A node's `capacity` (`--capacity`, or `capacity` in [[Configuration]]) is the
-most it means to keep: how full it is is what's stored over that, and
-nothing's taken past it. With none, it's what's stored over what's
-stored and free together, so a disk's other uses count only as they
-take free space, and `hk node run` warns of it. So a laptop needn't fill
-its disk for the mesh. With `capacity = "4G"` a node such as a relay holds
-about as much as that makes worth it, keeping what's used most;
-`capacity = 0` has it hold only what no other member can take.
+Before dropping a copy, the node asks every member what it holds *now* (the
+`trim` protocol), and drops only what is still worth less than its space given
+the answers. A member that's also about to drop the same block refuses, unless
+the node asking ranks below it in the holders' rendezvous order. So the
+lowest-ranked holder drops its copy first. The node then announces what it
+dropped (`dropped`), and members delete their sightings of those copies and
+audit the blocks soon.
+
+A leaf that's read on a node (through a mount or `hk cat`) is worth keeping
+there for a second reason besides durability: it saves fetching it again. So
+what's used on a node stays there as a cache, however many other copies exist
+(see [[Replication as a Balance#Local value]]).
+
+Trim looks first at the blocks that are worth least because they're little used
+here. Each trim takes a random sample twice as large as it needs, and examines
+the half that has been used least (by that same count of uses), with blocks
+never used coming first. As a result, what a node holds gradually settles into
+what's wanted from it, with no age limit to configure, and this is remembered
+across restarts. Blocks served to Amino's peers (peers on the public IPFS
+network) aren't counted in this, so a node serving the public doesn't keep what
+they ask for any longer than anything else. Public demand is a separate kind of
+value, still to be designed.
+
+### Capacity
+
+A node's `capacity` (set with `--capacity`, or `capacity` in
+[[Configuration]]) is the most data it intends to store.
+
+- With a capacity set, how full the node is equals the amount stored divided by
+  the capacity, and nothing is accepted beyond it.
+- Without one, how full it is equals the amount stored divided by the sum of the
+  amount stored and the free disk space. This means other uses of the disk only
+  count insofar as they consume free space. `hk node run` warns when no capacity
+  is set.
+
+So a laptop doesn't have to fill its disk for the mesh's sake. With
+`capacity = "4G"`, a node such as a relay holds about as much as that capacity
+makes worthwhile, keeping what's used most. With `capacity = 0`, a node holds
+only what no other member can take.
 
 ## Handing off
 
-What a trim would let go of, a member it's worth more to can take
-first. A member's answer to an intent says where it would keep a block,
-how much room it has and how full it is, as an advert's answer does; a
-copy here is pushed to the member chosen as an audit chooses, one
-holding none, and goes once that member says it kept it, so there are as
-many copies as before: blocks move to emptier members whole, and a last copy moves to
-one rather than staying where space is dear, or stays if none will take
-it. Each trim hands off about 64 MiB. `hk node trim`, run by hand,
-hands nothing off, letting go only of what can go now, weighed by what's
-stored as it's run.
+Before a trim drops a copy, a member to which the copy is worth more can take it
+over. This is a **hand-off**.
+
+- When a member answers a trim's announced intention, it says where it would
+  store the block, how much room it has and how full it is, just as in the answer
+  to an advert.
+- The copy on this node is pushed to a member chosen the way an audit chooses
+  one, among members that don't hold it.
+- This node drops its copy once that member confirms it kept the block, so the
+  number of copies stays the same.
+
+In this way, whole blocks move to emptier members. A last copy moves to an
+emptier member instead of staying where space is expensive; if no member will
+take it, it stays. Each trim hands off about 64 MiB.
+
+`hk node trim`, run by hand, hands nothing off. It only drops what can be dropped
+right away, judged by how much is stored at the moment it runs.
 
 ## Lost blocks
 
-A `lost` [[Claims|claim]] reports a block couldn't be found as of a time.
-It's a report, not a verdict: only a block that isn't here is lost, so
-one that turns up, by any means, including the same bytes being added
-again, ends it with nothing to retract. Only claims that count, as any,
-are heeded, so a stranger can't stop anything being looked for.
+A `lost` [[Claims|claim]] reports that a block couldn't be found as of a certain
+time. It's a report, not a verdict. A block only counts as lost while it isn't
+here, so if it turns up by any means (including someone adding the same bytes
+again), the report stops applying without needing to be retracted. As with any
+claim, only lost claims that count are heeded, so a stranger can't stop a node
+from looking for anything.
 
-- **Reading.** A mount asks members for a lost block once an hour per
-  thread at most, rather than on every read; `hk cat`, `hk get` and
-  `hk dag fetch` ask whenever they're run. Failing, the error says it's
-  been reported lost.
-- **Keeping.** `hk keep add` keeps a DAG short of its lost blocks, as
-  `--shallow` would, saying so, if those are all it's missing. A root
-  that's lost itself can't be kept.
-- **Making good.** A claim reaches members as any does: those holding
-  what it's about want it, and others don't hear of it, so a member away
-  hears when it's back. A member's audit takes up lost claims it's newly
-  seen, once each time the node starts, if it holds what they're about,
-  so what's short of copies is copied on. A `keep --copies 1` it holds is
-  at its target, so isn't pushed. A member getting the block only after
-  it's heard nothing tells no one, but asking for it fetches it.
+- **Reading.** A mount asks members for a lost block at most once an hour per
+  thread, instead of on every read. `hk cat`, `hk get` and `hk dag fetch` ask
+  every time they're run. If the block isn't found, the error says that it's been
+  reported lost.
+- **Keeping.** If the only blocks a DAG is missing are lost ones,
+  `hk keep add` keeps the DAG without them, as `--shallow` would, and says so.
+  A root that is itself lost can't be kept.
+- **Recovering.** A lost claim reaches members the same way any claim does:
+  members that hold what it's about ask for the claim, others don't hear of it,
+  and a member that was away hears when it returns. Each time a node starts, its
+  audit takes up the lost claims it has newly seen, once each, if it holds the
+  blocks they're about. As a result, blocks short of copies are copied again. A
+  block under a `keep --copies 1` that the node holds is already at its target, so
+  it isn't pushed. A member that only gets the block after it has heard nothing
+  further tells no one, but anyone asking for the block will fetch it.
 
-`hk lost scan` finds what to report. A candidate is a block with a
-`holdings` row and no copy recorded here, that a block or claim here
-refers to. Collection deletes the holding as it lets go, so what's left
-went some other way: a file imported in place changed, say. Candidates
-are fetched through the running node. What no member has is reported, one
-claim each, unless any known member is away, when it only lists them. A
-repo with members needs its node running; one with none needs nothing. A
-reference counts even if it's only a version in an anchor's history.
+### Finding lost blocks
 
-A running node scans likewise 10 minutes after it starts and then daily,
-unless `--no-lost-scan` (`hk node scan-lost` says now), and `hk node
-status` says how many are lost. `hk lost add` reports by hand, whatever's
-known, and `hk lost rm` tombs reports. `hk lost ls` lists what's reported
-and isn't here.
+`hk lost scan` looks for blocks to report.
+
+- A **candidate** is a block that has a row in the `holdings` table but no copy
+  recorded on this node, and that some block or claim here refers to. Collection
+  deletes the holding when it lets go of a block, so a leftover holding means the
+  block disappeared some other way, for example because a file imported in place
+  was changed.
+- Candidates are fetched through the running node.
+- Those that no member has are reported, with one claim each. However, if any
+  known member is away, the scan only lists them.
+- A repo with other members needs its node to be running. A repo without members
+  needs nothing.
+- A reference counts even if it's only from an old version in an anchor's
+  history.
+
+A running node performs the same scan 10 minutes after it starts and then once a
+day, unless started with `--no-lost-scan`. `hk node scan-lost` runs one
+immediately. `hk node status` says how many blocks are lost. `hk lost add`
+reports blocks by hand, regardless of what's known, `hk lost rm` retracts
+(tombs) reports, and `hk lost ls` lists blocks that are reported lost and aren't
+here.
 
 ## Garbage collection
 
-A block is **condemned** when nothing here references it: no structure
-links to it and no counting [[Claims|keep]] reaches it. Tags don't keep things; a
-tomb's link is the opposite of a reference; claims are never collected.
+**Collection** deletes blocks that nothing needs. A block is **condemned**
+(marked for deletion) when nothing here references it: no structure links to it,
+and no counting [[Claims|keep]] reaches it.
 
-Everything an anchor has been is referenced, each value of a `set` that
-counts, while a keep targets the anchor, or while a block here links to
-the anchor: an IPLD link
-(`{"/": "bafyqag…"}` in dag-cbor, a PBLink) or a **mount point** (see
-[[Anchors and Names#Mount points]]), which is indexed as a link from its
-block to the anchor. Claims don't count, as a `set` links to its own
-anchor. A keep reaches through any of these links, and when the block
-linking goes, what the anchor is and was is condemned in the same
-cascade. So nothing's collected for being old: what goes is what's been
-explicitly let go of. Each account's root anchor is kept by a keep of its
-own (see [[Anchors and Names#The root anchor]]), so everything the root
-names, however deep, is kept, and that includes what it's ever named.
+Note these cases:
 
-`hk anchor forget <anchor> --before <at>` lets go of the past: it tombs
-the sets from before then, in one tomb, signed, with whatever they
-replaced whatever their clocks say, since a set that's tombed stops
-replacing anything. What the anchor is now never changes: its heads stay,
-and if tombing would change them, nothing's done. `--dry-run` lists them.
-What only those versions referred to is then condemned as above, a deleted
-file or an anchor nothing else names among it, and goes a level at a time.
-The tomb goes to members as any does, and they do likewise with theirs.
+- Tags don't keep things.
+- A tomb's link to the claim it retracts is the opposite of a reference.
+- Claims are never collected.
 
-The node asks every member whether a keep of theirs reaches what's
-condemned (`condemn`). A member that keeps it pardons it, as does a
-reference arriving here. A condemned block goes only once:
+### Anchor history
 
-1. it has been condemned for the grace period (`ttl`, a week unless set),
-2. every member has answered since, keeping none of it, and
-3. nothing here references it still.
+Every value an anchor has ever had (the value of each `set` claim that counts) is
+referenced while either of these is true:
 
-What it linked to is then condemned as of when it was, so a DAG goes a
-level per round of answers, the grace period after its root was condemned,
-however deep. Blocks condemned together are answered for as a batch.
-Condemned blocks aren't audited, and don't count as held when another
-member trims. Keeping again what was tombed takes a new keep (`n` + 1).
+- a keep targets the anchor; or
+- a block here links to the anchor. This can be an IPLD link
+  (`{"/": "bafyqag…"}` in dag-cbor, or a PBLink), or a **mount point**, a symlink
+  to the anchor (see [[Anchors and Names#Mount points]]), which is indexed as a
+  link from its block to the anchor.
 
-`hk node collect` condemns everything unreferenced now and lets go of
-what's due; `--no-collect` turns collection off.
+Claims don't count as links here, because every `set` links to its own anchor. A
+keep reaches through any of these links. When the block that holds the link is
+removed, the anchor's current and past values are condemned in the same cascade.
+
+So nothing is collected just for being old: only things that have been explicitly
+let go of are removed. Each account's root anchor (its top-level directory) is
+protected by a keep of its own (see [[Anchors and Names#The root anchor]]). So
+everything named under the root is kept, however deeply, including everything
+the root has ever named.
+
+### Forgetting history
+
+`hk anchor forget <anchor> --before <at>` discards an anchor's old history:
+
+- It tombs (retracts) the sets made before the given time, using a single signed
+  tomb. It also tombs whatever those sets replaced, whatever their timestamps
+  say, because a tombed set no longer replaces anything.
+- It never changes the anchor's current value. The anchor's heads (current sets)
+  stay, and if tombing would change them, the command does nothing.
+- `--dry-run` lists the sets it would remove.
+
+Whatever only those old versions referred to (for example a deleted file, or an
+anchor that nothing else names) is then condemned as described above, and removed
+one level at a time. The tomb travels to members like any claim, and they do the
+same with their copies.
+
+### The grace period
+
+The node asks every member whether one of its keeps reaches any condemned block
+(the `condemn` protocol). A condemned block is **pardoned** if a member says it
+keeps it, or if a reference to it arrives here. A condemned block is only deleted
+once all of these hold:
+
+1. it has been condemned for the grace period (`ttl`, a week unless set);
+2. since being condemned, every member has answered, and none keeps it; and
+3. nothing here references it even now.
+
+When a block is deleted, the blocks it linked to are then condemned, dated from
+when it was condemned. So a DAG is removed one level per round of answers,
+starting one grace period after its root was condemned, however deep it is.
+Blocks condemned together are asked about as a batch.
+
+Condemned blocks aren't audited, and they don't count as held copies when another
+member is trimming. To keep something again after its keep was tombed, you need a
+new keep (with `n` + 1).
+
+`hk node collect` immediately condemns everything unreferenced and deletes
+whatever is due. `--no-collect` turns collection off.
 
 Source: `src/net/durability.rs`, `src/net/check.rs`, `src/health.rs`, `src/net/trim.rs`, `src/net/collect.rs`.

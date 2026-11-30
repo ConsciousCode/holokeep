@@ -1,9 +1,14 @@
-`hk add` turns files and directories into UnixFSv1 DAGs whose CIDs are
-identical to Kubo's `ipfs add` under the **`unixfs-v1-2025`** profile.
-This is checked against a real Kubo by `scripts/kubo-compare.sh` in the
-repository whenever the importer changes.
+*Importing* turns files and directories on disk into blocks. `hk add`
+produces **UnixFSv1** DAGs (graphs of linked blocks in the IPFS file
+format). Their CIDs (content identifiers) are identical to those that
+`ipfs add` produces in Kubo, the reference IPFS implementation, under its
+**`unixfs-v1-2025`** profile (a named set of import settings). Whenever the
+importer changes, the script `scripts/kubo-compare.sh` in the repository
+checks this against a real Kubo.
 
 ## Parameters
+
+These settings determine the resulting CIDs.
 
 | Parameter   | Value                                                                             |
 | ----------- | --------------------------------------------------------------------------------- |
@@ -17,47 +22,69 @@ repository whenever the importer changes.
 | Metadata    | no mode, no mtime                                                                 |
 | Symlinks    | UnixFS symlink nodes, target as data                                              |
 
-A file of one chunk is just its raw leaf. A bigger file is a tree of
-dag-pb nodes, each with UnixFS `Data` of type File, `filesize`, and
-`blocksizes` for each child, and PBLinks with empty names and `Tsize`
-equal to the child's cumulative size. dag-pb fields are written in
-Kubo's order: Links before Data.
+In this table, the *chunker* is what splits a file into pieces, and the
+*leaves* are the blocks holding those pieces. A *HAMT* is a directory split
+across many blocks, used for very large directories. *Mode* and *mtime* are
+a file's permissions and modification time.
 
-Directory entries are sorted by name bytes. A link's `Tsize` is the
-child's block size plus the sum of its own links' Tsizes.
+**Files.** A file that fits in one chunk is just its single raw leaf. A
+larger file is a tree of dag-pb nodes (dag-pb is the encoding UnixFS uses).
+Each node has UnixFS `Data` with the type File, the `filesize`, and the
+`blocksizes` of each child. It links to its children with PBLinks (dag-pb's
+link structure) that have empty names, and whose `Tsize` is the child's
+cumulative size. The dag-pb fields are written in the order Kubo uses:
+Links before Data.
+
+**Directories.** Directory entries are sorted by the bytes of their names. A
+link's `Tsize` is the child's block size plus the sum of the Tsizes of the
+child's own links.
 
 ## Hidden files
 
-By default `hk add` skips names starting with `.`, as Kubo does without
-`--hidden`. Overlay mounts import with hidden files included (see
-[[Mount]]).
+By default, `hk add` skips names starting with `.`, as Kubo does when run
+without `--hidden`. Overlay mounts (writes made through `hk mount`; see
+[[Mount]]) do include hidden files when they import.
 
 ## In place: `--nocopy`
 
-`hk add --nocopy` doesn't copy file contents, like Kubo's filestore. Each
-leaf is recorded as a range (blob, offset, length) of the file where it
-was found. A range is only served while the file's fingerprint (size,
-mtime, inode) still holds; otherwise reads fail as stale rather than
-returning wrong bytes. Nothing's watched, and there's no anchor: to
-follow a file or directory as it changes, watch it.
+`hk add --nocopy` doesn't copy the contents of files, much like Kubo's
+filestore. Instead, each leaf is recorded as a range (blob, offset, length)
+of the original file where it is. A range is only served while the file's
+fingerprint (its size, modification time and inode number) is unchanged.
+After that, reads fail, reporting the data as stale, rather than returning
+the wrong bytes.
+
+With `--nocopy`, nothing watches the file, and no anchor (a name whose value
+can change) is created. To follow a file or directory as it changes, watch
+it, as described next.
 
 ## Watched: `hk watch`
 
-`hk watch add <path>` imports a file or directory in place, as
-`--nocopy` does, mounts it on an anchor (see [[Anchors and Names]]),
-keeps the anchor, and prints it. While the node runs, it watches every
-directory in it (inotify), and imports it again when something changes,
-moving the anchor. A changed file is noticed by its fingerprint and read
-again; a file unchanged since the last import isn't read at all, but
-taken for what it was. Newly watched, and when the node starts, it's
-imported again once, for what changed while nothing was watching. Where
-it's watched is known only to this machine and never enters the soup.
+`hk watch add <path>` does the following:
 
-What [[Rules]] say to `skip` isn't imported: the built-in rules skip
-downloads under way (`*.part`, `*.crdownload`, `*.download`,
-`*.partial`, `*.tmp`), so a download's imported once, when it's renamed
-to what it'll be; the root's `.souprules` and any `.souprules` in the
-watched directory and below say more, a nearer saying over a farther.
+1. imports a file or directory in place, as `--nocopy` does;
+2. mounts it on an anchor, so that the anchor tracks it (see
+   [[Anchors and Names]]);
+3. keeps the anchor (marks it not to be deleted); and
+4. prints the anchor.
+
+While the node is running, it watches every directory inside the path (using
+inotify, Linux's file change notifications). When something changes, it
+imports the path again and moves the anchor to the new result. A changed file
+is detected by its fingerprint and read again. A file that hasn't changed
+since the last import isn't read at all; it's assumed to be the same as
+before. The path is also imported once more when it's first watched, and each
+time the node starts, to catch changes made while nothing was watching.
+
+Only this machine knows where the watched path is. The location is never
+stored in the soup.
+
+Anything that the [[Rules]] say to `skip` isn't imported. The built-in rules
+skip downloads that are still in progress (`*.part`, `*.crdownload`,
+`*.download`, `*.partial`, `*.tmp`). So a download is imported once, when
+it's renamed to its final name. The root's `.souprules` file, and any
+`.souprules` files in the watched directory or below it, can add more rules.
+Where rules disagree, the one in the nearer file wins.
 
 ```
 hk watch add <path>             # watch it, printing its anchor
@@ -66,15 +93,17 @@ hk watch ls --files [<path>]    # each file read in place: ok, changed or gone
 hk watch rm <path|anchor>       # stop watching, whatever state it's in
 ```
 
-Stopping leaves the anchor as it was last imported, still kept: what's
-read from files where they are stays readable while they're unchanged,
-as with `--nocopy`, and members' copies stay where they are.
+Stopping a watch leaves the anchor at what was last imported, and it stays
+kept. As with `--nocopy`, data that's read from the original files remains
+readable for as long as those files are unchanged. Copies held by other mesh
+members stay where they are.
 
 ## Copying
 
-Plain `hk add` copies. A file with more than one leaf and over 64 KiB is
-written whole into the shards directory as it's read, and its leaves
-become ranges of that copy, so they stay contiguous on disk. Smaller
-files are stored block by block.
+A plain `hk add` copies the data. A file that has more than one leaf and is
+over 64 KiB is written, as it's read, as one whole file into the shards
+directory (the repo's directory of block files; see [[Storage]]). Its leaves
+are then recorded as ranges of that copy, so they stay contiguous on disk.
+Smaller files are stored block by block.
 
 Source: `src/import.rs`, `src/dag.rs`, `src/hamt.rs`, `src/chunker.rs`, `scripts/kubo-compare.sh`.

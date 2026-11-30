@@ -1,78 +1,169 @@
-Data soup is a storage model where data has no location. Every object is
-named by a hash of its content, kept on whichever drives and machines
-happen to hold it, and organized by relationships (tags, anchors, links)
-rather than by where it sits. **Holokeep** is one implementation of it,
-written in Rust, with the `hk` command.
+**Data soup** is a storage model in which data has no location. Every
+object is named by a hash of its content. Whichever drives and machines
+happen to hold an object keep it. You organize objects by the
+relationships between them (tags, anchors and links), not by where they
+sit.
 
-This wiki documents how Holokeep works, at the level needed to
-reimplement it or interoperate with it. It lives in the soup itself, in
-an anchor named `wiki` in its author's root, so editing it is using it.
-For the reasoning behind the design, and the roadmap, see the README in
-the holokeep repository; this wiki is the reference.
+**Holokeep** is one implementation of the data soup. It's written in
+Rust, and its command is `hk`.
+
+This wiki documents how Holokeep works, in enough detail that you could
+reimplement it or write software that interoperates with it. The wiki is
+itself stored in the soup: it's an anchor named `wiki` in its author's
+root, so editing the wiki is a way of using Holokeep. The README in the
+Holokeep repository explains why the design is the way it is and lays out
+the roadmap. This wiki is the reference.
+
+## The core ideas
+
+If you're new to Holokeep, these are the ideas the other pages build on.
+
+- **Blocks.** All data is stored as *blocks*. A block is a string of
+  bytes that never changes. Its name is the hash of those bytes. A large
+  file is split into many blocks, and some blocks link to others, so
+  together they form a graph (a *DAG*).
+- **Claims.** Because blocks never change, anything that does change, or
+  that relates one block to another, is said by a *claim*. A claim is a
+  small block that says something about other blocks, such as "this is
+  tagged `music`" or "keep this".
+- **Anchors.** An *anchor* is a permanent name whose value can change. A
+  claim sets what the anchor currently is. Watched files and directories,
+  and the directories you create at the top of the mount, are anchors.
+- **Keeping.** A block stays only while something says to keep it. A
+  *keep* claim does that for a block and everything the block links to.
+  Blocks that nothing keeps are eventually deleted (*collected*).
+- **Nodes, users and meshes.** Each machine running Holokeep is a
+  *node*. A *user* certifies the keys of their own devices. A *mesh* is a
+  group of machines that copy blocks to each other, so that losing one
+  machine doesn't lose the data.
+- **The mount.** `hk mount` shows the soup as an ordinary filesystem, so
+  other programs can read and write it.
 
 ## Pages
 
-- [[Blocks and CIDs]]: what is stored and how it's named.
-- [[Importing]]: files and directories into UnixFS, identical to Kubo.
-- [[Storage]]: the catalog, volumes, forms, and how a block is kept.
-- [[Claims]]: sidecar blocks that say things about other blocks.
-- [[Anchors and Names]]: mutable identities, the root anchor, `~/soup`.
-- [[Keys and Users]]: devices, users, signatures, sealing, accounts.
-- [[Mesh]]: joining, transport, and every wire protocol.
-- [[Replication and Retention]]: copies, risks, trimming, garbage collection.
-- [[Replication as a Balance]]: copies settling where their value meets the cost of space.
-- [[Cooperation]]: the share of a node's space given to Amino's peers, by their credit (a design).
-- [[Protected Meshes]]: vaults, encryption, recovery.
-- [[Grants]]: who may do what in a mesh, as a history of claims.
+A good first reading order is [[Blocks and CIDs]], [[Claims]],
+[[Anchors and Names]], [[Storage]], [[Keys and Users]], [[Mesh]] and
+[[Replication and Retention]]. The other pages can be read as you need
+them.
+
+- [[Blocks and CIDs]]: what Holokeep stores and how it names it.
+- [[Importing]]: how files and directories become UnixFS (the IPFS file
+  format), producing the same result as Kubo (the reference IPFS
+  implementation).
+- [[Storage]]: how a node stores a block: its catalog, its volumes and
+  the forms a block can take in them.
+- [[Claims]]: the small blocks that say things about other blocks.
+- [[Anchors and Names]]: names whose values change, the root anchor and
+  `~/soup`.
+- [[Keys and Users]]: devices, users, signatures, sealing (encrypting
+  secrets) and accounts.
+- [[Mesh]]: how machines join each other, how they connect, and every
+  network protocol between them.
+- [[Replication and Retention]]: how many copies there are, what could
+  destroy them, trimming surplus copies and garbage collection.
+- [[Replication as a Balance]]: how the number of copies settles where
+  the value of a copy meets the cost of the space it takes.
+- [[Cooperation]]: the share of a node's space that it gives to peers on
+  Amino (the public IPFS network), according to each peer's credit (a
+  design).
+- [[Protected Meshes]]: vaults, encryption and recovery.
+- [[Grants]]: who may do what in a mesh, recorded as a history of claims.
 - [[Sharing]]: users sharing machines and data (partly planned).
-- [[Capabilities]]: sharing by key, from ciphertext no member guards (snapshots implemented; the rest a design).
-- [[Mount]]: the FUSE filesystem and writing through it.
-- [[Servers]]: anchors answered live by a process over 9P (on one machine so far; the rest a design).
-- [[Rules]]: `.souprules`, what's made through the mount becomes.
-- [[Configuration]]: `config.toml`, a node's tunables and mounts, and running it as a service.
-- [[Git]]: git objects as `git-raw` blocks, and importing repositories.
+- [[Capabilities]]: sharing data by giving someone a key, using encrypted
+  data that no member needs to guard (snapshots are implemented; the rest
+  is a design).
+- [[Mount]]: the filesystem that shows the soup (built on FUSE, which
+  lets an ordinary program provide a filesystem), and writing through it.
+- [[Servers]]: anchors whose contents a running process produces on
+  demand, over the 9P file protocol (works on one machine so far; the
+  rest is a design).
+- [[Rules]]: `.souprules` files, which say what happens to things made
+  through the mount.
+- [[Configuration]]: `config.toml`, which holds a node's settings and
+  mounts, and how to run a node as a service.
+- [[Git]]: storing git objects as `git-raw` blocks, and importing git
+  repositories.
 - [[Style Guide]]: how these pages are written.
 
 ## Vocabulary
 
-| Term         | Meaning                                                                                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| block        | An immutable byte string, named by its multihash.                                                                                                                              |
-| CID          | A multihash plus a version and codec: how to read a block's bytes.                                                                                                             |
-| claim        | A small dag-cbor block about other blocks (a tag, a keep, a set, a signature).                                                                                                 |
-| dissolved    | A claim small enough to be its own identity CID, stored as rows with no hash.                                                                                                  |
-| precipitated | A claim stored as an ordinary sha2-256 block.                                                                                                                                  |
-| anchor       | A stable identity whose value changes, by `set` claims.                                                                                                                        |
-| root anchor  | An account's top-level anchor, the top of `hk mount`.                                                                                                                          |
-| view         | One user's view of an anchor, what the sets that count for them say, named by an anchor CID of its own; see [[Anchors and Names#Views]].                                       |
-| repo         | Everything one node keeps: its catalog database and volumes (`~/.holokeep`).                                                                                                   |
-| volume       | A place bytes are kept: a SQLite file, a flatfs directory, a drive.                                                                                                            |
-| form         | How a volume breaks a block down: rows, JSONB, raw bytes, file ranges, deltas.                                                                                                 |
-| delta        | A block kept as copies from another block's bytes and bytes of its own.                                                                                                        |
-| catalog      | A node's index over its volumes.                                                                                                                                               |
-| node         | One machine running holokeep, named by its ed25519 key (= libp2p peer ID).                                                                                                     |
-| device       | A node's key, certified by a user.                                                                                                                                             |
-| user         | A root key, sealed with a passphrase, that certifies devices.                                                                                                                  |
-| account      | A user a repo serves, by uid: one of the host's users, or a user with no login there.                                                                                          |
-| mesh         | Machines serving one or more users, each user's blocks only on machines hosting them (private), or a vault's holders (protected).                                              |
-| vault        | An account's internal account for what it encrypts for friends to hold.                                                                                                        |
-| machine      | A mesh member, named by `node.key`; trusted by every user of the mesh. In a mesh with grants, one given `/mesh/machine`. Planned to be distinct from devices, see [[Sharing]]. |
-| grant        | A claim giving or taking away commands in a mesh, or on a user's view of an anchor, after the grants before it; see [[Grants]].                                                |
-| command      | What a grant gives, as a path from `/`: `/mesh/user`, `/mesh/machine`, `/mesh/grant`, and on a view of an anchor `/anchor/read`, `/anchor/write`, `/anchor/grant`.             |
-| operator     | A user holding `/mesh`; the **founder**, whose first grant names the mesh, holds `/`.                                                                                          |
-| client       | A device acting for its user through a member machine, not a member itself (planned; local clients exist).                                                                     |
-| role         | A set of privileges granted to users and other roles, as in SQL (planned).                                                                                                     |
-| keep         | A claim saying to keep a DAG; what nothing keeps is collected.                                                                                                                 |
-| credit       | What a peer on Amino is worth when it asks, by what it has given against taken; see [[Cooperation#Credit]].                                                                    |
-| tomb         | A claim retracting other claims.                                                                                                                                               |
-| mount point  | A symlink to an anchor, which the mount shows as the anchor.                                                                                                                   |
-| rules file   | A `.souprules` file, saying what's made below it becomes.                                                                                                                      |
-| git-raw      | The codec of git objects as blocks, named by git's SHA-1.                                                                                                                      |
+The tables are in reading order: each definition mostly uses terms
+defined above it.
+
+### Data
+
+| Term      | Meaning                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| block     | A string of bytes that never changes, named by its multihash.                                                |
+| multihash | A hash of a block's bytes, together with which hash function made it and the hash's length.                  |
+| codec     | A number saying how to decode a block's bytes.                                                               |
+| CID       | A content identifier: a multihash plus a version and a codec. It names a block and says how to read it.      |
+| link      | A reference from one block to another, by CID.                                                               |
+| DAG       | A block together with everything it links to, directly or indirectly (a directed acyclic graph).             |
+| git-raw   | The codec of git objects stored as blocks, which are named by git's SHA-1 hash.                              |
+
+### Claims and anchors
+
+| Term         | Meaning                                                                                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| claim        | A small block, encoded as dag-cbor (a binary data format), that says something about other blocks. Tags, keeps, sets and signatures are all claims.                                             |
+| dissolved    | Said of a claim small enough that its CID contains the whole claim (an *identity* CID). It's stored as database rows, with no hash.                                                             |
+| precipitated | Said of a claim stored as an ordinary block, named by its sha2-256 hash.                                                                                                                        |
+| keep         | A claim saying to keep a DAG. Whatever nothing keeps is collected (deleted).                                                                                                                    |
+| tomb         | A claim that retracts other claims.                                                                                                                                                             |
+| anchor       | A permanent identity whose value changes. Claims of the type `set` give it its value.                                                                                                           |
+| root anchor  | An account's top-level anchor. It's the top directory of `hk mount`.                                                                                                                            |
+| view         | One user's version of an anchor: what the sets that count for that user say it is. A view is named by an anchor CID of its own; see [[Anchors and Names#Views]].                                |
+
+### Storage
+
+| Term    | Meaning                                                                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| repo    | Everything one node stores: its catalog database and its volumes (in `~/.holokeep`).                                                 |
+| volume  | A place where bytes are stored, such as a SQLite file, a flatfs directory (one file per block) or a drive.                           |
+| catalog | A node's index of what its volumes hold.                                                                                             |
+| form    | The way a volume stores a block: as database rows, as JSONB (SQLite's binary JSON), as raw bytes, as ranges of a file, or as deltas. |
+| delta   | A block stored as pieces copied from another block's bytes, plus some bytes of its own.                                              |
+
+### People and machines
+
+| Term    | Meaning                                                                                                                                                                                                                                                                                |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| node    | One machine running Holokeep, named by its ed25519 public key. That key is also its peer ID in libp2p (the networking library).                                                                                                                                                        |
+| user    | A *root key*, stored encrypted under a passphrase ("sealed"), that certifies the user's devices.                                                                                                                                                                                       |
+| device  | A node's key once a user has certified it.                                                                                                                                                                                                                                             |
+| account | A user that a repo serves, identified by a numeric user ID (uid). The user is either one of the host machine's users, or a user with no login on that machine.                                                                                                                         |
+| mesh    | A group of machines serving one or more users. In a *private* mesh, each user's blocks go only to the machines that host that user. In a *protected* mesh, the holders of a vault store its blocks.                                                                                     |
+| vault   | An extra account that an account uses internally for the data it encrypts for friends to hold.                                                                                                                                                                                         |
+| machine | A member of a mesh, named by the key in its `node.key` file, and trusted by every user of the mesh. In a mesh that uses grants, a machine is a key that has been given `/mesh/machine`. Machines are planned to become distinct from devices; see [[Sharing]].                         |
+| client  | A device that acts for its user through a member machine without being a member itself (planned; clients on the same computer already exist).                                                                                                                                           |
+| credit  | How much a peer on Amino (the public IPFS network) is worth when it asks for something, judged by what it has given compared with what it has taken; see [[Cooperation#Credit]].                                                                                                       |
+
+### Permissions
+
+| Term     | Meaning                                                                                                                                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| grant    | A claim that gives or takes away *commands*, either in a mesh or on a user's view of an anchor. Each grant applies after the grants made before it; see [[Grants]].                                                   |
+| command  | The thing a grant gives, written as a path starting at `/`. For a mesh: `/mesh/user`, `/mesh/machine` and `/mesh/grant`. For a view of an anchor: `/anchor/read`, `/anchor/write` and `/anchor/grant`.                |
+| operator | A user who holds the command `/mesh`.                                                                                                                                                                                 |
+| founder  | The user whose first grant names the mesh. The founder holds the command `/`, which covers everything.                                                                                                                |
+| role     | A set of privileges that can be granted to users and to other roles, as in SQL (planned).                                                                                                                             |
+
+### The mount
+
+| Term        | Meaning                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| mount point | A symlink that points to an anchor. The mount shows it as the anchor itself.             |
+| rules file  | A `.souprules` file, which says what happens to things made in the directories below it. |
 
 ## Invariants
 
-- A block is named by the hash of its bytes, and nothing else.
-- Blocks never change. Mutability is claims (sets on anchors).
-- Whatever goes in comes back out byte for byte, however it's stored.
-- Standard CIDs and IPLD throughout: a file gets the same CID as in Kubo.
-- Nothing is collected except by the retention rules.
+These are always true.
+
+- A block is named by the hash of its bytes, and by nothing else.
+- Blocks never change. Everything that can change is expressed with
+  claims (specifically, `set` claims on anchors).
+- Whatever you put in comes back out byte for byte, however it's stored.
+- Holokeep uses standard CIDs and IPLD (the data model behind IPFS)
+  throughout. A file gets the same CID here as in Kubo.
+- Nothing is collected except as the retention rules say.
