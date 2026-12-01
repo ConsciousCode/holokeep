@@ -211,9 +211,12 @@ works. This is what neither says.
   the DAG per block at all, later.
 - **Transactions** need only be as big as keeps states valid; batch for
   performance, not by reflex.
-- **History is a reference**: letting go of an anchor's past is always
-  explicit (`hk anchor forget --before`). No automatic retention or age
-  expiry unless asked.
+- **History is a reference**: *live* history, an anchor's past while the
+  anchor's still kept, is let go of only explicitly (`hk anchor forget
+  --before`). What's ruled out is dropping sets older than some fixed
+  time by itself: a causal hash chain keeps the whole history live. An
+  anchor nothing keeps any more may have its history collected with it
+  (the user's refinement, 2026-11-30).
 - **The mesh**: libp2p with a private network key and a daemon owning
   the network; the CLI opens SQLite directly and asks the daemon over a
   Unix socket. Need-driven exchange (adverts of under-replicated blocks,
@@ -374,16 +377,32 @@ there can't really be a main volume"):
 - **A repo with no `config.toml` is given one** on opening
   (`config::DEFAULT_FILE`, `"50%"`), if the directory's this account's;
   a file there is never rewritten, so ender's still needs the line.
-- **Pending, the user's model**: structure blocks are blocks of known
-  shape, kept as rows and rehydrated as needed, so every volume indexes
-  what it holds; the shard and database kinds are one *hosted* volume
-  type of two stores, and the main index (claims, placement, holdings,
-  uses) is logically apart from the default volume even while it shares
-  `blocks.db`. Then structure can be placed by cost like leaves. In the
-  way of it now: `file_root`, `rehome` and the mount-point scan query
-  `unixfs_*` in `blocks.db` only, and claims are both a store and the
-  claim index. Structure never moves once placed (trim drops only
-  leaves). To be planned with the user before building.
+- **Pending, the user's model** (2026-11-30, refined in discussion):
+  - **Forms aren't indexes.** Table forms (UnixFS nodes as rows, dag-cbor
+    as JSONB, claims as rows) came from Nayuki's point that tables hold
+    well-known blocks more compactly than raw bytes: compression by
+    schema, open to any block of a shared shape. That they can be
+    queried is a side effect. Volumes need no index of their own.
+  - **The catalog is the one index**, rebuildable from the volumes,
+    on a disk that can fail like any other, often the one a volume's
+    on. Where a form's tables sit in the catalog's own database (the
+    default volume), the catalog can use them rather than keep the same
+    again. Elsewhere it needs what its queries need: links (`refs`), the
+    claim index (tags, keeps, heads, grants) apart from claim rows, and
+    whatever `file_root`, `rehome` and the mount-point scan read of
+    `unixfs_*` (those read `blocks.db` only now).
+  - **Claims move and are collected** like structure, by different
+    rules: a claim goes once everything it's about has been collected
+    everywhere (the user's first design; "never collected" came in
+    later). Sets go with their anchor once nothing keeps it; tombs only
+    after what they retract is gone everywhere, or it comes back;
+    grants, certificates and signatures with what they're about. More
+    copies of claims for recovering the index come from step 2's
+    `k_volume`, claims being tiny, not from a rule.
+  - **A superblock** on each volume, the user's idea: keys (sealed) and
+    what's needed to bring the node back from that volume alone.
+  - Structure never moves once placed (trim drops only leaves). To be
+    planned with the user before building.
 
 Next, step 2: `k_volume` and `k_node`, with a mesh scenario of a shared
 volume, and `hk volume replicate` folded into the balance; step 3,
