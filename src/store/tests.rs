@@ -2305,9 +2305,7 @@ fn volumes_are_attached_where_they_were_seen() {
         let mut router = Catalog::open_repo(&repo).expect("open");
         router.add_volume("backup", &backup).expect("add");
         router.put_block(&block, CidVersion::V1).expect("put");
-        // Both are on the scratch directory's disk, so replicating won't
-        // copy it there; another node's copy there is caught up with
-        assert_eq!(router.replicate(2).expect("replicate").copied, 0);
+        // Another node's copy there is caught up with
         let mut other = ShardStore::open(Db::memory().expect("db"), &backup).expect("other");
         other.threshold = None;
         other.put(&block).expect("copy");
@@ -2344,14 +2342,6 @@ fn volumes_on_one_disk_risk_it_together() {
     assert_eq!(shared.first().map(|(_, risks)| risks.clone()), Some(volume::risks_of(scratch.path())));
     assert!(router.add_volume("a", &scratch.path().join("c")).is_err());
     assert!(router.add_volume("again", &scratch.path().join("a")).is_err());
-
-    let block = raw(b"precious");
-    router.put_block(&block, CidVersion::V1).expect("put");
-    let report = router.replicate(3).expect("replicate");
-    assert_eq!((report.copied, report.short.len()), (1, 1));
-    assert_eq!(router.placements(block.cid().multihash()).expect("placements").len(), 2);
-    // It takes two failures to lose it already, nothing more to do
-    assert_eq!(router.replicate(2).expect("replicate").copied, 0);
 }
 
 #[test]
@@ -2362,7 +2352,7 @@ fn shared_volumes_are_caught_up_with() {
     a.add_volume("shared", &shared).expect("add");
     let (one, two) = (raw(b"one"), raw(b"two"));
     a.put_block(&one, CidVersion::V1).expect("put");
-    a.replicate(2).expect("replicate");
+    a.copy_to("shared", &[]).expect("copy");
 
     // Another node opening it learns what's there
     b.add_volume("shared", &shared).expect("add");
@@ -2371,7 +2361,7 @@ fn shared_volumes_are_caught_up_with() {
 
     // And what's added and removed since
     a.put_block(&two, CidVersion::V1).expect("put");
-    a.replicate(2).expect("replicate");
+    a.copy_to("shared", &[]).expect("copy");
     let shards = ShardStore::open(Db::memory().expect("db"), &shared).expect("shards");
     std::fs::remove_file(shards.path(one.cid().multihash())).expect("remove");
     assert_eq!(b.catch_up().expect("catch up"), (1, 1));
@@ -2390,8 +2380,8 @@ fn unreadable_blocks_are_short() {
     import_in_place(&mut router, &file);
     std::fs::write(&file, content(1000, 1)).expect("change");
     // The node is copied; the leaves, whose file changed, can't be
-    let report = router.replicate(2).expect("replicate");
-    assert_eq!((report.copied, report.short.len()), (1, 16));
+    let report = router.copy_to("backup", &[]).expect("copy");
+    assert_eq!((report.copied, report.unreadable.len()), (1, 16));
 }
 
 /// Set every shard directory's mtime, as if it was last written then.
@@ -2465,17 +2455,8 @@ fn said_risks_count() {
     let scratch = Scratch::new("volumes-said");
     let mut router = router();
     router.add_volume("a", &scratch.path().join("a")).expect("add");
-    let block = raw(b"precious");
-    router.put_block(&block, CidVersion::V1).expect("put");
-    assert_eq!(router.replicate(2).expect("replicate").copied, 1);
-
-    // The database and the copy are in one house after all, so one more
-    // copy, even on a's disk, helps
     router.add_risk("db", "home").expect("risk");
     router.add_risk("a", "home").expect("risk");
-    router.add_volume("b", &scratch.path().join("b")).expect("add");
-    let report = router.replicate(2).expect("replicate");
-    assert_eq!((report.copied, report.short.len()), (1, 0));
 
     // Said risks can be unsaid; found ones can't
     let found = volume::risks_of(scratch.path());
@@ -2621,20 +2602,6 @@ fn tags_go_where_what_they_tag_does() {
     b.catch_up().expect("catch up");
     assert_eq!(b.claims().expect("claims").tags(leaf.cid().multihash()).expect("tags"), Vec::<crate::model::Link>::new());
     assert_eq!(b.catch_up().expect("catch up"), (0, 0));
-}
-
-#[test]
-fn replicas_keep_dissolved_claims() {
-    let scratch = Scratch::new("volumes-replica-claims");
-    let (a, mut b) = (with_sqlite(&scratch, "shared.db"), router());
-    let block = raw(b"tagged");
-    a.put_block(&block, CidVersion::V1).expect("put");
-    a.tag(&link(&block), &tag("kept")).expect("tag");
-    let report = a.replicate(2).expect("replicate");
-    assert_eq!((report.copied, report.claims), (1, 1));
-    assert_eq!(a.replicate(2).expect("replicate").claims, 0);
-    b.add_sqlite_volume("shared", &scratch.path().join("shared.db")).expect("add");
-    assert_eq!(b.claims().expect("claims").tagged(tag("kept").multihash()).expect("tagged"), [link(&block)]);
 }
 
 /// A catalog whose user is `root`, signing as a device `root` certified.

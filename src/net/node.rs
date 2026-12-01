@@ -1707,6 +1707,7 @@ impl Node {
             group.report.freed = group.report.freed.saturating_add(report.freed);
             group.report.public = group.report.public.saturating_add(report.public);
             group.report.moved = group.report.moved.saturating_add(report.moved);
+            group.report.seconds = group.report.seconds.saturating_add(report.seconds);
         }
         if group.parts.is_empty()
             && let Some(group) = self.trim_groups.remove(&id)
@@ -2038,6 +2039,7 @@ impl Node {
             group.report.advertised = group.report.advertised.saturating_add(report.advertised);
             group.report.copied = group.report.copied.saturating_add(report.copied);
             group.report.short = group.report.short.saturating_add(report.short);
+            group.report.here = group.report.here.saturating_add(report.here);
         }
         if group.parts.is_empty()
             && let Some(group) = self.audit_groups.remove(&id)

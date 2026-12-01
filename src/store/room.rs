@@ -425,6 +425,80 @@ impl Catalog {
         Ok(None)
     }
 
+    /// A filesystem of this node's that another copy of a leaf could go
+    /// on, worth `value` to the node, being `size` bytes: the cheapest
+    /// that has room for it and costs no more than that with it, and
+    /// shares no filesystem or disk with any copy here, which all stay.
+    /// None for a leaf that's a range of a file kept in place, or one no
+    /// copy of is here.
+    pub fn second_for(&self, key: Key<'_>, size: u64, value: f64) -> Result<Option<usize>> {
+        let placed: Vec<usize> = self.placements(key)?.iter().map(|&(v, _)| v).collect();
+        if placed.is_empty() || self.placements(key)?.iter().any(|(_, form)| form == "offset") {
+            return Ok(None);
+        }
+        self.measure_if_stale()?;
+        for f in self.cheapest_for(size) {
+            let Some(filesystem) = self.filesystems.get(f) else {
+                continue;
+            };
+            if filesystem.fill().cost_with(size) > value {
+                break;
+            }
+            if placed.iter().any(|v| filesystem.volumes.contains(v)) {
+                continue;
+            }
+            let mut apart = true;
+            for &here in &filesystem.volumes {
+                for &held in &placed {
+                    apart &= !self.same_filesystem(here, held)?;
+                }
+            }
+            if apart {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Put another copy of a block on a filesystem of this node's, as
+    /// `second_for` found. Returns whether it's there.
+    pub fn copy_onto(&self, key: Key<'_>, f: usize) -> Result<bool> {
+        let (Some(block), Some(id)) = (self.readable(key)?, self.db.lookup(key)?) else {
+            return Ok(false);
+        };
+        self.db.atomically(|| {
+            let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
+                return Ok(false);
+            };
+            self.record(id, &placed)?;
+            Ok(true)
+        })
+    }
+
+    /// Let go of a block's copy on one of this node's own volumes, by its
+    /// label, as long as another's here. Returns whether it went.
+    pub fn drop_on(&self, key: Key<'_>, label: &[u8]) -> Result<bool> {
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(false);
+        };
+        let own = self.own_volumes();
+        let placed = self.placements(key)?;
+        let Some(placement) = placed.iter().find(|(v, _)| own.contains(v) && self.volumes.get(*v).is_some_and(|volume| volume.label().as_slice() == label)).cloned() else {
+            return Ok(false);
+        };
+        if placed.len() < 2 || placement.1 == "offset" {
+            return Ok(false);
+        }
+        self.db.atomically(|| {
+            let Some(bytes) = self.named(&placement)?.remove(key)? else {
+                return Ok(false);
+            };
+            self.gave(placement.0, bytes);
+            self.unrecord(id, placement.0)?;
+            Ok(true)
+        })
+    }
+
     /// Move a leaf's copies in this node's own volumes to a filesystem of
     /// its, as `cheaper_for` found: placed there first, then let go of
     /// where they were. Returns whether it moved.

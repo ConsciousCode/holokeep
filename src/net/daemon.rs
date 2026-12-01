@@ -352,7 +352,7 @@ pub fn audit(place: &Place, copies: Option<usize>) -> Result<Option<Report>> {
         let mut words = line.split_whitespace();
         if words.next() == Some("audited") {
             let mut number = || words.next().and_then(|n| n.parse().ok()).unwrap_or_default();
-            report = Some(Report { advertised: number(), copied: number(), short: number() });
+            report = Some(Report { advertised: number(), copied: number(), short: number(), here: number() });
         } else if line.starts_with("unknown command") {
             return Err(Error::Invalid("the running node is older than this hk: restart `hk node run`".into()));
         } else if let Some(e) = line.strip_prefix("error: ") {
@@ -458,7 +458,7 @@ pub fn trim(place: &Place) -> Result<Option<super::trim::Report>> {
         let mut words = line.split_whitespace();
         if words.next() == Some("trimmed") {
             let mut number = || words.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_default();
-            let (considered, dropped, freed, handed, public, moved) = (number(), number(), number(), number(), number(), number());
+            let (considered, dropped, freed, handed, public, moved, seconds) = (number(), number(), number(), number(), number(), number(), number());
             return Ok(Some(super::trim::Report {
                 considered: usize::try_from(considered).unwrap_or_default(),
                 dropped: usize::try_from(dropped).unwrap_or_default(),
@@ -466,6 +466,7 @@ pub fn trim(place: &Place) -> Result<Option<super::trim::Report>> {
                 freed,
                 public: usize::try_from(public).unwrap_or_default(),
                 moved: usize::try_from(moved).unwrap_or_default(),
+                seconds: usize::try_from(seconds).unwrap_or_default(),
             }));
         }
         if line.starts_with("unknown command") {
@@ -1173,15 +1174,15 @@ impl Waiting {
                 // The trickle's ticks are worth hearing of only when they do
                 // something
                 if report.copied > 0 || self.auditing.contains_key(&id) {
-                    eprintln!("audited: {} advertised, {} copied, {} short", report.advertised, report.copied, report.short);
+                    eprintln!("audited: {} advertised, {} copied, {} short, {} copied again here", report.advertised, report.copied, report.short, report.here);
                 }
-                (self.auditing.remove(&id), format!("audited {} {} {}\n", report.advertised, report.copied, report.short))
+                (self.auditing.remove(&id), format!("audited {} {} {} {}\n", report.advertised, report.copied, report.short, report.here))
             },
             Event::Trimmed { id, report } => {
-                if report.dropped > 0 || report.moved > 0 || self.trimming.contains_key(&id) {
-                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed, {} held for the public, {} moved to another volume here", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed), report.public, report.moved);
+                if report.dropped > 0 || report.moved > 0 || report.seconds > 0 || self.trimming.contains_key(&id) {
+                    eprintln!("trimmed: {} considered, {} let go of ({} handed off), {} freed, {} held for the public, {} moved to another volume here, {} second copies here let go of", report.considered, report.dropped, report.handed, crate::health::bytes(report.freed), report.public, report.moved, report.seconds);
                 }
-                (self.trimming.remove(&id), format!("trimmed {} {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public, report.moved))
+                (self.trimming.remove(&id), format!("trimmed {} {} {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public, report.moved, report.seconds))
             },
             Event::Checked { id, known } => (self.checking.remove(&id), checked(&known)),
             Event::Fetched { id, .. } if self.for_amino.contains_key(&id) => {

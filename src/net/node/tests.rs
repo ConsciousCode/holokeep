@@ -529,7 +529,7 @@ async fn audited(nodes: &mut [&mut Node], audits: &[(usize, AuditId)]) -> Vec<Re
 }
 
 fn report(advertised: usize, copied: usize, short: usize) -> Report {
-    Report { advertised, copied, short }
+    Report { advertised, copied, short, here: 0 }
 }
 
 /// Three members, all connected.
@@ -1233,6 +1233,36 @@ async fn a_copy_dear_where_it_is_moves_to_a_cheaper_volume_here() {
     assert_eq!(a.catalog().store_of(leaf.cid().multihash()).expect("store").as_deref(), Some("flatfs"));
     assert_eq!(a.catalog().get_block(&leaf.cid().clone().into()).expect("get").as_ref(), Some(leaf));
     assert!(!has(&b, leaf));
+}
+
+#[tokio::test]
+async fn a_node_no_member_will_take_a_copy_from_settles_for_another_disk() {
+    use crate::config::Capacity::Bytes;
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    let leaf = &blocks[2];
+    // b's full, so no copy's worth its space there; a has a second volume,
+    // on a disk, where its own are in memory
+    capacity(&mut b, 1);
+    let scratch = crate::testutil::Scratch::new("node-second");
+    a.catalog_mut().add_volume("usb", &scratch.path().join("usb")).expect("add");
+    let roomy = crate::store::Capacities { own: Some(Bytes(1 << 30)), volumes: [("usb".to_owned(), Bytes(1 << 30))].into() };
+    a.load_volumes(&roomy).expect("load");
+    let id = a.audit(2).expect("audit");
+    let reports = audited(&mut [&mut a, &mut b], &[(0, id)]).await;
+    assert!(reports[0].here > 0, "{reports:?}");
+    assert!(!has(&b, leaf));
+    let forms: Vec<String> = a.catalog().placements(leaf.cid().multihash()).expect("placements").into_iter().map(|(_, form)| form).collect();
+    assert_eq!(forms.len(), 2, "two copies here: {forms:?}");
+
+    // Once that disk's full, its copy's worth less than its space, and
+    // goes alone, without asking anyone: the node keeps its other
+    let cramped = crate::store::Capacities { volumes: [("usb".to_owned(), Bytes(1))].into(), ..roomy };
+    a.load_volumes(&cramped).expect("load");
+    let id = a.trim(2, &keys(std::slice::from_ref(leaf)), false).expect("trim");
+    let reports = trimmed(&mut [&mut a, &mut b], &[(0, id)]).await;
+    assert_eq!((reports[0].seconds, reports[0].dropped), (1, 0), "{reports:?}");
+    assert_eq!(a.catalog().placements(leaf.cid().multihash()).expect("placements").len(), 1);
+    assert_eq!(a.catalog().get_block(&leaf.cid().clone().into()).expect("get").as_ref(), Some(leaf));
 }
 
 /// Have a node keep at most this much on its own volumes.

@@ -160,3 +160,32 @@ fn the_publics_share_is_of_every_capacity_together() {
     router.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
     assert_eq!(router.public_fill(0.1).expect("fill"), Some(crate::balance::Fill { stored: 0, capacity: 200 }));
 }
+
+#[test]
+fn a_second_copy_goes_on_another_disk_and_can_go_again() {
+    let scratch = Scratch::new("room-second");
+    let mut router = router();
+    // Two directories on the scratch directory's disk, and a database in
+    // memory, on none
+    router.add_volume("a", &scratch.path().join("a")).expect("add");
+    router.add_volume("b", &scratch.path().join("b")).expect("add");
+    router.load_volumes(&capacities(Some(1000), &[("a", 1000), ("b", 1000)]));
+    let leaf = raw(b"precious");
+    put(&router, &leaf);
+    let key = leaf.cid().multihash();
+    let first = on(&router, &leaf);
+    assert_eq!(first.len(), 1);
+    let f = router.second_for(key, 8, 1.0).expect("second").expect("somewhere");
+    assert!(router.copy_onto(key, f).expect("copy"));
+    let both = on(&router, &leaf);
+    assert_eq!(both.len(), 2, "{both:?}");
+    // Not a third: what's left shares a disk with a copy, a and b
+    assert_eq!(router.second_for(key, 8, 1.0).expect("second"), None);
+    // The second goes again, and none's worth its space at nothing
+    let second = both.iter().find(|name| !first.contains(name)).expect("second");
+    assert!(router.drop_on(key, &label(&router, second)).expect("drop"));
+    assert_eq!(on(&router, &leaf), first);
+    assert_eq!(router.second_for(key, 8, 0.0).expect("second"), None);
+    // And never the last copy
+    assert!(!router.drop_on(key, &label(&router, &first[0])).expect("drop"));
+}

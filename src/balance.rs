@@ -10,6 +10,13 @@
 //! the chance of losing its block, each copy being lost with the same
 //! chance `q`, weighted so that a block's `n`-th copy, `n` its
 //! `copies`, is worth 1: the `k`-th is worth `q^(k − n)`.
+//!
+//! Copies are counted twice (see `Counts`): by volume, against losing the
+//! bits, and by node, against losing access. A copy's worth is half what
+//! it adds to each count, so one on a new node and a new volume is worth
+//! `q^(k − n)` as above, a second copy on another disk of a node already
+//! holding the block half that, and with one volume to each node nothing
+//! changes. See the wiki's "Bits and access".
 
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +86,37 @@ pub fn value(k: usize, n: usize, q: f64) -> f64 {
     q.clamp(f64::MIN_POSITIVE, 1.0).powi(exponent)
 }
 
+/// How many copies a block has, counted twice: the volumes holding it,
+/// and the nodes that can reach a copy.
+///
+/// Its bits are lost only if each volume is, and any node can give it. A
+/// volume two nodes mount is one volume and two nodes; two disks of one
+/// node, two volumes and a node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Counts {
+    pub volumes: usize,
+    pub nodes: usize,
+}
+
+impl Counts {
+    /// With a copy more on a new node, on a new volume.
+    #[must_use]
+    pub const fn and_node(self) -> Self {
+        Self { volumes: self.volumes.saturating_add(1), nodes: self.nodes.saturating_add(1) }
+    }
+
+    /// With a copy more on another volume of a node already holding it.
+    #[must_use]
+    pub const fn and_volume(self) -> Self {
+        Self { volumes: self.volumes.saturating_add(1), nodes: self.nodes }
+    }
+
+    /// Whether there are at least as many of each as `other` has.
+    pub const fn covers(self, other: Self) -> bool {
+        self.volumes >= other.volumes && self.nodes >= other.nodes
+    }
+}
+
 /// What a block's copies are worth: `n` wanted, each lost with the
 /// chance `q`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,12 +135,20 @@ impl Worth {
     /// counts, such as a client's, whose own copies don't: all there is.
     pub const EVERYTHING: Self = Self { n: usize::MAX, q: PRIOR };
 
-    /// Whether a copy that makes it `k` is worth what space costs: a
-    /// copy's taken where it's worth as much, and goes only where it's
-    /// worth less, so a node whose fill isn't known, as at half full,
-    /// keeps a block's `n`-th copy and no more.
-    pub fn outweighs(self, k: usize, cost: f64) -> bool {
-        self.of(k) >= cost
+    /// What copies taking a block from `without` to `with` are worth:
+    /// half of what each count gains, each copy more by the copy that
+    /// makes it so.
+    pub fn adds(self, without: Counts, with: Counts) -> f64 {
+        let gain = |from: usize, to: usize| (from.saturating_add(1)..=to).map(|k| self.of(k)).sum::<f64>();
+        f64::midpoint(gain(without.volumes, with.volumes), gain(without.nodes, with.nodes))
+    }
+
+    /// Whether copies taking a block from `without` to `with` are worth
+    /// what space costs: a copy's taken where it's worth as much, and goes
+    /// only where it's worth less, so a node whose fill isn't known, as at
+    /// half full, keeps a block's `n`-th copy and no more.
+    pub fn outweighs(self, without: Counts, with: Counts, cost: f64) -> bool {
+        self.adds(without, with) >= cost
     }
 }
 
@@ -178,5 +224,21 @@ mod tests {
         let till = |v: f64| v / (1.0 + v);
         assert!((till(value(3, 2, q)) - 0.0909).abs() < 1e-3);
         assert!((till(value(2, 3, q)) - 0.909).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_copy_is_worth_half_what_it_adds_to_each_count() {
+        let worth = Worth { n: 2, q: 0.1 };
+        let one = Counts { volumes: 1, nodes: 1 };
+        // A new node on a new volume, as one copy was before
+        assert!((worth.adds(one, one.and_node()) - 1.0).abs() < 1e-12);
+        // Another disk of a node that holds it: the bits, not access
+        assert!((worth.adds(one, one.and_volume()) - 0.5).abs() < 1e-12);
+        // A node mounting a volume that holds it: access, not the bits
+        assert!((worth.adds(one, Counts { volumes: 1, nodes: 2 }) - 0.5).abs() < 1e-12);
+        // Nothing gained is worth nothing, and the first copy everything
+        assert!(worth.adds(one, one).abs() < f64::EPSILON);
+        assert!((worth.adds(Counts::default(), one) - 10.0).abs() < 1e-9);
+        assert!(Counts { volumes: 2, nodes: 1 }.covers(one) && !one.covers(Counts { volumes: 2, nodes: 1 }));
     }
 }

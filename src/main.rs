@@ -384,12 +384,6 @@ enum VolumeCommand {
     },
     /// List the volumes the repo knows of, attached or not
     Ls,
-    /// Copy blocks until it would take this many failures to lose each,
-    /// counting volumes' risks, where attached volumes allow
-    Replicate {
-        #[arg(short, long, default_value_t = 2)]
-        copies: usize,
-    },
     /// Say what volumes risk together, beyond the disks and machines
     /// found: a building, a person, a cloud account
     #[command(subcommand)]
@@ -2268,7 +2262,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         NodeCommand::ScanLost => drop(daemon::ask(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?),
         NodeCommand::Trim => {
             let report = daemon::trim(place)?.context("this node isn't running: start `hk node run`")?;
-            out!("let go of {} of {} spare blocks, freeing {}; {} held for the public; {} moved to another volume here", report.dropped, report.considered, health::bytes(report.freed), report.public, report.moved);
+            out!("let go of {} of {} spare blocks, freeing {}; {} held for the public; {} moved to another volume here; {} second copies here let go of", report.dropped, report.considered, health::bytes(report.freed), report.public, report.moved, report.seconds);
         },
         NodeCommand::Amino { peers } => {
             for line in &daemon::ask(place, if peers { "amino peers" } else { "amino" })?.context("this node isn't running: start `hk node run`")? {
@@ -2291,7 +2285,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         },
         NodeCommand::Audit { copies } => {
             let report = daemon::audit(place, copies)?.context("this node isn't running: start `hk node run`")?;
-            out!("advertised {}, copied {}", report.advertised, report.copied);
+            out!("advertised {}, copied {}, copied again here {}", report.advertised, report.copied, report.here);
             if report.short > 0 {
                 eprintln!("{} blocks are still short, with no connected member to raise them", report.short);
             }
@@ -2614,13 +2608,6 @@ fn volume(mut repo: Catalog, command: VolumeCommand) -> anyhow::Result<()> {
                 let path = volume.path.map(|path| path.display().to_string()).unwrap_or_default();
                 let state = if volume.attached { "attached" } else { "detached" };
                 out!("{}\t{}\t{label}\t{state}\t{}\t{path}", volume.name, volume.kind, volume.blocks);
-            }
-        },
-        VolumeCommand::Replicate { copies } => {
-            let report = repo.batch(|repo| repo.replicate(copies))?;
-            out!("copied {} blocks and {} dissolved claims", report.copied, report.claims);
-            if !report.short.is_empty() {
-                eprintln!("{} blocks would take fewer than {copies} failures to lose; attach volumes which risk less in common", report.short.len());
             }
         },
         VolumeCommand::Risk(RiskCommand::Add { name, risks }) => {

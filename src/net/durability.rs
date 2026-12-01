@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use sha2::Digest as _;
 
-use crate::balance::{self, Scales, Worth};
+use crate::balance::{self, Counts, Scales, Worth};
 use crate::block::{Block, IDENTITY};
 use crate::cid::{BaseCid, Cid, CidRef};
 use crate::model::Link;
@@ -464,28 +464,37 @@ pub fn first_holder<'a>(key: &[u8], holders: impl IntoIterator<Item = &'a PeerId
     holders.into_iter().max_by(|a, b| score(key, a, 1.0).total_cmp(&score(key, b, 1.0))).copied()
 }
 
-/// How many copies of a block these holders' make: one for each holder
-/// with a copy, but a volume two share, as a NAS both mount, only once.
+/// How many copies of a block these holders' make, counted twice: the
+/// volumes holding it, a volume two share, as a NAS both mount, once;
+/// and the holders with a copy, each of which can reach it.
 ///
-/// What risks copies share isn't counted: which of a node's volumes a
-/// copy's on is for placement here, not for the balance, and a risk every
-/// member shares, a mount source say, would make every copy past the first
-/// worth nothing, though each guards against its own volume failing.
-pub(crate) fn holders<'a>(holdings: impl IntoIterator<Item = &'a [Replica]>) -> usize {
+/// What risks copies share isn't counted: a risk every member shares, a
+/// mount source say, would make every copy past the first worth nothing,
+/// though each guards against its own volume failing. Risks keep two
+/// copies of a node's off one disk, which is placement's.
+pub(crate) fn counts<'a>(holdings: impl IntoIterator<Item = &'a [Replica]>) -> Counts {
     let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
-    holdings.into_iter().filter(|replicas| replicas.iter().filter(|replica| seen.insert(replica.label.as_slice())).count() > 0).count()
+    let mut nodes = 0usize;
+    for replicas in holdings {
+        if !replicas.is_empty() {
+            nodes = nodes.saturating_add(1);
+        }
+        seen.extend(replicas.iter().map(|replica| replica.label.as_slice()));
+    }
+    Counts { volumes: seen.len(), nodes }
 }
 
-/// Where to send a block of `size` bytes, of which `now` copies are held,
-/// none by these members.
+/// Where to send a block of `size` bytes, of which there are `now`
+/// copies, none held by these members, so a copy sent adds a node and a
+/// volume.
 ///
 /// Of the members whose copy would be worth more than space would cost
 /// them with it and what's been sent them already (`sent`), the one with
 /// the highest rendezvous score, weighted by `1 / cost`, so emptier
 /// members win in proportion. One without room for it isn't sent it: it
 /// would only refuse it.
-pub fn choose<'a>(key: &[u8], now: usize, offers: impl IntoIterator<Item = (&'a PeerId, &'a Offer)>, worth: Worth, size: u64, sent: &BTreeMap<PeerId, u64>) -> Option<PeerId> {
-    let with = now.saturating_add(1);
+pub fn choose<'a>(key: &[u8], now: Counts, offers: impl IntoIterator<Item = (&'a PeerId, &'a Offer)>, worth: Worth, size: u64, sent: &BTreeMap<PeerId, u64>) -> Option<PeerId> {
+    let with = now.and_node();
     offers
         .into_iter()
         .filter_map(|(peer, offer)| {
@@ -494,7 +503,7 @@ pub fn choose<'a>(key: &[u8], now: usize, offers: impl IntoIterator<Item = (&'a 
                 return None;
             }
             let cost = balance::cost(offer.fill, more);
-            worth.outweighs(with, cost).then(|| (*peer, balance::weight(cost)))
+            worth.outweighs(now, with, cost).then(|| (*peer, balance::weight(cost)))
         })
         .max_by(|(a, wa), (b, wb)| score(key, a, *wa).total_cmp(&score(key, b, *wb)))
         .map(|(peer, _)| peer)
@@ -621,6 +630,9 @@ pub struct Report {
     pub advertised: usize,
     /// Copies sent and kept.
     pub copied: usize,
+    /// Second copies made here, on another of this node's volumes, of
+    /// what no member would take.
+    pub here: usize,
     /// Blocks still short, with no member to raise them.
     pub short: usize,
 }
@@ -637,16 +649,31 @@ struct Holding {
 }
 
 impl Holding {
-    /// Whether a copy more, making it `k + 1` copies, is worth what
-    /// space costs a member.
-    fn wants(&self, k: usize, cost: f64) -> bool {
-        self.worth.map_or(k == 0, |worth| worth.outweighs(k.saturating_add(1), cost))
+    /// Whether a copy more on another member is worth what space costs
+    /// it.
+    fn wants(&self, now: Counts, cost: f64) -> bool {
+        self.worth.map_or(now.nodes == 0, |worth| worth.outweighs(now, now.and_node(), cost))
     }
 
-    /// Whether it's short of the copies it wants, with `k`.
-    fn short(&self, k: usize) -> bool {
-        k < self.worth.map_or(1, |worth| worth.n)
+    /// Whether it's short of the copies it wants, of either count.
+    fn short(&self, now: Counts) -> bool {
+        now.volumes.min(now.nodes) < self.worth.map_or(1, |worth| worth.n)
     }
+}
+
+/// Settle for a second copy of a block here, on another of this node's
+/// volumes, if one's worth what space costs there: what it adds to the
+/// volumes holding the block, as the node holding it is counted already.
+/// Returns whether one was made.
+fn settle_here(catalog: &Catalog, key: Key<'_>, worth: Option<Worth>, now: Counts) -> Result<bool> {
+    let Some(worth) = worth.filter(|_| now.nodes > 0) else {
+        return Ok(false);
+    };
+    let size = catalog.held_size(key)?.unwrap_or_default();
+    let Some(f) = catalog.second_for(key, size, worth.adds(now, now.and_volume()))? else {
+        return Ok(false);
+    };
+    Ok(catalog.copy_onto(key, f)?)
 }
 
 /// Pushes to send: to whom, what, and the blocks' multihashes.
@@ -713,8 +740,13 @@ impl Audit {
                     holding.holders.entry(peer).or_default().push(replica);
                 }
             }
-            let have = holders(std::iter::once(ours.as_slice()).chain(holding.holders.values().map(Vec::as_slice)));
+            let have = counts(std::iter::once(ours.as_slice()).chain(holding.holders.values().map(Vec::as_slice)));
             if !holding.wants(have, scales.cost) && !sightings.stale(key.as_ref())? {
+                // No member would take one, so it settles for another disk
+                // here, if that's worth its space
+                if own && !ours.is_empty() && settle_here(catalog, key.as_ref(), holding.worth, have)? {
+                    audit.report.here = audit.report.here.saturating_add(1);
+                }
                 continue;
             }
             let bytes = key.to_bytes();
@@ -852,7 +884,7 @@ impl Audit {
         let mut targets: BTreeMap<PeerId, Vec<Vec<u8>>> = BTreeMap::new();
         let mut settled = Vec::new();
         for (key, holding) in &mut self.blocks {
-            let now = holders(holding.holders.values().map(Vec::as_slice));
+            let now = counts(holding.holders.values().map(Vec::as_slice));
             if !holding.wants(now, f64::NEG_INFINITY) {
                 settled.push(key.clone());
                 continue;
@@ -866,7 +898,14 @@ impl Audit {
             let offers = self.offers.iter().filter(|(peer, _)| !holding.holders.contains_key(peer) && !holding.passed.contains(peer));
             let size = decode(key).ok().map(|key| catalog.held_size(key.as_ref())).transpose()?.flatten().unwrap_or_default();
             let Some(target) = choose(key, now, offers, holding.worth.unwrap_or(Worth::EVERYTHING), size, &self.sent) else {
-                if holding.short(now) {
+                // No member takes it, so it settles for another disk here
+                if holding.holders.get(&self.me).is_some_and(|ours| !ours.is_empty())
+                    && let Ok(multihash) = decode(key)
+                    && settle_here(catalog, multihash.as_ref(), holding.worth, now)?
+                {
+                    self.report.here = self.report.here.saturating_add(1);
+                }
+                else if holding.short(now) {
                     self.report.short = self.report.short.saturating_add(1);
                 }
                 settled.push(key.clone());
@@ -1008,8 +1047,13 @@ mod tests {
 
     const TWO: Worth = Worth { n: 2, q: 0.1 };
 
+    /// `k` copies, one to a node.
+    const fn each(k: usize) -> Counts {
+        Counts { volumes: k, nodes: k }
+    }
+
     fn pick<'a>(key: &[u8], now: usize, offers: impl IntoIterator<Item = (&'a PeerId, &'a Offer)>, worth: Worth) -> Option<PeerId> {
-        choose(key, now, offers, worth, 10, &BTreeMap::new())
+        choose(key, each(now), offers, worth, 10, &BTreeMap::new())
     }
 
     #[test]
@@ -1036,20 +1080,20 @@ mod tests {
         assert_eq!(pick(&[0], 2, &at(100), TWO), None, "past it, counting the block");
         // What's sent already counts
         let sent = BTreeMap::from([(a, 40)]);
-        assert_eq!(choose(&[0], 2, &at(50), TWO, 10, &sent), None);
+        assert_eq!(choose(&[0], each(2), &at(50), TWO, 10, &sent), None);
         // A client's wants a member's copy wherever there's room
         assert_eq!(pick(&[0], 0, &at(990), Worth::EVERYTHING), Some(a));
     }
 
     #[test]
-    fn copies_are_one_a_holder_and_a_shared_volume_one() {
+    fn copies_are_counted_by_volume_and_by_node() {
         let (one, two, three) = ([replica(1, &["volume:1"])], [replica(2, &["volume:2", "overlay:overlay"])], [replica(3, &["volume:3", "overlay:overlay"])]);
-        assert_eq!(holders([one.as_slice(), two.as_slice(), three.as_slice()]), 3, "a risk they share is no matter");
+        assert_eq!(counts([one.as_slice(), two.as_slice(), three.as_slice()]), each(3), "a risk they share is no matter");
         let shared = [replica(1, &["volume:1"])];
-        assert_eq!(holders([one.as_slice(), shared.as_slice()]), 1, "two nodes mounting one volume");
-        assert_eq!(holders([one.as_slice(), &[]]), 1, "one that says it holds none");
+        assert_eq!(counts([one.as_slice(), shared.as_slice()]), Counts { volumes: 1, nodes: 2 }, "two nodes mounting one volume");
+        assert_eq!(counts([one.as_slice(), &[]]), each(1), "one that says it holds none");
         let both = [replica(1, &["volume:1"]), replica(4, &["volume:4"])];
-        assert_eq!(holders([both.as_slice(), two.as_slice()]), 2, "two volumes on one node are one copy");
+        assert_eq!(counts([both.as_slice(), two.as_slice()]), Counts { volumes: 3, nodes: 2 }, "two volumes on one node");
     }
 
     #[test]
@@ -1092,9 +1136,9 @@ mod tests {
             trickle.observe(&Report::default(), false);
         }
         assert_eq!(trickle.interval(), CALM);
-        trickle.observe(&Report { advertised: 3, copied: 0, short: 3 }, false);
+        trickle.observe(&Report { advertised: 3, copied: 0, short: 3, here: 0 }, false);
         assert_eq!(trickle.interval(), CALM, "what no one can raise is no reason to hurry");
-        trickle.observe(&Report { advertised: 3, copied: 1, short: 0 }, false);
+        trickle.observe(&Report { advertised: 3, copied: 1, short: 0, here: 0 }, false);
         assert_eq!(trickle.interval(), CALM / 2);
         trickle.observe(&Report::default(), true);
         assert_eq!(trickle.interval(), CALM / 4);

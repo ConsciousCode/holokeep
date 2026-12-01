@@ -568,17 +568,6 @@ pub struct VolumeInfo {
     pub blocks: u64,
 }
 
-/// What `replicate` did.
-#[derive(Debug, Default)]
-pub struct Replication {
-    /// Copies made.
-    pub copied: usize,
-    /// Blocks it would still take fewer failures than asked for to lose.
-    pub short: Vec<Multihash>,
-    /// Dissolved claims copied, which aren't blocks.
-    pub claims: usize,
-}
-
 /// A file or directory imported in place, mounted on an anchor which is
 /// set to whatever it was last imported as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2149,15 +2138,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// The risks of each volume a block's copies are on.
-    fn copy_risks(&self, id: Id) -> Result<Vec<Vec<String>>> {
-        let volumes: Vec<Id> = self.db.conn()
-            .prepare_cached("SELECT volume FROM blocks WHERE block = ?1")?
-            .query_map([id], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        volumes.into_iter().map(|volume| self.risks(volume)).collect()
-    }
-
     /// The catalog's database, for others to keep what concerns its blocks
     /// beside them.
     pub const fn db(&self) -> &Db {
@@ -2824,61 +2804,6 @@ impl Catalog {
     /// put with; or None if no copy can be read.
     pub fn read_block(&self, key: Key<'_>) -> Result<Option<Block>> {
         self.readable(key)
-    }
-
-    /// Copy every block until it would take at least `copies` failures to
-    /// lose it, as if it had that many copies sharing no risks, where
-    /// attached volumes allow. Each copy goes wherever adds most. Returns
-    /// how many copies were made, and the blocks still short of that.
-    pub fn replicate(&self, copies: usize) -> Result<Replication> {
-        let mut report = Replication::default();
-        for key in self.keys()? {
-            let Some(id) = self.db.lookup(key.as_ref())? else {
-                continue;
-            };
-            let mut held = self.copy_risks(id)?;
-            let mut tolerance = volume::tolerance(&held, copies);
-            if tolerance >= copies {
-                continue;
-            }
-            let Some(block) = self.readable(key.as_ref())? else {
-                report.short.push(key);
-                continue;
-            };
-            let mut tried: Vec<usize> = self.placements(key.as_ref())?.into_iter().map(|(v, _)| v).collect();
-            while tolerance < copies {
-                let mut best = None;
-                for (v, &volume) in self.ids.iter().enumerate() {
-                    if tried.contains(&v) {
-                        continue;
-                    }
-                    let risks = self.risks(volume)?;
-                    let with = volume::tolerance(&[held.as_slice(), std::slice::from_ref(&risks)].concat(), copies);
-                    if with > best.as_ref().map_or(tolerance, |&(_, t, _)| t) {
-                        best = Some((v, with, risks));
-                    }
-                }
-                let Some((v, with, risks)) = best else {
-                    break;
-                };
-                tried.push(v);
-                if self.copy_into(v, id, &block)? {
-                    held.push(risks);
-                    tolerance = with;
-                    report.copied = report.copied.saturating_add(1);
-                }
-            }
-            if tolerance < copies {
-                report.short.push(key);
-            }
-        }
-        // Dissolved claims aren't blocks, so they've no copies to count;
-        // they're small, so every database volume keeps them all
-        let dissolved = self.claims.as_ref().map_or_else(|| Ok(Vec::new()), |claims| claims.dissolved())?;
-        for v in 0..self.volumes.len() {
-            report.claims = report.claims.saturating_add(self.copy_dissolved(v, &dissolved)?);
-        }
-        Ok(report)
     }
 
     /// Copy blocks to a volume, wherever it is: those under the roots, or

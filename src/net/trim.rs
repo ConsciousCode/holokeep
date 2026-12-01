@@ -7,8 +7,8 @@
 //! Which blocks should live at all is for claims to say (keeps and
 //! tombs).
 //!
-//! A copy here is worth what it adds to its block's copies, one for each
-//! member holding one, weighed as `balance` says, and what it's used here
+//! A copy here is worth what it adds to its block's copies, counted by
+//! volume and by node, weighed as `balance` says, and what it's used here
 //! (`store::uses`), which doesn't fall however many copies there are, so
 //! what's used is kept as a cache. Space costs the odds of the
 //! filesystem it's on being full, the copy included (see `store::room`);
@@ -16,7 +16,10 @@
 //! volume of this node's where it's worth its space, no copy added.
 //! So there's no line at which trimming starts: as a node fills, the
 //! copies past what blocks want go first, then more, but never the last
-//! copy of anything.
+//! copy of anything. A second copy here, on another of this node's
+//! volumes, is weighed apart, by what it adds to the volumes alone, and
+//! let go of without asking anyone once it's worth less than its space,
+//! since the node keeps its other.
 //!
 //! A share of the capacity, `cooperative`, is the public's: what Amino's
 //! peers ask for (see the wiki's "Cooperation"). A leaf whose copy here
@@ -64,11 +67,11 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 use crate::multihash::Multihash;
-use crate::balance::{Scales, Worth};
+use crate::balance::{Counts, Scales, Worth};
 use crate::store::uses::Values;
 use crate::store::{BlockIndex as _, Catalog, Offer, Replica};
 
-use super::durability::{Kept, Sightings, choose, holders, offered, score};
+use super::durability::{Kept, Sightings, choose, counts, offered, score};
 use super::mesh::Result;
 
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/holokeep/trim/1.0.0");
@@ -151,6 +154,8 @@ pub struct Report {
     pub public: usize,
     /// Leaves moved to a volume of this node's they're worth more on.
     pub moved: usize,
+    /// Second copies here let go of, the node keeping its other.
+    pub seconds: usize,
 }
 
 /// A block this node means to let go of.
@@ -172,7 +177,7 @@ struct Candidate {
     used: Values,
     /// The member it's handed to, and how many copies there were before,
     /// which there must be once that member's kept it.
-    to: Option<(PeerId, usize)>,
+    to: Option<(PeerId, Counts)>,
 }
 
 impl Candidate {
@@ -188,20 +193,20 @@ impl Candidate {
     /// What the copies here are worth to this node: what they add to its
     /// copies, and what it's used here.
     fn value(&self) -> f64 {
-        self.worth.map_or(0.0, |worth| worth_here(worth, self.without(), self.now())) + self.used.here
+        self.worth.map_or(0.0, |worth| worth.adds(self.without(), self.now())) + self.used.here
     }
 
-    /// How many copies there are with those here: this node's one, and
+    /// How many copies there are with those here: this node's, and
     /// members' as they've said.
-    fn now(&self) -> usize {
+    fn now(&self) -> Counts {
         let here: Vec<Replica> = self.mine.iter().chain(&self.staying).cloned().collect();
-        holders(std::iter::once(here.as_slice()).chain(self.granted.values().map(Vec::as_slice)))
+        counts(std::iter::once(here.as_slice()).chain(self.granted.values().map(Vec::as_slice)))
     }
 
     /// How many there would be without them: this node's still, if it
     /// holds one on a volume that stays.
-    fn without(&self) -> usize {
-        holders(std::iter::once(self.staying.as_slice()).chain(self.granted.values().map(Vec::as_slice)))
+    fn without(&self) -> Counts {
+        counts(std::iter::once(self.staying.as_slice()).chain(self.granted.values().map(Vec::as_slice)))
     }
 
     /// Whether the copies here are worth their space to this node, `cost`:
@@ -224,19 +229,51 @@ impl Candidate {
     /// Whether it can go now: another copy's left, or it's the public's
     /// alone, which no one's to lose.
     fn spare(&self) -> bool {
-        self.enough(1) || self.worth.is_none()
+        self.without().volumes > 0 || self.worth.is_none()
     }
 
-    /// Whether what's left would be `copies` copies.
-    fn enough(&self, copies: usize) -> bool {
-        self.without() >= copies
+    /// Whether what's left would be as many copies as `copies`, of each
+    /// count.
+    fn enough(&self, copies: Counts) -> bool {
+        self.without().covers(copies)
     }
 }
 
-/// What the copies here are worth, taking a block from `without` copies
-/// to `with`: each one more, the copy that makes it so.
-fn worth_here(worth: Worth, without: usize, with: usize) -> f64 {
-    (without.saturating_add(1)..=with).map(|k| worth.of(k)).sum()
+/// Let go of a second copy of a block here, of those on this node's own
+/// volumes, `mine`, if the dearest is worth less than its space: what it
+/// adds to the volumes holding the block, the node holding another. Its
+/// replica goes from `mine`. Returns whether it went.
+fn thin(catalog: &Catalog, key: crate::store::Key<'_>, mine: &mut Vec<Replica>, staying: &[Replica], sighted: &BTreeMap<PeerId, Vec<Replica>>, worth: Option<Worth>) -> Result<bool> {
+    let Some(worth) = worth.filter(|_| mine.len() > 1) else {
+        return Ok(false);
+    };
+    let mut dearest: Option<(usize, f64)> = None;
+    for (i, replica) in mine.iter().enumerate() {
+        let cost = catalog.copy_cost(std::slice::from_ref(&replica.label))?.unwrap_or_default();
+        if dearest.is_none_or(|(_, most)| cost > most) {
+            dearest = Some((i, cost));
+        }
+    }
+    let Some((i, cost)) = dearest else {
+        return Ok(false);
+    };
+    let holding = |here: &[Replica]| {
+        let here: Vec<Replica> = here.iter().chain(staying).cloned().collect();
+        counts(std::iter::once(here.as_slice()).chain(sighted.values().map(Vec::as_slice)))
+    };
+    let now = holding(mine);
+    let others: Vec<Replica> = mine.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, replica)| replica.clone()).collect();
+    if worth.adds(holding(&others), now) >= cost {
+        return Ok(false);
+    }
+    let Some(label) = mine.get(i).map(|replica| replica.label.clone()) else {
+        return Ok(false);
+    };
+    if !catalog.drop_on(key, &label)? {
+        return Ok(false);
+    }
+    *mine = others;
+    Ok(true)
 }
 
 /// What space costs here: the node's own copies, and the public's.
@@ -303,18 +340,27 @@ impl Trim {
             } else {
                 continue;
             };
-            let (mine, staying): (Vec<Replica>, Vec<Replica>) = catalog.replicas(key.as_ref())?.into_iter().partition(|replica| own.contains(&replica.label));
+            let mut sighted: BTreeMap<PeerId, Vec<Replica>> = BTreeMap::new();
+            for (peer, replica) in sightings.of(key.as_ref())? {
+                if peers.contains(&peer) {
+                    sighted.entry(peer).or_default().push(replica);
+                }
+            }
+            let (mut mine, staying): (Vec<Replica>, Vec<Replica>) = catalog.replicas(key.as_ref())?.into_iter().partition(|replica| own.contains(&replica.label));
+            if worth.is_some() && thin(catalog, key.as_ref(), &mut mine, &staying, &sighted, worth)? {
+                trim.report.seconds = trim.report.seconds.saturating_add(1);
+            }
             let labels: Vec<Vec<u8>> = mine.iter().map(|replica| replica.label.clone()).collect();
             let cost = catalog.copy_cost(&labels)?.unwrap_or(scales.cost);
-            let sighted: Vec<Replica> = sightings.of(key.as_ref())?.into_iter().filter(|(peer, _)| peers.contains(peer)).map(|(_, replica)| replica).collect();
             // As sightings have it, till members say
-            let mut seen = Candidate::new(mine, staying.iter().chain(&sighted).cloned().collect(), worth, cost, used);
+            let mut seen = Candidate::new(mine, staying.clone(), worth, cost, used);
+            seen.granted = sighted;
             let costs = seen.costs(public);
             let public = seen.public(costs);
             catalog.mark_public(key.as_ref(), public)?;
             trim.report.public = trim.report.public.saturating_add(usize::from(public));
             if seen.goes(costs) && (hand_off || moving || seen.spare()) {
-                seen.staying = staying;
+                seen.granted = BTreeMap::new();
                 trim.candidates.insert(bytes, seen);
             }
         }
@@ -411,7 +457,7 @@ impl Trim {
             // One that holds none makes up for the copy here; what's the
             // public's alone is never pushed
             let (before, without) = (candidate.now(), candidate.without());
-            if let Some(worth) = candidate.worth.filter(|_| self.hand_off && handing < HANDING && without < before) {
+            if let Some(worth) = candidate.worth.filter(|_| self.hand_off && handing < HANDING && !without.covers(before)) {
                 let size = catalog.held_size(multihash.as_ref())?.unwrap_or_default();
                 let offers = self.offers.iter().filter(|(peer, _)| !candidate.granted.contains_key(*peer));
                 if let Some(to) = choose(key, without, offers, worth, size, &sent) {
@@ -513,13 +559,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copies_here_are_worth_each_failure_they_add() {
+    fn copies_here_are_worth_what_they_add_to_each_count() {
         let worth = Worth { n: 2, q: 0.1 };
-        assert!(worth_here(worth, 2, 2).abs() < f64::EPSILON, "adding nothing, worth nothing");
-        assert!((worth_here(worth, 1, 2) - 1.0).abs() < 1e-12);
-        assert!((worth_here(worth, 2, 3) - 0.1).abs() < 1e-12);
-        assert!((worth_here(worth, 0, 1) - 10.0).abs() < 1e-9, "the last copy");
-        assert!((worth_here(worth, 1, 3) - 1.1).abs() < 1e-12, "two volumes here, each a failure");
+        let replica = |label: u8| Replica { label: vec![label], risks: Vec::new() };
+        let elsewhere = BTreeMap::from([(PeerId::random(), vec![replica(9)])]);
+        let candidate = |mine: Vec<Replica>| Candidate { granted: elsewhere.clone(), ..Candidate::new(mine, Vec::new(), Some(worth), 1.0, Values::default()) };
+        // One copy here, one elsewhere: the second of each count
+        assert!((candidate(vec![replica(1)]).value() - 1.0).abs() < 1e-12);
+        // Two disks here: the node's one, and both volumes
+        assert!((candidate(vec![replica(1), replica(2)]).value() - 1.05).abs() < 1e-12);
+        // The last copy
+        let alone = Candidate::new(vec![replica(1)], Vec::new(), Some(worth), 1.0, Values::default());
+        assert!((alone.value() - 10.0).abs() < 1e-9);
+        assert!(!alone.spare() && candidate(vec![replica(1)]).spare());
     }
 
     #[test]

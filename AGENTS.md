@@ -422,6 +422,17 @@ there can't really be a main volume"):
   - Structure never moves once placed (trim drops only leaves). To be
     planned with the user before building.
 
-Next, step 2: `k_volume` and `k_node`, with a mesh scenario of a shared
-volume, and `hk volume replicate` folded into the balance; step 3,
-`q_node` measured from sightings.
+Step 2 built (2026-11-30): `balance::Counts` (volumes, nodes), a copy
+worth *half* what it adds to each, the user's choice over the wiki's
+plain sum, so one disk a machine behaves exactly as before and `copies`
+keeps its meaning. `durability::counts` replaces `holders`. An audit that
+finds no member a copy's worth its space to settles for one here
+(`settle_here`: `second_for`, `copy_onto`, never on a filesystem or disk
+holding one); trim's `thin` lets a second copy here go alone once it's
+worth less than its filesystem's cost, asking no one. Trim's start used
+to fold sightings into this node's own holding, counting them as one
+copy; they're per member now. `hk volume replicate` is gone (the user's
+choice), and with it dissolved claims copied to every database volume;
+`hk volume copy` stays. Still to do: the mesh scenario of a shared
+volume (two machines mounting one Podman volume). Step 3, `q_node`
+measured from sightings.

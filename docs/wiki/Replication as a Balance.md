@@ -69,20 +69,33 @@ Similarly, a block with `n` = 3 keeps its 2nd copy until a node is 90.9% full.
 
 ### What counts as a copy
 
-Here, `k` is the number of **members** holding a copy. Each member counts once,
-however many of its volumes (storage locations) hold the block. A volume that two
-members share, such as a network storage device (NAS) that both mount, also counts
-only once.
+A copy is counted twice, once against each of two losses (see [[#Bits and
+access]]):
 
-Which of its volumes a node puts a copy on is the node's own placement (see
-[[#Choosing a volume]]). Whether a node should hold more than one copy is still to
-be worked out (see [[#Bits and access]] for a proposal).
-The risks that volumes share (see [[Replication and Retention#Risks]]) are meant
-for that decision, not for this one. Counting *tolerance* (how many risks must
-fail to lose a block) instead of members would bring risks into this calculation.
-Then a risk shared by every member, such as a common mount source, would make
-every copy after the first look worthless, even though each one still protects
-against the failure of its own volume.
+- `k_volume` is the number of **volumes** holding the block. A volume that two
+  members share, such as a network storage device (NAS) that both mount, counts
+  once.
+- `k_node` is the number of **nodes** that can reach a copy, each once, however
+  many of its volumes hold the block.
+
+A copy's value is half what it adds to each count:
+
+```
+v(copy) = ½ q^(k_volume − n)   if its volume doesn't hold the block yet
+        + ½ q^(k_node − n)     if its node can't reach the block yet
+```
+
+with `k_volume` and `k_node` counting the new copy. A copy on a new node and a
+new volume adds to both, so it's worth `q^(k − n)`, just as in the table above.
+While every node keeps one copy on one volume, the two counts are equal and
+nothing differs from counting members.
+
+The risks that volumes share (see [[Replication and Retention#Risks]]) aren't
+counted here. Counting *tolerance* (how many risks must fail to lose a block)
+instead would make a risk shared by every member, such as a common mount source,
+make every copy after the first look worthless, even though each one still
+protects against the failure of its own volume. Risks are for placement: a node
+never puts two copies on one disk.
 
 ## Failure rates
 
@@ -160,9 +173,8 @@ public leaf goes on whichever volume costs least, as any new leaf does.
 
 ## Bits and access
 
-**Proposed, not built.** This would replace counting members (see [[#What counts
-as a copy]]), now that nodes place copies on particular volumes (see
-[[#Choosing a volume]]).
+This replaced counting members (see [[#What counts as a copy]]), now that nodes
+place copies on particular volumes (see [[#Choosing a volume]]).
 
 A copy protects against two different losses:
 
@@ -176,25 +188,34 @@ Counting members mixes the two up. A cloud volume that two nodes mount is one
 copy of the bits but two ways to reach them. Two disks in one machine are two
 copies of the bits but only one way to reach them.
 
-So `k` would be two counts. `k_volume` is how many volumes hold the block, and
-`k_node` is how many nodes can reach a copy. A copy's value would be the sum of
-what it adds to each:
+So `k` is two counts. `k_volume` is how many volumes hold the block, and `k_node`
+is how many nodes can reach a copy. A copy's value is half the sum of what it adds
+to each:
 
 ```
-v(copy) = q_volume^(k_volume − n)   if its volume doesn't hold the block yet
-        + q_node^(k_node − n)       if its node can't reach the block yet
+v(copy) = ½ q_volume^(k_volume − n)   if its volume doesn't hold the block yet
+        + ½ q_node^(k_node − n)       if its node can't reach the block yet
 ```
 
-Here `k_volume` and `k_node` count the new copy too. There's no rule saying which
-kind of copy is preferred. The preference comes from the sum:
+Here `k_volume` and `k_node` count the new copy too. The halves keep `copies`
+meaning what it did: a copy that adds to both counts is worth what one copy was,
+so a mesh of machines with one disk each behaves exactly as before. There's no
+rule saying which kind of copy is preferred. The preference comes from the sum:
 
 - **A copy on a new node, on a new volume**, adds to both counts, so it's worth
   the most. A block gets these first, for as long as some node can afford one.
 - **A second copy on a node that already holds the block**, on another of its
-  disks, adds only to `k_volume`. It protects the bits but not access, so a block
-  settles for this when no other node will take it.
+  disks, adds only to `k_volume`, so it's worth half. It protects the bits but not
+  access, so a block settles for this when no other node will take it. An audit
+  that finds no member a copy would be worth its space to makes one here instead,
+  on the cheapest of the node's other filesystems where it's worth its space, and
+  never on a disk that already holds a copy. Trim weighs such a copy on its own,
+  by what it adds to `k_volume`, and lets it go without asking anyone once it's
+  worth less than its space, since the node keeps its other.
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
+
+For now both counts use one `q`, `copy-loss`; measuring `q_node` is next.
 
 ### Two failure rates
 
@@ -329,12 +350,8 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
 
 ## Not decided
 
-- **A second copy within a node**: when a node should hold a second copy, on
-  another of its disks. [[#Bits and access]] proposes an answer. A machine with
-  several disks would then behave somewhat like a mirrored array (RAID 1),
-  protecting against disk failures but not against loss of the machine. Whether
-  the risks volumes share (see [[Replication and Retention#Risks]]) should also
-  play a part is still open.
+- **Said risks**: a node keeps two copies off one disk, a risk it finds, but
+  risks you declare (a house, a cloud account) play no part in where copies go.
 - **Where a block is placed.** Rendezvous hashing could use, instead of the block
   itself, the thing the block was placed as part of (the file made by an `hk add`,
   or a fetched DAG), so that a file's leaves end up together. Since a block may be
