@@ -988,6 +988,9 @@ scenario_cache() {
 # the bits, two ways to reach it. What one puts there the other finds,
 # and a trim on the other, pressed for room there, never takes it, since
 # it's the first's copy too
+# How many blocks a node's catalog knows are on the shared volume
+shared_blocks() { sh_on "$1" "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'"; }
+
 scenario_shared_volume() {
     local cid sum before after
     podman volume create "$run-shared" >/dev/null
@@ -1002,25 +1005,27 @@ scenario_shared_volume() {
     cid=$(sh_on alpha 'head -c 100000 /dev/urandom > /tmp/f && hk add -q /tmp/f | tail -1')
     sum=$(sh_on alpha 'sha256sum < /tmp/f')
     on alpha hk volume copy shared "$cid" >/dev/null || fail "alpha couldn't copy to the shared volume"
-    before=$(sh_on alpha "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")
+    before=$(shared_blocks alpha)
     [ "${before:-0}" -gt 0 ] || fail "nothing's on the shared volume"
     # beta finds the volume, label and all, and what's on it; room there
     # costs it everything, so its copies there would go if they could
     on beta hk volume add shared /shared >/dev/null
     sh_on beta 'printf "\n[volume.shared]\ncapacity = 1\n" >> ~/.holokeep/config.toml'
     node_up beta --capacity 1K
-    [ "$(sh_on beta "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")" = "$before" ] || fail "beta doesn't see what's on the shared volume"
+    # alpha's audits may put second copies there meanwhile, so at least
+    [ "$(shared_blocks beta)" -ge "$before" ] || fail "beta doesn't see what's on the shared volume"
     # The same file added on beta is beta's too, kept where it is
     on alpha cat /tmp/f | podman exec -i "$run-beta" sh -c 'cat > /tmp/f'
     [ "$(on beta hk add -q /tmp/f | tail -1)" = "$cid" ] || fail "beta's file isn't alpha's"
-    [ "$(sh_on beta "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")" = "$before" ] || fail "beta copied what's on the shared volume"
+    [ "$(shared_blocks beta)" -ge "$before" ] || fail "beta's add lost what's on the shared volume"
     local theirs
     theirs=$(on alpha hk node id)
     wait_for "beta to reach alpha" sh_on beta "hk node peers | grep '^$theirs' | grep -qv '	-	'"
     on beta hk dag health --ask-all "$cid" >/dev/null || fail "beta couldn't ask who holds $cid"
+    before=$(shared_blocks alpha)
     on beta hk node trim >/dev/null || fail "beta couldn't trim"
-    after=$(sh_on alpha "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")
-    [ "$after" = "$before" ] || fail "beta's trim took $((before - after)) blocks off the volume alpha mounts too"
+    after=$(shared_blocks alpha)
+    [ "$after" -ge "$before" ] || fail "beta's trim took $((before - after)) blocks off the volume alpha mounts too"
     [ "$(sh_on alpha "hk cat $cid | sha256sum")" = "$sum" ] || fail "alpha can't read its file"
     node_down beta
     node_down alpha
