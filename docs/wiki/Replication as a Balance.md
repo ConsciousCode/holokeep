@@ -160,11 +160,15 @@ disk.
   node's volumes, is moved there, rather than handed off or dropped. No copy is
   added. The next trim doesn't move it back, since the copy is worth its space
   where it went, counted as stored there.
-- **No two copies on one filesystem.** A copy doesn't move to a volume on the same
-  device as a copy that stays on another volume here, or on the same disk (see
-  [[Replication and Retention#Risks]]). Since `k` counts members for now (see
-  [[#What counts as a copy]]), a node keeps one copy of a block on its own
-  volumes, so this matters only when a copy moves.
+- **No two copies on one filesystem.** A copy doesn't move or go to a volume on
+  the same device as another copy here, or on the same disk (see
+  [[Replication and Retention#Risks]]).
+- **A volume another member mounts isn't this node's to trim.** Once another
+  member has been seen holding copies on a volume, such as a NAS both mount, this
+  node never lets go of copies there: removing the file would take the other
+  member's copy too. Trim also leaves alone a copy on a volume that a member
+  says it holds the block on, before any sighting. Collection still removes what
+  nothing keeps there, since it asks every member first.
 
 The public's share (see [[Cooperation]]) stays one share of the whole node, of
 every volume's capacity added up. Copies held for the public aren't about

@@ -82,8 +82,8 @@ fn a_volume_with_no_capacity_takes_no_copies() {
     assert!(router.move_to(key, 0).expect("move"));
     assert_eq!(on(&router, &before), ["usb"]);
     assert_eq!(router.get_block(&before.cid().clone().into()).expect("get"), Some(before.clone()));
-    assert!(router.own_labels().contains(&label(&router, "usb")), "what's on it this node may let go of");
-    assert!(!router.own_labels().contains(&label(&router, "spare")));
+    assert!(router.own_labels().expect("labels").contains(&label(&router, "usb")), "what's on it this node may let go of");
+    assert!(!router.own_labels().expect("labels").contains(&label(&router, "spare")));
 }
 
 #[test]
@@ -188,4 +188,32 @@ fn a_second_copy_goes_on_another_disk_and_can_go_again() {
     assert_eq!(router.second_for(key, 8, 0.0).expect("second"), None);
     // And never the last copy
     assert!(!router.drop_on(key, &label(&router, &first[0])).expect("drop"));
+}
+
+#[test]
+fn a_volume_another_member_holds_copies_on_is_no_longer_this_nodes_to_let_go_on() {
+    let mut router = router();
+    extra(&mut router, "shared");
+    router.load_volumes(&capacities(Some(1000), &[("shared", 1000)]));
+    let leaf = raw(b"on a volume two mount");
+    put(&router, &leaf);
+    let shared = label(&router, "shared");
+    let v = router.volumes.iter().position(|volume| volume.name == "shared").expect("shared");
+    let id = router.db.lookup(leaf.cid().multihash()).expect("id").expect("known");
+    if !on(&router, &leaf).contains(&"shared".to_owned()) {
+        assert!(router.copy_into(v, id, &leaf).expect("copy"));
+    }
+    if !on(&router, &leaf).contains(&"db".to_owned()) {
+        assert!(router.copy_into(0, id, &leaf).expect("copy"));
+    }
+    assert!(router.own_labels().expect("labels").contains(&shared));
+    // Another member's been seen with a copy on it: it mounts it too
+    router.db.conn().execute_batch(
+        "CREATE TABLE sightings (block INTEGER, label BLOB, peer TEXT, risks TEXT, seen INTEGER, PRIMARY KEY (block, label)) WITHOUT ROWID",
+    ).expect("sightings");
+    router.db.conn().execute("INSERT INTO sightings VALUES (1, ?1, 'them', '', 0)", [shared.as_slice()]).expect("sight");
+    assert!(!router.own_labels().expect("labels").contains(&shared));
+    // So letting go here leaves the copy there
+    router.drop_copies(leaf.cid().multihash()).expect("drop");
+    assert_eq!(on(&router, &leaf), ["shared"]);
 }

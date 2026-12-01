@@ -311,7 +311,7 @@ impl Trim {
     /// to. Marks which are held for the public. Returns the trim and the
     /// intents to send every peer.
     pub fn start(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], scales: Scales, public: f64, hand_off: bool, keys: impl IntoIterator<Item = Multihash>) -> Result<(Self, Vec<Intent>)> {
-        let own = catalog.own_labels();
+        let own = catalog.own_labels()?;
         // What can't be handed off or spared may still move here
         let moving = catalog.filesystems()?.len() > 1;
         let mut trim = Self {
@@ -440,6 +440,13 @@ impl Trim {
                 continue;
             };
             if candidate.refused || !candidate.goes(candidate.costs(self.public)) {
+                continue;
+            }
+            // A member holding a copy on a volume this node's copy's on
+            // mounts it too: letting go here would take theirs. Once that's
+            // sighted, the volume's no longer this node's to let go on
+            let shared: HashSet<&[u8]> = candidate.granted.values().flatten().map(|replica| replica.label.as_slice()).collect();
+            if candidate.mine.iter().any(|replica| shared.contains(replica.label.as_slice())) {
                 continue;
             }
             // Moved here, there are as many copies as before, and it's

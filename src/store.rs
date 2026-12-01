@@ -2241,8 +2241,30 @@ impl Catalog {
 
     /// The labels of the repo's own volumes and those that take copies:
     /// those whose copies this node can let go of.
-    pub fn own_labels(&self) -> Vec<Vec<u8>> {
-        self.own_volumes().into_iter().filter_map(|v| Some(self.volumes.get(v)?.label().to_vec())).collect()
+    pub fn own_labels(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(self.droppable_volumes()?.into_iter().filter_map(|v| Some(self.volumes.get(v)?.label().to_vec())).collect())
+    }
+
+    /// The volumes this node may let go of copies on, as trim does: its
+    /// own and those taking copies, but for any another member's been
+    /// seen holding copies on, a volume both mount, whose copies are
+    /// theirs too. Collection asks every member, so it may.
+    pub(crate) fn droppable_volumes(&self) -> Result<Vec<usize>> {
+        let mut volumes = self.own_volumes();
+        let sighted = self.db.conn().prepare_cached("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sightings'")?.exists([])?;
+        if sighted {
+            let mut seen = self.db.conn().prepare_cached("SELECT 1 FROM sightings WHERE label = ?1 LIMIT 1")?;
+            let mut shared = Vec::new();
+            for &v in &volumes {
+                if let Some(volume) = self.volumes.get(v)
+                    && seen.exists([volume.label().as_slice()])?
+                {
+                    shared.push(v);
+                }
+            }
+            volumes.retain(|v| !shared.contains(v));
+        }
+        Ok(volumes)
     }
 
     /// Where a leaf is in the repo's own volumes, if every copy there can
@@ -2253,7 +2275,7 @@ impl Catalog {
         if key.code() == IDENTITY || self.cids(key)?.iter().any(|cid| cid.codec() != crate::cid::RAW_CODEC) {
             return Ok(None);
         }
-        let own = self.own_volumes();
+        let own = self.droppable_volumes()?;
         let placed: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v)).collect();
         if placed.is_empty() {
             return Ok(None);

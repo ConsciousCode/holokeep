@@ -433,6 +433,13 @@ worth less than its filesystem's cost, asking no one. Trim's start used
 to fold sightings into this node's own holding, counting them as one
 copy; they're per member now. `hk volume replicate` is gone (the user's
 choice), and with it dissolved claims copied to every database volume;
-`hk volume copy` stays. Still to do: the mesh scenario of a shared
-volume (two machines mounting one Podman volume). Step 3, `q_node`
-measured from sightings.
+`hk volume copy` stays. The shared-volume mesh scenario
+(`shared_volume`, two machines mounting one Podman volume) found that
+step 1's "loaded volumes count as own" let a trim on one machine delete
+the other's copy on the volume they share: now a volume another member's
+been sighted holding copies on isn't droppable (`droppable_volumes`),
+and trim skips a copy on a label a member's grant names. Checked by
+mutation: without it the scenario fails. Found there, not fixed: a keep
+doesn't reach a member that holds its target only on a shared volume,
+so that member's account can't read it (claims go to members that ask).
+Step 3, `q_node` measured from sightings.

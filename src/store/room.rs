@@ -399,7 +399,7 @@ impl Catalog {
         if placed.iter().any(|(_, form)| form == "offset") {
             return Ok(None);
         }
-        let own = self.own_volumes();
+        let own = self.droppable_volumes()?;
         let (mine, staying): (Vec<usize>, Vec<usize>) = placed.iter().map(|&(v, _)| v).partition(|v| own.contains(v));
         self.measure_if_stale()?;
         for f in self.cheapest_for(size) {
@@ -481,7 +481,7 @@ impl Catalog {
         let Some(id) = self.db.lookup(key)? else {
             return Ok(false);
         };
-        let own = self.own_volumes();
+        let own = self.droppable_volumes()?;
         let placed = self.placements(key)?;
         let Some(placement) = placed.iter().find(|(v, _)| own.contains(v) && self.volumes.get(*v).is_some_and(|volume| volume.label().as_slice() == label)).cloned() else {
             return Ok(false);
@@ -506,7 +506,7 @@ impl Catalog {
         let (Some(block), Some(id), Some(filesystem)) = (self.readable(key)?, self.db.lookup(key)?, self.filesystems.get(f)) else {
             return Ok(false);
         };
-        let own = self.own_volumes();
+        let own = self.droppable_volumes()?;
         let from: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v) && !filesystem.volumes.contains(v)).collect();
         self.db.atomically(|| {
             let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {

@@ -18,6 +18,7 @@ net=$run
 timeout=${TIMEOUT:-60}
 nodes=()
 nets=("$net")
+volumes=()
 
 cleanup() {
     if [ "${KEEP:-}" = 1 ]; then
@@ -29,6 +30,9 @@ cleanup() {
     done
     for network in "${nets[@]}"; do
         podman network rm -f "$network" >/dev/null 2>&1 || true
+    done
+    for volume in "${volumes[@]}"; do
+        podman volume rm -f "$volume" >/dev/null 2>&1 || true
     done
 }
 trap cleanup EXIT
@@ -67,11 +71,13 @@ wait_for() {
     done
 }
 
-# A machine, on the network or another, with hk and FUSE
+# A machine, on the network or another, with hk and FUSE, and any more
+# arguments to podman, such as a volume to mount
 machine() {
     local name=$1 network=${2:-$net}
+    shift $(($# < 2 ? $# : 2))
     podman run -d --name "$run-$name" --hostname "$name" --network "$network" \
-        --device /dev/fuse --cap-add SYS_ADMIN \
+        --device /dev/fuse --cap-add SYS_ADMIN "$@" \
         -v "$PWD/target/release/hk:/usr/local/bin/hk:ro" \
         -v "$PWD/tests/mesh/tiny9p.py:/usr/local/share/tiny9p.py:ro" \
         -e HK_PASSPHRASE=mesh-test \
@@ -978,6 +984,48 @@ scenario_cache() {
     node_down cache
 }
 
+# Two machines mounting one volume, as two nodes might a NAS: one copy of
+# the bits, two ways to reach it. What one puts there the other finds,
+# and a trim on the other, pressed for room there, never takes it, since
+# it's the first's copy too
+scenario_shared_volume() {
+    local cid sum before after
+    podman volume create "$run-shared" >/dev/null
+    volumes+=("$run-shared")
+    machine alpha "$net" -v "$run-shared:/shared"
+    machine beta "$net" -v "$run-shared:/shared"
+    invite one alpha
+    invite one beta
+    on alpha hk volume add shared /shared >/dev/null
+    sh_on alpha 'printf "\n[volume.shared]\ncapacity = \"1G\"\n" >> ~/.holokeep/config.toml'
+    node_up alpha
+    cid=$(sh_on alpha 'head -c 100000 /dev/urandom > /tmp/f && hk add -q /tmp/f | tail -1')
+    sum=$(sh_on alpha 'sha256sum < /tmp/f')
+    on alpha hk volume copy shared "$cid" >/dev/null || fail "alpha couldn't copy to the shared volume"
+    before=$(sh_on alpha "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")
+    [ "${before:-0}" -gt 0 ] || fail "nothing's on the shared volume"
+    # beta finds the volume, label and all, and what's on it; room there
+    # costs it everything, so its copies there would go if they could
+    on beta hk volume add shared /shared >/dev/null
+    sh_on beta 'printf "\n[volume.shared]\ncapacity = 1\n" >> ~/.holokeep/config.toml'
+    node_up beta --capacity 1K
+    [ "$(sh_on beta "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")" = "$before" ] || fail "beta doesn't see what's on the shared volume"
+    # The same file added on beta is beta's too, kept where it is
+    on alpha cat /tmp/f | podman exec -i "$run-beta" sh -c 'cat > /tmp/f'
+    [ "$(on beta hk add -q /tmp/f | tail -1)" = "$cid" ] || fail "beta's file isn't alpha's"
+    [ "$(sh_on beta "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")" = "$before" ] || fail "beta copied what's on the shared volume"
+    local theirs
+    theirs=$(on alpha hk node id)
+    wait_for "beta to reach alpha" sh_on beta "hk node peers | grep '^$theirs' | grep -qv '	-	'"
+    on beta hk dag health --ask-all "$cid" >/dev/null || fail "beta couldn't ask who holds $cid"
+    on beta hk node trim >/dev/null || fail "beta couldn't trim"
+    after=$(sh_on alpha "hk volume ls | awk '\$1 == \"shared\" { print \$5 }'")
+    [ "$after" = "$before" ] || fail "beta's trim took $((before - after)) blocks off the volume alpha mounts too"
+    [ "$(sh_on alpha "hk cat $cid | sha256sum")" = "$sum" ] || fail "alpha can't read its file"
+    node_down beta
+    node_down alpha
+}
+
 # --- Main ----------------------------------------------------------------
 
 say "building hk and the machine image"
@@ -995,7 +1043,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache shared_volume)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"
