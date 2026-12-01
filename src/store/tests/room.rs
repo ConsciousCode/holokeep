@@ -191,6 +191,51 @@ fn a_second_copy_goes_on_another_disk_and_can_go_again() {
 }
 
 #[test]
+fn structure_copied_to_another_disk_takes_its_claims_and_a_catalog_can_be_rebuilt_from_it() {
+    let scratch = Scratch::new("room-structure");
+    let usb = scratch.path().join("usb");
+    let mut catalog = router();
+    catalog.add_volume("usb", &usb).expect("add");
+    catalog.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
+    let leaf = raw(b"a leaf");
+    put(&catalog, &leaf);
+    let data = crate::dagcbor::to_vec(&crate::model::Ipld::List(vec![crate::model::Ipld::Link(leaf.cid().clone().into())])).expect("encode");
+    let structure = Block::hash(Cidv1Spec::new(DAG_CBOR_CODEC, MultihashFunc::Sha2_256), data.into());
+    put(&catalog, &structure);
+    let key = structure.cid().multihash();
+    assert_eq!(on(&catalog, &structure), ["db"]);
+    // A keep of it alone dissolves into its CID; one of it and more is hashed
+    let keep = |targets: Vec<Link>| Claim::Keep(crate::claim::Keep::new(targets).expect("keep")).block();
+    let dissolved = keep(vec![structure.cid().clone().into()]);
+    let hashed = keep(vec![structure.cid().clone().into(), raw(b"elsewhere").cid().clone().into()]);
+    put(&catalog, &dissolved);
+    put(&catalog, &hashed);
+    assert_eq!(dissolved.cid().hashcode(), IDENTITY);
+
+    // Copied to the other disk, the claims about it go along
+    let f = catalog.second_for(key, 100, 1.0).expect("second").expect("somewhere");
+    assert!(catalog.copy_onto(key, f).expect("copy"));
+    assert_eq!(on(&catalog, &structure), ["db", "usb"]);
+    assert_eq!(on(&catalog, &hashed), ["db", "usb"]);
+    // The catalog's own copy, the index, never goes; the other may
+    assert!(!catalog.drop_on(key, &label(&catalog, "db")).expect("drop"));
+
+    // A catalog that has only that disk knows the structure and its keeps
+    let mut rebuilt = router();
+    rebuilt.add_volume("usb", &usb).expect("add");
+    assert!(rebuilt.has(key).expect("has"));
+    let claims = rebuilt.claims().expect("claims");
+    assert!(claims.has(hashed.cid().multihash()).expect("has"));
+    let kept = claims.keeps().expect("keeps");
+    assert!(kept.iter().any(|cid| cid.multihash() == key), "{kept:?}");
+    assert!(Claim::parse(dissolved.data()).is_some_and(|claim| claims.has_dissolved(&claim).expect("has")));
+        assert_eq!(rebuilt.placements(dissolved.cid().multihash()).expect("placements"), [], "a dissolved claim is never a placement");
+
+    assert!(catalog.drop_on(key, &label(&catalog, "usb")).expect("drop"));
+    assert_eq!(on(&catalog, &structure), ["db"]);
+}
+
+#[test]
 fn a_volume_another_member_holds_copies_on_is_no_longer_this_nodes_to_let_go_on() {
     let mut router = router();
     extra(&mut router, "shared");

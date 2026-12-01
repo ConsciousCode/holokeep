@@ -33,7 +33,7 @@ use crate::multihash::Multihash;
 
 use super::{BlockIndex, BlockSource, BlockStore, Db, Error, Id, Key, Put, RefIndex, Result, Store, query_keys, split_cid};
 
-const NAME: &str = "claims";
+pub(super) const NAME: &str = "claims";
 
 /// A key's CID prefix: CIDv1, `libp2p-key`.
 const KEY_PREFIX: [u8; 2] = [0x01, 0x72];

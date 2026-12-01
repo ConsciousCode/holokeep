@@ -1012,6 +1012,7 @@ scenario_shared_volume() {
     on beta hk volume add shared /shared >/dev/null
     sh_on beta 'printf "\n[volume.shared]\ncapacity = 1\n" >> ~/.holokeep/config.toml'
     node_up beta --capacity 1K
+    [ "$(sh_on beta 'ls /shared/.superblocks | wc -l')" = 2 ] || fail "each node's superblock isn't on the volume they share"
     # alpha's audits may put second copies there meanwhile, so at least
     [ "$(shared_blocks beta)" -ge "$before" ] || fail "beta doesn't see what's on the shared volume"
     # A block's beta's account's to read once a keep of its user reaches
@@ -1029,6 +1030,13 @@ scenario_shared_volume() {
     on alpha cat /tmp/f | podman exec -i "$run-beta" sh -c 'cat > /tmp/f'
     [ "$(on beta hk add -q /tmp/f | tail -1)" = "$cid" ] || fail "beta's file isn't alpha's"
     [ "$(shared_blocks beta)" -ge "$before" ] || fail "beta's add lost what's on the shared volume"
+    # Before beta's seen any of alpha's copies there, what it found there
+    # says another node writes to it, so even a trim that asks no one, of
+    # copies it holds twice, leaves it be
+    before=$(shared_blocks alpha)
+    on beta hk node trim >/dev/null || fail "beta couldn't trim"
+    after=$(shared_blocks alpha)
+    [ "$after" -ge "$before" ] || fail "beta's trim, before any sighting, took $((before - after)) blocks off the volume alpha mounts too"
     local theirs
     theirs=$(on alpha hk node id)
     wait_for "beta to reach alpha" sh_on beta "hk node peers | grep '^$theirs' | grep -qv '	-	'"
@@ -1040,6 +1048,43 @@ scenario_shared_volume() {
     [ "$(sh_on alpha "hk cat $cid | sha256sum")" = "$sum" ] || fail "alpha can't read its file"
     node_down beta
     node_down alpha
+}
+
+# A machine brought back from one of its volumes alone: the superblock
+# there has its key and the mesh's sealed with the user's passphrase, and
+# the claims about what's there went there with it, so a keep comes back
+# with the file. Restored afresh, it's a new node of the same user;
+# restored as the same node, it's in the mesh again as it was
+scenario_superblock() {
+    local cid sum user old
+    podman volume create "$run-usb" >/dev/null
+    volumes+=("$run-usb")
+    machine keeper "$net" -v "$run-usb:/usb"
+    invite one keeper
+    node_up keeper
+    user=$(on one hk device list | sed -n 1p | cut -f2)
+    wait_for "keeper to hold the sealed root" sh_on keeper "hk device list | sed -n 1p | grep -v 'no sealed root' | grep -q '^user'"
+    on keeper hk volume add usb /usb >/dev/null 2>&1 || fail "keeper couldn't add the volume"
+    sh_on keeper "test -s /usb/.superblocks/$(on keeper hk node id)" || fail "no superblock of keeper's on the volume"
+    cid=$(sh_on keeper 'head -c 100000 /dev/urandom > /tmp/f && hk add -q /tmp/f | tail -1')
+    sum=$(sh_on keeper 'sha256sum < /tmp/f')
+    on keeper hk volume copy usb "$cid" >/dev/null || fail "keeper couldn't copy to the volume"
+    old=$(on keeper hk node id)
+    node_down keeper
+    machine reborn "$net" -v "$run-usb:/usb"
+    ! sh_on reborn 'HK_PASSPHRASE=wrong hk volume restore /usb' >/dev/null 2>&1 || fail "restored with the wrong passphrase"
+    [ "$(on reborn hk volume restore /usb 2>/dev/null | grep '^user' | cut -f2)" = "$user" ] || fail "not the same user"
+    [ "$(on reborn hk node id)" != "$old" ] || fail "a fresh restore took the old node's key"
+    on reborn hk keep ls | grep -q "$cid" || fail "the keep didn't come back with the volume"
+    [ "$(sh_on reborn "hk cat $cid | sha256sum")" = "$sum" ] || fail "the file didn't come back"
+    machine lazarus "$net" -v "$run-usb:/usb"
+    on lazarus hk volume restore --same-node /usb >/dev/null 2>&1 || fail "lazarus couldn't restore"
+    [ "$(on lazarus hk node id)" = "$old" ] || fail "not the same node"
+    node_up lazarus
+    local theirs
+    theirs=$(on one hk node id)
+    wait_for "lazarus to reach one" sh_on lazarus "hk node peers | grep '^$theirs' | grep -qv '	-	'"
+    node_down lazarus
 }
 
 # --- Main ----------------------------------------------------------------
@@ -1059,7 +1104,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache shared_volume)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

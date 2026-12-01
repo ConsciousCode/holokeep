@@ -14,6 +14,7 @@ pub mod claim;
 pub mod grants;
 pub mod keys;
 pub mod account;
+pub mod superblock;
 pub mod vault;
 pub mod block;
 pub mod chunker;

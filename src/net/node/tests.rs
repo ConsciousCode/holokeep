@@ -1253,16 +1253,22 @@ async fn a_node_no_member_will_take_a_copy_from_settles_for_another_disk() {
     assert!(!has(&b, leaf));
     let forms: Vec<String> = a.catalog().placements(leaf.cid().multihash()).expect("placements").into_iter().map(|(_, form)| form).collect();
     assert_eq!(forms.len(), 2, "two copies here: {forms:?}");
+    // Structure too, the catalog's copy staying as its index
+    let root = &blocks[0];
+    assert_eq!(a.catalog().placements(root.cid().multihash()).expect("placements").len(), 2);
 
     // Once that disk's full, its copy's worth less than its space, and
     // goes alone, without asking anyone: the node keeps its other
     let cramped = crate::store::Capacities { volumes: [("usb".to_owned(), Bytes(1))].into(), ..roomy };
     a.load_volumes(&cramped).expect("load");
-    let id = a.trim(2, &keys(std::slice::from_ref(leaf)), false).expect("trim");
+    let id = a.trim(2, &keys(&[leaf.clone(), root.clone()]), false).expect("trim");
     let reports = trimmed(&mut [&mut a, &mut b], &[(0, id)]).await;
-    assert_eq!((reports[0].seconds, reports[0].dropped), (1, 0), "{reports:?}");
+    assert_eq!((reports[0].seconds, reports[0].dropped), (2, 0), "{reports:?}");
     assert_eq!(a.catalog().placements(leaf.cid().multihash()).expect("placements").len(), 1);
     assert_eq!(a.catalog().get_block(&leaf.cid().clone().into()).expect("get").as_ref(), Some(leaf));
+    let left: Vec<String> = a.catalog().placements(root.cid().multihash()).expect("placements").into_iter().map(|(_, form)| form).collect();
+    assert_eq!(left.len(), 1);
+    assert_ne!(left.first().map(String::as_str), Some("flatfs"), "the index's copy stays: {left:?}");
 }
 
 /// Have a node keep at most this much on its own volumes.

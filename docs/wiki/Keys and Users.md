@@ -156,6 +156,38 @@ already has a different user. The user's other devices remain certified,
 because a lost device can't report itself lost: revoke those yourself with
 `hk device revoke`.
 
+### From a volume's superblock
+
+Each volume of a node can carry a **superblock**: what it takes to bring the
+node back from that volume alone, should every other disk of it be lost. It's
+a small dag-cbor file per node writing to the volume, named by the node's peer
+ID, in `.superblocks` in a flatfs directory or `<file>.superblocks` beside a
+database volume. It holds:
+
+- the node's key, sealed with the user's passphrase, with the mesh's swarm key
+  sealed after it;
+- the user's root key, as it's sealed in the repo;
+- the repo's config, and the node's volumes by name and label;
+- the main mesh's members and where they listened.
+
+Sealing takes the passphrase, which the daemon never has, so superblocks are
+written by commands that ask for it. `hk volume add` writes the new volume's
+when the passphrase is at hand (`HK_PASSPHRASE`, or a terminal to ask at), and
+`hk volume seal [name...]` writes them for volumes already attached. A repo
+with no user yet writes none, since there's nothing to restore as.
+
+`hk volume restore <path>` makes a repo from one. It writes the config,
+attaches the volume and catches up with it, then restores the user from the
+sealed root, as `hk device restore` does. The claims about what's on the
+volume went there with it (see [[Replication as a Balance#Choosing a volume]]),
+so what was kept there is kept again. The node gets a fresh key, certified by
+the root, so two machines restored from copies of one volume can't both be one
+node; a member then invites it to the mesh. `--same-node` brings back the old
+key instead, with the swarm key and the members, so the node is in the mesh
+again as it was: that's for a machine that's gone for good. Where several nodes
+write to the volume, `--node <peer ID>` says whose superblock to use. The other
+volumes the node had are named, to add where they're found.
+
 ## Recomputing what's authorized
 
 The `authorized` table holds the conclusions drawn from certificates and

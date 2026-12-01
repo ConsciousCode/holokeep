@@ -280,8 +280,10 @@ block means putting it, by multihash, into whatever forms the destination
 supports.
 
 A claim found on a flatfs volume is read as a claim, not only recorded as
-bytes. On catching up, each new block of at most 64 KiB is read, and if it
-parses as a claim it goes into the catalog's claim index too. A claim sent to
+bytes. On catching up or reindexing, each new block of at most 64 KiB is read,
+and if it parses as a claim it goes into the catalog's claim index too. A
+dissolved claim found there, a file named by its identity CID, is read the same
+way but never recorded as a placement, since it's its own CID. A claim sent to
 the node that it held only as bytes on such a volume goes in the same way.
 Without this, a member could hold a keep's signature as bytes on a shared
 volume. It would take itself to have the signature and never ask for it, and

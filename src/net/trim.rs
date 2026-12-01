@@ -244,11 +244,19 @@ impl Candidate {
 /// adds to the volumes holding the block, the node holding another. Its
 /// replica goes from `mine`. Returns whether it went.
 fn thin(catalog: &Catalog, key: crate::store::Key<'_>, mine: &mut Vec<Replica>, staying: &[Replica], sighted: &BTreeMap<PeerId, Vec<Replica>>, worth: Option<Worth>) -> Result<bool> {
+    thin_except(catalog, key, mine, staying, sighted, worth, None)
+}
+
+/// As `thin`, never letting go of the copy on the volume `kept` labels.
+fn thin_except(catalog: &Catalog, key: crate::store::Key<'_>, mine: &mut Vec<Replica>, staying: &[Replica], sighted: &BTreeMap<PeerId, Vec<Replica>>, worth: Option<Worth>, kept: Option<&[u8]>) -> Result<bool> {
     let Some(worth) = worth.filter(|_| mine.len() > 1) else {
         return Ok(false);
     };
     let mut dearest: Option<(usize, f64)> = None;
     for (i, replica) in mine.iter().enumerate() {
+        if Some(replica.label.as_slice()) == kept {
+            continue;
+        }
         let cost = catalog.copy_cost(std::slice::from_ref(&replica.label))?.unwrap_or_default();
         if dearest.is_none_or(|(_, most)| cost > most) {
             dearest = Some((i, cost));
@@ -274,6 +282,33 @@ fn thin(catalog: &Catalog, key: crate::store::Key<'_>, mine: &mut Vec<Replica>, 
     }
     *mine = others;
     Ok(true)
+}
+
+/// Let go of an extra copy here of structure, as `thin` does of a leaf's:
+/// the catalog's own copy, its index, stays, and counts as one here.
+fn thin_structure(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], own: &[Vec<u8>], scales: Scales, key: crate::store::Key<'_>) -> Result<bool> {
+    if !catalog.structure_here(key)? || !catalog.visible(key)? {
+        return Ok(false);
+    }
+    let index = catalog.index_label();
+    let (mut mine, staying): (Vec<Replica>, Vec<Replica>) = catalog.replicas(key)?.into_iter().partition(|replica| own.contains(&replica.label) && Some(&replica.label) != index.as_ref());
+    if mine.is_empty() {
+        return Ok(false);
+    }
+    let mut sighted: BTreeMap<PeerId, Vec<Replica>> = BTreeMap::new();
+    for (peer, replica) in sightings.of(key)? {
+        if peers.contains(&peer) {
+            sighted.entry(peer).or_default().push(replica);
+        }
+    }
+    let worth = scales.worth(catalog.copies_wanted(key, scales.copies)?.unwrap_or(scales.copies));
+    // `thin` weighs only more than one copy here; the index is one of them
+    let index_copy: Vec<Replica> = staying.iter().filter(|replica| Some(&replica.label) == index.as_ref()).cloned().collect();
+    let others: Vec<Replica> = staying.into_iter().filter(|replica| Some(&replica.label) != index.as_ref()).collect();
+    mine.extend(index_copy.iter().cloned());
+    let before = mine.len();
+    thin_except(catalog, key, &mut mine, &others, &sighted, Some(worth), index.as_deref())?;
+    Ok(mine.len() < before)
 }
 
 /// What space costs here: the node's own copies, and the public's.
@@ -328,7 +363,13 @@ impl Trim {
             let bytes = key.to_bytes();
             // Spare to this mesh is only spare here if no other account has
             // it
-            if trim.candidates.contains_key(&bytes) || !catalog.can_drop(key.as_ref())? || catalog.visible_to_others(key.as_ref())? {
+            if trim.candidates.contains_key(&bytes) || catalog.visible_to_others(key.as_ref())? {
+                continue;
+            }
+            if !catalog.can_drop(key.as_ref())? {
+                if thin_structure(catalog, sightings, peers, &own, scales, key.as_ref())? {
+                    trim.report.seconds = trim.report.seconds.saturating_add(1);
+                }
                 continue;
             }
             let used = catalog.use_values(key.as_ref())?;

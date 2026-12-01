@@ -394,6 +394,26 @@ enum VolumeCommand {
         name: String,
         cids: Vec<Link>,
     },
+    /// Write each attached volume's superblock, or these volumes': what it
+    /// takes to bring this node back from that volume alone, its key and
+    /// the mesh's sealed with the user's passphrase (`hk volume add` writes
+    /// the new volume's when the passphrase is at hand)
+    Seal { names: Vec<String> },
+    /// Make a repo from a volume's superblock: its config, the volume, and
+    /// the user again with the passphrase, as a fresh node certified by the
+    /// user's root key, which a member then invites
+    Restore {
+        path: PathBuf,
+        /// Which node's superblock, by peer ID, where several nodes write to
+        /// the volume
+        #[arg(long)]
+        node: Option<String>,
+        /// Be the node the superblock was written by, in its mesh again as
+        /// it was, for a machine that's gone for good: two machines can't
+        /// both be one node
+        #[arg(long)]
+        same_node: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1618,7 +1638,8 @@ fn run(args: Args) -> anyhow::Result<()> {
             out!("indexed {blocks} blocks");
             Ok(())
         },
-        Command::Volume(command) => volume(open_repo(args.repo)?, command),
+        Command::Volume(VolumeCommand::Restore { path, node, same_node }) => restore_volume(&repo_dir(args.repo)?, &path, node.as_deref(), same_node),
+        Command::Volume(command) => volume(&repo_dir(args.repo.clone())?, open_repo(args.repo)?, command),
         #[cfg(feature = "fuse")]
         Command::Mount { dir: Some(dir), read_only } => mount(repo_dir(args.repo)?, &dir, read_only),
         #[cfg(feature = "fuse")]
@@ -1730,6 +1751,129 @@ fn mount(repo: PathBuf, dir: &Path, read_only: bool) -> anyhow::Result<()> {
     let soup = if read_only { soup } else { soup.writable(work) };
     eprintln!("mounted on {}; interrupt to unmount", dir.display());
     holokeep::mount::mount(soup, dir).with_context(|| format!("mounting on {}", dir.display()))
+}
+
+/// The volumes of a repo's own, which a superblock elsewhere is for.
+fn own_volume(name: &str) -> bool {
+    matches!(name, "db" | "shards")
+}
+
+/// Write this node's superblock on the attached volumes named, or all of
+/// them but the repo's own, with the user's passphrase. Returns where.
+fn write_superblocks(dir: &Path, repo: &Catalog, names: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+    use holokeep::keys::{Cost, Key, NODE_KEY};
+    use holokeep::superblock::{Superblock, VolumeEntry};
+    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no user to restore as yet: it makes one when it invites a node to its mesh");
+    let passphrase = passphrase(false)?;
+    // Only the user's passphrase, which a restore asks for
+    repo.root(passphrase.as_bytes())?;
+    let node = Key::load(&dir.join(NODE_KEY))?.context("this repo has no node key")?;
+    let swarm = std::fs::read_to_string(dir.join("swarm.key")).ok();
+    let mut roots = Vec::new();
+    for (cid, _) in repo.seals()? {
+        roots.extend(repo.get_block(&cid)?.map(|block| block.data().to_vec()));
+    }
+    let config = std::fs::read_to_string(dir.join(holokeep::config::FILE)).unwrap_or_default();
+    let listed = repo.volume_list()?;
+    let volumes = listed.iter().map(|volume| VolumeEntry { name: volume.name.clone(), kind: volume.kind.clone(), label: volume.label.clone() }).collect();
+    let block = Superblock::seal(&node, swarm.as_deref(), passphrase.as_bytes(), Cost::RECOMMENDED, roots, config, volumes, members_of(dir)?)?;
+    let mut written = Vec::new();
+    for volume in &listed {
+        let chosen = if names.is_empty() { !own_volume(&volume.name) } else { names.contains(&volume.name) };
+        if let (true, true, Some(path)) = (chosen, volume.attached, &volume.path) {
+            written.push(block.write_to(&volume.name, path)?);
+        }
+    }
+    for name in names {
+        anyhow::ensure!(listed.iter().any(|volume| &volume.name == name && volume.attached), "no volume called {name:?} is attached");
+    }
+    Ok(written)
+}
+
+/// The main mesh's members and where they listened, by peer ID: none
+/// without the mesh.
+fn members_of(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let db = holokeep::store::Db::open(&dir.join("blocks.db"))?;
+    #[cfg(feature = "net")]
+    {
+        let members = holokeep::net::mesh::Members::open(db, holokeep::net::mesh::MAIN)?;
+        Ok(members.list()?.into_iter().map(|(peer, addrs)| (peer.to_string(), addrs.iter().map(ToString::to_string).collect())).collect())
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        drop(db);
+        Ok(std::collections::BTreeMap::new())
+    }
+}
+
+/// Make a repo from a volume's superblock: see `VolumeCommand::Restore`.
+fn restore_volume(dir: &Path, path: &Path, node: Option<&str>, same_node: bool) -> anyhow::Result<()> {
+    use holokeep::keys::{self, Key, NODE_KEY};
+    let path = std::path::absolute(path)?;
+    anyhow::ensure!(!dir.join("blocks.db").exists(), "there's a repo in {} already", dir.display());
+    let block = holokeep::superblock::Superblock::read_from(&path, node)?;
+    let passphrase = passphrase(false)?;
+    let opened = block.open(passphrase.as_bytes())?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(holokeep::config::FILE), &block.config)?;
+    if same_node {
+        opened.node.save(&dir.join(NODE_KEY))?;
+        if let Some(swarm) = &opened.swarm {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("swarm.key"))?.write_all(swarm.as_bytes())?;
+        }
+    } else {
+        Key::load_or_make(&dir.join(NODE_KEY))?;
+    }
+    let mut repo = Catalog::open_repo(dir)?;
+    let this = block.volumes.iter().find(|volume| volume.name == block.this).context("a superblock that doesn't name the volume it's on")?;
+    if path.is_dir() { repo.add_volume(&this.name, &path)? } else { repo.add_sqlite_volume(&this.name, &path)? };
+    for root in &block.roots {
+        let sealed = keys::Sealed::parse(root).context("a superblock with a sealed root that isn't one")?;
+        repo.put_block(&sealed.block(), holokeep::cid::CidVersion::V1)?;
+    }
+    if !block.roots.is_empty() {
+        let user = repo.batch(|repo| repo.restore_user(passphrase.as_bytes()).map_err(anyhow::Error::from))?;
+        out!("user\t{}", keys::peer_id(&user));
+    }
+    if same_node {
+        add_members(dir, &block.members)?;
+    }
+    let node = repo.signer().map(Key::id).context("the restored repo has no node key")?;
+    out!("node\t{}", keys::peer_id(&node));
+    for volume in block.volumes.iter().filter(|volume| volume.name != this.name && !own_volume(&volume.name)) {
+        eprintln!("it also had {} ({}): `hk volume add {} <path>` where it's found", volume.name, volume.kind, volume.name);
+    }
+    if !same_node {
+        eprintln!("this node is new: have a member `hk node invite {}` it to the mesh", keys::peer_id(&node));
+    }
+    Ok(())
+}
+
+/// Let these members into the main mesh again, as they were.
+fn add_members(dir: &Path, members: &std::collections::BTreeMap<String, Vec<String>>) -> anyhow::Result<()> {
+    let db = holokeep::store::Db::open(&dir.join("blocks.db"))?;
+    #[cfg(not(feature = "net"))]
+    {
+        drop((db, members));
+        Ok(())
+    }
+    #[cfg(feature = "net")]
+    {
+        use std::str::FromStr as _;
+        let list = holokeep::net::mesh::Members::open(db, holokeep::net::mesh::MAIN)?;
+        for (peer, addrs) in members {
+            let Ok(peer) = libp2p::PeerId::from_str(peer) else {
+                continue;
+            };
+            list.add(&peer)?;
+            for addr in addrs.iter().filter_map(|addr| libp2p::Multiaddr::from_str(addr).ok()) {
+                list.add_addr(&peer, &addr)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The passphrase of the user's root key: `HK_PASSPHRASE` if it's set,
@@ -2590,7 +2734,8 @@ fn grant(place: &holokeep::net::mesh::Place, command: GrantCommand) -> anyhow::R
     Ok(())
 }
 
-fn volume(mut repo: Catalog, command: VolumeCommand) -> anyhow::Result<()> {
+fn volume(dir: &Path, mut repo: Catalog, command: VolumeCommand) -> anyhow::Result<()> {
+    use std::io::IsTerminal as _;
     match command {
         VolumeCommand::Add { name, path, sqlite } => {
             let path = std::path::absolute(&path)?;
@@ -2598,7 +2743,22 @@ fn volume(mut repo: Catalog, command: VolumeCommand) -> anyhow::Result<()> {
             for (other, risks) in others {
                 eprintln!("warning: {name} shares risks with {other} ({}): one failure there loses copies on both", risks.join(", "));
             }
+            let at_hand = std::env::var_os("HK_PASSPHRASE").is_some() || io::stdin().is_terminal();
+            if repo.seals()?.is_empty() {
+                // No user yet, so nothing to restore as
+            } else if at_hand {
+                eprintln!("writing {name}'s superblock, to restore this node from it alone");
+                write_superblocks(dir, &repo, std::slice::from_ref(&name))?;
+            } else {
+                eprintln!("note: `hk volume seal {name}` writes its superblock, to restore this node from it alone");
+            }
         },
+        VolumeCommand::Seal { names } => {
+            for path in write_superblocks(dir, &repo, &names)? {
+                out!("{}", path.display());
+            }
+        },
+        VolumeCommand::Restore { .. } => anyhow::bail!("a volume's restored into a repo that isn't there yet"),
         VolumeCommand::Ls => {
             for volume in repo.volume_list()? {
                 let label: String = volume.label.iter().fold(String::new(), |mut hex, byte| {

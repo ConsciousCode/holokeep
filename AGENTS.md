@@ -466,3 +466,31 @@ have it, and never asked, while its claim index lacked it: catch-up now
 reads new blocks of at most 64 KiB and indexes claims among them
 (`index_found_claim`), and a claim put that's already held elsewhere goes
 into the claim index (`index_claim`). Each half checked by mutation.
+
+Structure off the default volume (built 2026-12-01, the user's call:
+"primarily stored with the catalog but *replicated* to other volumes when
+there is insufficient space among other nodes"). Structure is never moved:
+the catalog's copy is its index (`drop_on` refuses it). Audits already
+settled for a copy here (`settle_here`); trim now thins such extra copies
+(`thin_structure`, `thin_except`). Claims go with what they're about
+(`carry_claims`, on `copy_onto` and `move_to`, over `claims_following`
+with `keys = true` so signers' certificates go too): dissolved ones as
+flatfs files named by their identity CIDs (`copy_dissolved`), read back by
+catch-up and `reindex` and never recorded as placements. Thinning asks no
+one, so it raced the sighting guard on shared volumes (the full suite
+caught it once; the scenario now trims before any sighting): a volume where
+catch-up finds blocks this node didn't put is marked `shared` (a column on
+`volumes`, SCHEMA 13, fixture `2026-12-01-shared-volumes`) and never
+droppable. A volume carried over from another machine, or attached by a
+restored node, counts as shared too: it costs room, never data. Nothing yet
+unmarks one.
+
+Superblocks (built 2026-12-01, the user chose the sealed node key):
+`src/superblock.rs`, per node in `.superblocks/<peer ID>` (flatfs skips
+dot-directories now) or `<file>.superblocks`. Sealing takes the
+passphrase, which the daemon never has, so `hk volume add` writes one
+when it's at hand and `hk volume seal` otherwise. `hk volume restore`
+makes a fresh node certified by the root (the user's choice, so two
+restores can't be one node), or `--same-node` with the swarm key and
+members. Not done: refreshing superblocks when the config or members
+change (only on `seal`), and restoring the other volumes it names.

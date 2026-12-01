@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 12;
+pub const SCHEMA: i64 = 13;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1688,6 +1688,10 @@ impl Catalog {
         if !db.conn().prepare("SELECT 1 FROM pragma_table_info('holdings') WHERE name = 'size'")?.exists([])? {
             db.conn().execute_batch("ALTER TABLE holdings ADD COLUMN size INTEGER NOT NULL DEFAULT 0")?;
         }
+        // Whether another node's been found writing to a volume
+        if !db.conn().prepare("SELECT 1 FROM pragma_table_info('volumes') WHERE name = 'shared'")?.exists([])? {
+            db.conn().execute_batch("ALTER TABLE volumes ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")?;
+        }
         // From before holdings: everything here is its owner's
         if fresh {
             db.conn().execute(
@@ -1987,12 +1991,19 @@ impl Catalog {
                     let changes = store.catch_up()?;
                     for key in &changes.added {
                         let id = self.db.intern(key.as_ref())?;
+                        // A dissolved claim carried here is read, never
+                        // placed: it's its CID, so it's anyone's
+                        if key.code() == IDENTITY {
+                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
+                            continue;
+                        }
                         if self.record(id, &(v, store.name().to_owned()))? {
                             added = added.saturating_add(1);
                             if store.refs().is_none() {
                                 self.reindex_links(store.as_ref(), id, key.as_ref())?;
                             }
                             self.index_found_claim(store.as_ref(), id, key.as_ref())?;
+                            self.found_writer(v)?;
                         }
                     }
                     for key in &changes.removed {
@@ -2045,6 +2056,7 @@ impl Catalog {
                 continue;
             }
             added = added.saturating_add(1);
+            self.found_writer(v)?;
             let mut stmt = db.conn().prepare_cached(
                 "SELECT c.prefix FROM block_cids c JOIN multihashes m ON m.id = c.block WHERE m.multihash = ?1",
             )?;
@@ -2079,11 +2091,25 @@ impl Catalog {
         Ok((added, removed))
     }
 
-    /// Put dissolved claims in a database volume, returning how many it
-    /// didn't have. They're small, and only a database keeps them.
+    /// Put dissolved claims on a volume, returning how many it didn't
+    /// have: as rows in a database volume's claims, or as files named by
+    /// their CIDs in shards, which catching up reads back as claims.
     fn copy_dissolved(&self, v: usize, dissolved: &[Claim]) -> Result<usize> {
         let Some(db) = self.foreign_db(v) else {
-            return Ok(0);
+            let Some(volume) = self.volumes.get(v).filter(|_| Some(v) != self.own()) else {
+                return Ok(0);
+            };
+            let mut copied = 0usize;
+            for claim in dissolved {
+                let block = claim.block();
+                if let Some(store) = volume.stores().iter().find(|store| store.name() != "offset")
+                    && !store.has(block.cid().multihash())?
+                    && store.put(&block)? == Put::Stored
+                {
+                    copied = copied.saturating_add(1);
+                }
+            }
+            return Ok(copied);
         };
         if self.volumes.get(v).and_then(|volume| volume.form("claims")).is_none() {
             return Ok(0);
@@ -2142,9 +2168,32 @@ impl Catalog {
         if claims.put(block)? != Put::Stored {
             return Ok(false);
         }
-        self.record(id, &(own, claims.name().to_owned()))?;
-        claims.arrived(id)?;
+        if block.cid().hashcode() != IDENTITY {
+            self.record(id, &(own, claims.name().to_owned()))?;
+            claims.arrived(id)?;
+        }
         Ok(true)
+    }
+
+    /// Put the claims about a block on a volume it's been copied to, so
+    /// that what the volume holds is kept, tagged and named there too, and
+    /// a catalog rebuilt from it alone knows as much (see
+    /// `index_found_claim`). A dissolved claim goes as a file named by its
+    /// CID, or as a row where the volume has a claims form; it's never a
+    /// placement, being anyone's. Claims are a few hundred bytes, so
+    /// they're not weighed against the space.
+    pub(crate) fn carry_claims(&self, key: Key<'_>, v: usize) -> Result<()> {
+        let mut seen = std::iter::once(key.to_bytes()).collect();
+        let (precipitated, dissolved) = self.claims_following(&mut seen, self.claims_about(key)?, true)?;
+        for claim in precipitated {
+            if let (Some(id), Some(block)) = (self.db.lookup(claim.as_ref())?, self.readable(claim.as_ref())?)
+                && !self.placements(claim.as_ref())?.iter().any(|&(held, _)| held == v)
+            {
+                self.copy_into(v, id, &block)?;
+            }
+        }
+        self.copy_dissolved(v, &dissolved)?;
+        Ok(())
     }
 
     /// Index a block found on a volume as a claim, if it's a small one that
@@ -2164,6 +2213,21 @@ impl Catalog {
             self.db.conn()
                 .prepare_cached("INSERT OR IGNORE INTO block_cids (block, prefix) VALUES (?1, ?2)")?
                 .execute(params![id, cid_prefix(block.cid(), CidVersion::V1)])?;
+        }
+        Ok(())
+    }
+
+    /// Note that another node writes to a volume: catching up found a
+    /// block on it this catalog didn't put there, so it's shared, as a NAS
+    /// two nodes mount, and its copies aren't this node's alone to let go
+    /// of. Not the repo's own volumes, which only its processes write. A
+    /// volume carried from elsewhere counts too, which only costs room.
+    fn found_writer(&self, v: usize) -> Result<()> {
+        if Some(v) == self.own() || self.volumes.get(v).is_some_and(|volume| volume.name == "shards") {
+            return Ok(());
+        }
+        if let Some(&id) = self.ids.get(v) {
+            self.db.conn().prepare_cached("UPDATE volumes SET shared = 1 WHERE id = ?1 AND NOT shared")?.execute([id])?;
         }
         Ok(())
     }
@@ -2303,6 +2367,16 @@ impl Catalog {
     /// theirs too. Collection asks every member, so it may.
     pub(crate) fn droppable_volumes(&self) -> Result<Vec<usize>> {
         let mut volumes = self.own_volumes();
+        let mut written = self.db.conn().prepare_cached("SELECT shared FROM volumes WHERE id = ?1")?;
+        let mut others = Vec::new();
+        for &v in &volumes {
+            if let Some(&id) = self.ids.get(v)
+                && written.query_row([id], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false)
+            {
+                others.push(v);
+            }
+        }
+        volumes.retain(|v| !others.contains(v));
         let sighted = self.db.conn().prepare_cached("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sightings'")?.exists([])?;
         if sighted {
             let mut seen = self.db.conn().prepare_cached("SELECT 1 FROM sightings WHERE label = ?1 LIMIT 1")?;
@@ -2336,6 +2410,21 @@ impl Catalog {
             return Ok(None);
         }
         Ok(Some(placed))
+    }
+
+    /// Whether a block is structure this node holds in the catalog's own
+    /// database, where it stays as the index: any other copies of it here
+    /// are extra, as second copies of leaves are.
+    pub fn structure_here(&self, key: Key<'_>) -> Result<bool> {
+        let Some(own) = self.own() else {
+            return Ok(false);
+        };
+        Ok(key.code() != IDENTITY && self.placements(key)?.iter().any(|&(v, ref form)| v == own && form != "raw"))
+    }
+
+    /// The label of the catalog's own database, the default volume's.
+    pub fn index_label(&self) -> Option<Vec<u8>> {
+        self.own().and_then(|own| self.volumes.get(own)).map(|volume| volume.label().to_vec())
     }
 
     /// Whether this node could let go of its own copies of a block.
@@ -2924,7 +3013,7 @@ impl Catalog {
                 stack.extend(crate::links::links(cid.codec(), block.data()).unwrap_or_default());
             }
         }
-        let (precipitated, dissolved) = self.claims_following(&mut seen, claims, false)?;
+        let (precipitated, dissolved) = self.claims_following(&mut seen, claims, true)?;
         for key in precipitated {
             copy(key)?;
         }
@@ -4416,12 +4505,17 @@ impl Catalog {
                 for store in volume.stores() {
                     for key in store.keys()? {
                         let id = self.db.intern(key.as_ref())?;
+                        if key.code() == IDENTITY {
+                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
+                            continue;
+                        }
                         if !self.record(id, &(v, store.name().to_owned()))? {
                             continue;
                         }
                         count = count.saturating_add(1);
                         if store.refs().is_none() || foreign.is_some() {
                             self.reindex_links(store.as_ref(), id, key.as_ref())?;
+                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
                         }
                     }
                 }

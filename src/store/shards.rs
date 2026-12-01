@@ -242,7 +242,9 @@ impl ShardStore {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(name) = name.to_str()
-                && name != ".temp"
+                // Nor `.temp`, nor anything else of holokeep's beside
+                // the blocks, such as superblocks
+                && !name.starts_with('.')
                 && entry.file_type()?.is_dir()
             {
                 shards.push((name.to_owned(), entry.path()));

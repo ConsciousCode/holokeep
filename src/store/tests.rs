@@ -2354,9 +2354,15 @@ fn shared_volumes_are_caught_up_with() {
     a.put_block(&one, CidVersion::V1).expect("put");
     a.copy_to("shared", &[]).expect("copy");
 
-    // Another node opening it learns what's there
+    // Another node opening it learns what's there, and that another node
+    // writes there, so its copies aren't its own to let go of
     b.add_volume("shared", &shared).expect("add");
     assert!(b.has(one.cid().multihash()).expect("has"));
+    let label = |catalog: &Catalog| catalog.volume_list().expect("volumes").into_iter().find(|volume| volume.name == "shared").map(|volume| volume.label).expect("shared");
+    a.load_volumes(&Capacities { own: None, volumes: [("shared".to_owned(), crate::config::Capacity::Bytes(1000))].into() });
+    b.load_volumes(&Capacities { own: None, volumes: [("shared".to_owned(), crate::config::Capacity::Bytes(1000))].into() });
+    assert!(a.own_labels().expect("labels").contains(&label(&a)), "what it wrote itself");
+    assert!(!b.own_labels().expect("labels").contains(&label(&b)));
     assert_eq!(b.get(one.cid().multihash()).expect("get").as_deref(), Some(&b"one"[..]));
 
     // And what's added and removed since

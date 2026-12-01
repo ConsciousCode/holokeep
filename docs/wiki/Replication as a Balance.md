@@ -163,10 +163,25 @@ disk.
 - **No two copies on one filesystem.** A copy doesn't move or go to a volume on
   the same device as another copy here, or on the same disk (see
   [[Replication and Retention#Risks]]).
+- **Structure is copied, never moved.** Structure (UnixFS nodes, IPLD and
+  claims) always has a copy in the repo's own database, which is the catalog's
+  index. When no member will take another copy, an audit may make one on another
+  of the node's volumes, as it does for leaves. Trim lets that extra copy go
+  once it's worth less than its space, but never the catalog's own copy.
+- **Claims go where what they're about goes.** When a block is copied to another
+  of the node's volumes, the claims about it go too: keeps, tags, sets of an
+  anchor to it, and the signatures and tombs about those. A dissolved claim
+  goes as a small file named by its CID, or as a row where the volume is a
+  database. They're a few hundred bytes, so they aren't weighed against the
+  space. A catalog rebuilt from that volume alone then knows what's kept there
+  (see [[Storage#Catching up between catalogs]]).
 - **A volume another member mounts isn't this node's to trim.** Once another
-  member has been seen holding copies on a volume, such as a NAS both mount, this
-  node never lets go of copies there: removing the file would take the other
-  member's copy too. Trim also leaves alone a copy on a volume that a member
+  member has been seen holding copies on a volume, such as a NAS both mount, or
+  catching up has found blocks there this node didn't put there, this node never
+  lets go of copies there: removing the file would take the other member's copy
+  too. The second is known before any sighting, which matters because thinning
+  extra copies asks no one. A volume carried over from another machine counts as
+  shared too, which only costs room. Trim also leaves alone a copy on a volume that a member
   says it holds the block on, before any sighting. Collection still removes what
   nothing keeps there, since it asks every member first.
 

@@ -471,6 +471,7 @@ impl Catalog {
                 return Ok(false);
             };
             self.record(id, &placed)?;
+            self.carry_claims(key, placed.0)?;
             Ok(true)
         })
     }
@@ -486,7 +487,9 @@ impl Catalog {
         let Some(placement) = placed.iter().find(|(v, _)| own.contains(v) && self.volumes.get(*v).is_some_and(|volume| volume.label().as_slice() == label)).cloned() else {
             return Ok(false);
         };
-        if placed.len() < 2 || placement.1 == "offset" {
+        // Nor the catalog's own copy of structure, which is its index
+        let index = Some(placement.0) == self.own() && placement.1 != "raw";
+        if placed.len() < 2 || placement.1 == "offset" || index {
             return Ok(false);
         }
         self.db.atomically(|| {
@@ -513,6 +516,7 @@ impl Catalog {
                 return Ok(false);
             };
             self.record(id, &placed)?;
+            self.carry_claims(key, placed.0)?;
             for placement in &from {
                 if let Some(bytes) = self.named(placement)?.remove(key)? {
                     self.gave(placement.0, bytes);
