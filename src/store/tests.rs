@@ -2371,6 +2371,47 @@ fn shared_volumes_are_caught_up_with() {
 }
 
 #[test]
+fn claims_found_on_a_shared_volume_are_read_as_claims() {
+    let scratch = Scratch::new("volumes-shared-claims");
+    let shared = scratch.path().join("shared");
+    let (mut a, mut b) = (router(), router());
+    a.add_volume("shared", &shared).expect("add");
+    let (one, two) = (raw(b"one"), raw(b"two"));
+    let keep = |blocks: &[&Block]| Claim::Keep(crate::claim::Keep::new(blocks.iter().map(|block| Link::from(block.cid().clone()))).expect("keep")).block();
+    let both = keep(&[&one, &two]);
+    a.put_block(&one, CidVersion::V1).expect("put");
+    a.put_block(&both, CidVersion::V1).expect("put");
+    a.copy_to("shared", &[]).expect("copy");
+    assert!(a.claims().expect("claims").has(both.cid().multihash()).expect("has"));
+
+    // Another node opening it reads the claim there as one, not just bytes
+    b.add_volume("shared", &shared).expect("add");
+    let claims = b.claims().expect("claims");
+    assert!(claims.has(both.cid().multihash()).expect("has"));
+    assert_eq!(claims.keeps().expect("keeps").len(), 2);
+
+    // As it does one written there since
+    let more = keep(&[&two, &raw(b"three")]);
+    a.put_block(&more, CidVersion::V1).expect("put");
+    a.copy_to("shared", &[]).expect("copy");
+    b.catch_up().expect("catch up");
+    assert!(b.claims().expect("claims").has(more.cid().multihash()).expect("has"));
+
+    // And one sent to it that it held only as bytes there, as one found
+    // by a build from before claims were read where they're found
+    let late = keep(&[&one, &raw(b"four")]);
+    a.put_block(&late, CidVersion::V1).expect("put");
+    a.copy_to("shared", &[]).expect("copy");
+    b.catch_up().expect("catch up");
+    let sql = "DELETE FROM claims WHERE claim = (SELECT id FROM multihashes WHERE multihash = ?1)";
+    b.db().conn().execute(sql, [late.cid().multihash().to_bytes()]).expect("forget");
+    assert!(!b.claims().expect("claims").has(late.cid().multihash()).expect("has"));
+    assert!(b.has(late.cid().multihash()).expect("has"), "still held, as bytes on the volume");
+    b.put_block(&late, CidVersion::V1).expect("put");
+    assert!(b.claims().expect("claims").has(late.cid().multihash()).expect("has"));
+}
+
+#[test]
 fn unreadable_blocks_are_short() {
     let scratch = Scratch::new("volumes-unreadable");
     let file = scratch.path().join("file");

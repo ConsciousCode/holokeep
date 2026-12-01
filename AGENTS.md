@@ -451,7 +451,17 @@ time watched and time away from here, both fading over the `ttl`, a
 the wiki's prior of 10 would never be outweighed. A gap over 5 minutes
 between looks (node off) counts for no one. Looked at each trickle tick.
 `Worth` and `Scales` carry `q_node`; `Worth::even` for tests. Clients
-don't count. Not done, noted: wanting claims about blocks held on a
-shared volume though the account can't see them yet (why a keep never
-reaches a member holding its target only on a shared volume; the notices
-protocol, `net/structure.rs`, is the backreference push).
+don't count.
+
+The keep that never reached a member holding its target only on a shared
+volume (fixed 2026-12-01) wasn't about wanting, as first guessed: the
+notices protocol (`net/structure.rs`, the backreference push) already
+wants by the index, which knows the volume's blocks. Two things stopped
+it. A full node refused the whole push (`answer_push`'s room check), so
+claims now need no room (`Push::room_needed`), per the user's best-effort
+backreference principle. And alpha's audits had put the keep's signature
+on the shared volume, so beta held it as flatfs bytes, took itself to
+have it, and never asked, while its claim index lacked it: catch-up now
+reads new blocks of at most 64 KiB and indexes claims among them
+(`index_found_claim`), and a claim put that's already held elsewhere goes
+into the claim index (`index_claim`). Each half checked by mutation.

@@ -218,6 +218,12 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
         Ok(())
     }
 
+    /// A block's size, if the store knows it without reading it.
+    fn size_of(&self, key: Key<'_>) -> Result<Option<u64>> {
+        let _ = key;
+        Ok(None)
+    }
+
     /// Whether a block's kept as a delta on another.
     fn is_delta(&self, key: Key<'_>) -> Result<bool> {
         let _ = key;
@@ -269,6 +275,11 @@ const ASK_FOR_LOST: std::time::Duration = std::time::Duration::from_hours(1);
 /// How long catching up as a catalog's opened waits for another writer,
 /// before leaving it for next time.
 const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The biggest block found on a volume that's read to see if it's a claim:
+/// claims are a few hundred bytes, leaves up to a megabyte, so this spares
+/// reading every leaf another node writes to a shared volume.
+const FOUND_CLAIM_MAX: u64 = 64 * 1024;
 
 /// A shared `SQLite` connection, so stores in the same file can share a
 /// transaction.
@@ -1981,6 +1992,7 @@ impl Catalog {
                             if store.refs().is_none() {
                                 self.reindex_links(store.as_ref(), id, key.as_ref())?;
                             }
+                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
                         }
                     }
                     for key in &changes.removed {
@@ -2114,6 +2126,46 @@ impl Catalog {
         }
         self.record(id, &(own, form.to_owned()))?;
         Ok(true)
+    }
+
+    /// Take a claim into the claim index if it lacks it, as when the claim's
+    /// held on a volume another node wrote it to. The claim index is what
+    /// says what's kept, tagged and signed, so a claim held anywhere is to
+    /// be read there. Whether it was taken in.
+    fn index_claim(&self, id: Id, block: &Block) -> Result<bool> {
+        let (Some(claims), Some(own)) = (&self.claims, self.own()) else {
+            return Ok(false);
+        };
+        if block.cid().codec() != crate::cid::DAG_CBOR_CODEC || claims.has(block.cid().multihash())? || Claim::parse(block.data()).is_none() {
+            return Ok(false);
+        }
+        if claims.put(block)? != Put::Stored {
+            return Ok(false);
+        }
+        self.record(id, &(own, claims.name().to_owned()))?;
+        claims.arrived(id)?;
+        Ok(true)
+    }
+
+    /// Index a block found on a volume as a claim, if it's a small one that
+    /// is: claims are only ever dag-cbor, so that's the CID it's read as.
+    fn index_found_claim(&self, store: &dyn Store, id: Id, key: Key<'_>) -> Result<()> {
+        if self.claims.is_none() || store.size_of(key)?.is_none_or(|size| size > FOUND_CLAIM_MAX) {
+            return Ok(());
+        }
+        let Some(data) = store.get(key)? else {
+            return Ok(());
+        };
+        let cid = Cidv1::new(crate::cid::DAG_CBOR_CODEC, decode_key("router", &key.to_bytes())?);
+        let Ok(block) = Block::verify(cid, data.into_boxed_slice()) else {
+            return Ok(());
+        };
+        if self.index_claim(id, &block)? {
+            self.db.conn()
+                .prepare_cached("INSERT OR IGNORE INTO block_cids (block, prefix) VALUES (?1, ?2)")?
+                .execute(params![id, cid_prefix(block.cid(), CidVersion::V1)])?;
+        }
+        Ok(())
     }
 
     /// Forget a block's placement in a volume, returning how many there
@@ -4147,6 +4199,7 @@ impl Catalog {
                 if provenance != Provenance::Unknown {
                     self.named(&placed)?.put_from(block, provenance)?;
                 }
+                self.index_claim(id, block)?;
                 placed
             }
             else {
@@ -4503,6 +4556,8 @@ impl<T: Store + ?Sized> Store for Rc<T> {
     fn catch_up(&self) -> Result<Changes> { (**self).catch_up() }
     fn rescan(&self) -> Result<()> { (**self).rescan() }
     fn remove(&self, key: Key<'_>) -> Result<Option<u64>> { (**self).remove(key) }
+    fn size_of(&self, key: Key<'_>) -> Result<Option<u64>> { (**self).size_of(key) }
+    fn is_delta(&self, key: Key<'_>) -> Result<bool> { (**self).is_delta(key) }
 }
 
 impl<T: BlockIndex + ?Sized> BlockIndex for Rc<T> {

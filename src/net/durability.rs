@@ -180,6 +180,18 @@ impl Push {
         u64::try_from(self.blocks.iter().fold(0usize, |size, (_, data)| size.saturating_add(data.len()))).unwrap_or(u64::MAX)
     }
 
+    /// The bytes of the blocks it carries that need room where they're
+    /// kept: not claims, which are small and say what links to what's
+    /// held, so a node takes them in however full it is (a best effort to
+    /// know every backreference to what it holds), nor identity blocks,
+    /// which are their CIDs.
+    pub fn room_needed(&self) -> u64 {
+        let needs = |(cid, data): &&(ByteBuf, ByteBuf)| {
+            Link::decode(cid).is_ok_and(|link| link.hashcode() != IDENTITY && !(link.codec() == crate::cid::DAG_CBOR_CODEC && crate::claim::Claim::parse(data).is_some()))
+        };
+        u64::try_from(self.blocks.iter().filter(needs).fold(0usize, |size, (_, data)| size.saturating_add(data.len()))).unwrap_or(u64::MAX)
+    }
+
     /// How many blocks it carries.
     pub const fn len(&self) -> usize {
         self.blocks.len()
@@ -542,7 +554,7 @@ pub fn offered(catalog: &Catalog) -> Result<Offer> {
 /// Keep what's pushed, if there's room and each block matches its CID,
 /// noting the sender's copies of what's kept.
 pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push: Push) -> Result<Kept> {
-    let size = push.size();
+    let size = push.room_needed();
     if catalog.room()?.is_some_and(|room| size > room) {
         return Ok(Kept::default());
     }
@@ -1193,6 +1205,33 @@ mod tests {
         // And its offers say as much
         let advert = Advert::default();
         assert_eq!(answer_advert(&catalog, &sightings, &peer, &advert).expect("advert").offer.and_then(|offer| offer.free), Some(40));
+    }
+
+    #[test]
+    fn claims_are_taken_however_full_a_node_is() {
+        let (db, mut catalog, _) = catalog_of(0);
+        let sightings = Sightings::open(db).expect("sightings");
+        let peer = libp2p::identity::Keypair::generate_ed25519().public().to_peer_id();
+        let push = |blocks: &[&Block]| Push {
+            blocks: blocks.iter().map(|block| (ByteBuf::from(block.cid().to_bytes()), ByteBuf::from(block.data().to_vec()))).collect(),
+            copies: Vec::new(),
+            user: None,
+            guest: false,
+        };
+        catalog.set_quota(Some(10));
+        let leaf = Block::hash(crate::cid::Cidv1Spec::default(), vec![7; 60].into());
+        let cid = |n: u8| Link::from(Block::hash(crate::cid::Cidv1Spec::default(), vec![n].into()).cid().clone());
+        // A keep of one block dissolves into its CID; of two, it's hashed
+        let dissolved = crate::claim::Claim::Keep(crate::claim::Keep::new([leaf.cid().clone().into()]).expect("keep")).block();
+        let hashed = crate::claim::Claim::Keep(crate::claim::Keep::new([cid(1), cid(2)]).expect("keep")).block();
+        assert_eq!(dissolved.cid().hashcode(), IDENTITY);
+        assert_ne!(hashed.cid().hashcode(), IDENTITY);
+        assert_eq!(push(&[&dissolved, &hashed]).room_needed(), 0);
+        assert_eq!(push(&[&dissolved, &hashed, &leaf]).room_needed(), 60);
+        // Past what the account may have, the leaf's refused, the claims not
+        assert!(answer_push(&catalog, &sightings, &peer, push(&[&leaf])).expect("push").kept.is_empty());
+        assert_eq!(answer_push(&catalog, &sightings, &peer, push(&[&hashed])).expect("push").kept.len(), 1);
+        assert!(catalog.has(hashed.cid().multihash()).expect("has"));
     }
 
     #[test]

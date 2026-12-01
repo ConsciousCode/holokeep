@@ -352,6 +352,10 @@ impl Store for ShardStore {
         })
     }
 
+    fn size_of(&self, key: Key<'_>) -> Result<Option<u64>> {
+        self.listed_size(key)
+    }
+
     /// List every shard again.
     fn rescan(&self) -> Result<()> {
         self.db.atomically(|| {
@@ -363,6 +367,17 @@ impl Store for ShardStore {
             }
             Ok(())
         })
+    }
+}
+
+impl ShardStore {
+    /// A blob's size, as last listed.
+    fn listed_size(&self, key: Key<'_>) -> Result<Option<u64>> {
+        let size: Option<i64> = self.db.conn()
+            .prepare_cached("SELECT s.size FROM multihashes m JOIN shard_files s ON s.blob = m.id WHERE m.multihash = ?1 AND s.dir = ?2")?
+            .query_row(params![key.to_bytes(), self.id], |row| row.get(0))
+            .optional()?;
+        Ok(size.and_then(|size| u64::try_from(size).ok()))
     }
 }
 

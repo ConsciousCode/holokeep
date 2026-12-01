@@ -1014,6 +1014,17 @@ scenario_shared_volume() {
     node_up beta --capacity 1K
     # alpha's audits may put second copies there meanwhile, so at least
     [ "$(shared_blocks beta)" -ge "$before" ] || fail "beta doesn't see what's on the shared volume"
+    # A block's beta's account's to read once a keep of its user reaches
+    # it, which comes over the network; the bytes needn't, as they're on
+    # the volume
+    on alpha hk keep add "$cid" >/dev/null || fail "alpha couldn't keep its file"
+    wait_for "beta to hear of alpha's keep" sh_on beta "hk keep ls | grep -q $cid"
+    cut_off beta
+    if [ "$(sh_on beta "hk cat $cid | sha256sum")" != "$sum" ]; then
+        put_back beta
+        fail "beta couldn't read what's on the shared volume with no network"
+    fi
+    put_back beta
     # The same file added on beta is beta's too, kept where it is
     on alpha cat /tmp/f | podman exec -i "$run-beta" sh -c 'cat > /tmp/f'
     [ "$(on beta hk add -q /tmp/f | tail -1)" = "$cid" ] || fail "beta's file isn't alpha's"

@@ -279,6 +279,16 @@ Only blocks are replicated between volumes, never database rows. Copying a
 block means putting it, by multihash, into whatever forms the destination
 supports.
 
+A claim found on a flatfs volume is read as a claim, not only recorded as
+bytes. On catching up, each new block of at most 64 KiB is read, and if it
+parses as a claim it goes into the catalog's claim index too. A claim sent to
+the node that it held only as bytes on such a volume goes in the same way.
+Without this, a member could hold a keep's signature as bytes on a shared
+volume. It would take itself to have the signature and never ask for it, and
+the keep would never count there. The 64 KiB limit spares reading every leaf
+another node writes: claims are a few hundred bytes, and leaves are up to a
+megabyte.
+
 ## Schema migration
 
 Each store creates its tables if they're missing, and adds any columns it

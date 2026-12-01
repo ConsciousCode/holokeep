@@ -615,6 +615,13 @@ When a block is sent to a member (by push, fetch or because it was wanted), the
 structure that links to it is sent too. This goes one step only: what links to
 what a member holds, not what links to that in turn.
 
+A node takes in the claims it's sent however full it is. Claims are small, and
+they say what links to what the node holds, which it tries to know about as far
+as it can. So only a push's other blocks have to fit in its room and in the
+account's quota. A keep sent to a full member that holds its target on a shared
+volume would otherwise be refused, and the member's account would never be able
+to read the target.
+
 The protocols for durability (`adverts`, `push`), trimming (`trim`, `dropped`)
 and garbage collection (`condemn`) are described in
 [[Replication and Retention]].
