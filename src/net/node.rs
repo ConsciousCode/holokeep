@@ -400,6 +400,8 @@ pub struct Node {
     /// told.
     telling: HashMap<request_response::OutboundRequestId, (PeerId, Hosts)>,
     condemned: Condemned,
+    /// How often members are out of reach from here (see `presence`).
+    presence: super::presence::Presence,
     /// Files imported in place found changed, for whoever runs the node
     /// to import again if they're mounted.
     changed: Vec<PathBuf>,
@@ -542,7 +544,7 @@ impl Node {
         let swarm = Swarm::new(transport, behaviour, peer, config);
         let sightings = Sightings::open(catalog.db().clone())?.with_ttl(tunables.ttl);
         let cursors = Cursors::open(catalog.db().clone(), members.mesh())?;
-        let condemned = Condemned::open(catalog.db().clone())?.with_grace(tunables.ttl);
+        let (condemned, presence) = (Condemned::open(catalog.db().clone())?.with_grace(tunables.ttl), super::presence::Presence::open(catalog.db().clone(), members.mesh())?.with_ttl(tunables.ttl));
         let mut node = Self {
             swarm,
             members,
@@ -574,7 +576,7 @@ impl Node {
             hosts_said: HashMap::new(),
             heard: HashSet::new(),
             telling: HashMap::new(),
-            condemned,
+            condemned, presence,
             changed: Vec::new(),
             condemning: HashMap::new(),
             granted: None,
@@ -1425,6 +1427,7 @@ impl Node {
         // read them to notice
         let files = self.catalog.external_files(Some(durability::EXTERNAL))?;
         self.forget_changed(&files)?;
+        self.look_at_members()?;
         if self.connected().is_empty() {
             return Ok(None);
         }
@@ -1605,6 +1608,21 @@ impl Node {
         self.weighing.copy_loss
     }
 
+    /// The chance of a member being out of reach, as watched from here,
+    /// starting from `copy_loss` (see `presence`).
+    pub fn node_loss(&self) -> Result<f64> {
+        self.presence.q(self.weighing.copy_loss)
+    }
+
+    /// Note who of this mesh's members is connected now, for how often
+    /// they're out of reach. Clients don't count: their copies don't.
+    fn look_at_members(&self) -> Result<()> {
+        let me = self.peer_id();
+        let members: Vec<PeerId> = self.members.list()?.into_keys().filter(|peer| *peer != me && !self.is_client(peer)).collect();
+        let connected: HashSet<PeerId> = self.connected().into_iter().collect();
+        self.presence.look(&members, &connected, None)
+    }
+
     /// How long a copy sighted on another member is believed in.
     pub const fn ttl(&self) -> Duration {
         self.sightings.ttl()
@@ -1664,7 +1682,7 @@ impl Node {
             let id = self.next_trim;
             self.next_trim = id.wrapping_add(1);
             let peers = self.machines_for(&local);
-            let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, cost: self.cost()? };
+            let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, q_node: self.node_loss()?, cost: self.cost()? };
             let public = self.public_cost()?;
             let (mut trim, intents) = self.catalog.viewing(local.uid, |catalog| Trim::start(catalog, &self.sightings, &peers, scales, public, hand_off, keys.iter().cloned()))??;
             for intent in intents {
@@ -2001,7 +2019,7 @@ impl Node {
             let id = self.next_audit;
             self.next_audit = id.wrapping_add(1);
             let peers = self.machines_for(&local);
-            let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, cost: self.cheapest(&peers) };
+            let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, q_node: self.node_loss()?, cost: self.cheapest(&peers) };
             let (mut audit, adverts) = self.catalog.viewing(local.uid, |catalog| Audit::start(catalog, &self.sightings, (me, self.client_of.is_none()), &peers, scales, theirs))??;
             for advert in adverts {
                 let advert = advert.for_user(local.user_bytes().as_deref());

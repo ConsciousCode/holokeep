@@ -117,30 +117,42 @@ impl Counts {
     }
 }
 
-/// What a block's copies are worth: `n` wanted, each lost with the
-/// chance `q`.
+/// What a block's copies are worth: `n` wanted, each volume's lost with
+/// the chance `q`, and each node out of reach with the chance `q_node`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Worth {
     pub n: usize,
     pub q: f64,
+    pub q_node: f64,
 }
 
 impl Worth {
-    /// What its `k`-th copy is worth.
+    /// What its `k`-th copy is worth, by volume.
     pub fn of(self, k: usize) -> f64 {
         value(k, self.n, self.q)
     }
 
+    /// What its `k`-th copy is worth, by node.
+    pub fn of_node(self, k: usize) -> f64 {
+        value(k, self.n, self.q_node)
+    }
+
+    /// Copies weighed with the same chance of losing either.
+    pub const fn even(n: usize, q: f64) -> Self {
+        Self { n, q, q_node: q }
+    }
+
     /// What every copy's worth to a block that wants only one where it
     /// counts, such as a client's, whose own copies don't: all there is.
-    pub const EVERYTHING: Self = Self { n: usize::MAX, q: PRIOR };
+    pub const EVERYTHING: Self = Self::even(usize::MAX, PRIOR);
 
     /// What copies taking a block from `without` to `with` are worth:
     /// half of what each count gains, each copy more by the copy that
-    /// makes it so.
+    /// makes it so, by its own chance of loss.
     pub fn adds(self, without: Counts, with: Counts) -> f64 {
-        let gain = |from: usize, to: usize| (from.saturating_add(1)..=to).map(|k| self.of(k)).sum::<f64>();
-        f64::midpoint(gain(without.volumes, with.volumes), gain(without.nodes, with.nodes))
+        let volumes: f64 = (without.volumes.saturating_add(1)..=with.volumes).map(|k| self.of(k)).sum();
+        let nodes: f64 = (without.nodes.saturating_add(1)..=with.nodes).map(|k| self.of_node(k)).sum();
+        f64::midpoint(volumes, nodes)
     }
 
     /// Whether copies taking a block from `without` to `with` are worth
@@ -152,20 +164,23 @@ impl Worth {
     }
 }
 
-/// What a node weighs copies by: the copies a block wants unless a keep
-/// says otherwise, the chance of losing a copy, and what space costs, here
-/// or, cheapest, elsewhere, as what's weighing asks.
+/// What a node weighs copies by.
+///
+/// The copies a block wants unless a keep says otherwise, the chances of
+/// losing a volume's copy and of a node's being out of reach, and what
+/// space costs, here or, cheapest, elsewhere, as what's weighing asks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scales {
     pub copies: usize,
     pub q: f64,
+    pub q_node: f64,
     pub cost: f64,
 }
 
 impl Scales {
     /// What the copies of a block wanting `n` are worth.
     pub const fn worth(self, n: usize) -> Worth {
-        Worth { n, q: self.q }
+        Worth { n, q: self.q, q_node: self.q_node }
     }
 }
 
@@ -228,7 +243,7 @@ mod tests {
 
     #[test]
     fn a_copy_is_worth_half_what_it_adds_to_each_count() {
-        let worth = Worth { n: 2, q: 0.1 };
+        let worth = Worth::even(2, 0.1);
         let one = Counts { volumes: 1, nodes: 1 };
         // A new node on a new volume, as one copy was before
         assert!((worth.adds(one, one.and_node()) - 1.0).abs() < 1e-12);
@@ -240,5 +255,10 @@ mod tests {
         assert!(worth.adds(one, one).abs() < f64::EPSILON);
         assert!((worth.adds(Counts::default(), one) - 10.0).abs() < 1e-9);
         assert!(Counts { volumes: 2, nodes: 1 }.covers(one) && !one.covers(Counts { volumes: 2, nodes: 1 }));
+        // Nodes often out of reach: a copy past n is worth more by node
+        let flaky = Worth { q_node: 0.5, ..worth };
+        let two = Counts { volumes: 2, nodes: 2 };
+        assert!((flaky.adds(two, two.and_node()) - f64::midpoint(0.1, 0.5)).abs() < 1e-12);
+        assert!((flaky.adds(two, two.and_volume()) - 0.05).abs() < 1e-12);
     }
 }

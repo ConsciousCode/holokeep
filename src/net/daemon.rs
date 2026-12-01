@@ -1325,6 +1325,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     let public = node.catalog().public_fill(node.cooperative())?.map_or_else(String::new, |fill| format!(", {:.1}% of it, space costing {:.3}", fill.share() * 100.0, fill.cost()));
     let _ = writeln!(out, "public\t{} held of a {}% share{public}", crate::health::bytes(held), node.cooperative() * 100.0);
     let _ = writeln!(out, "copy loss\t{}", node.copy_loss());
+    let _ = writeln!(out, "node loss\t{:.3}, as members have been out of reach lately", node.node_loss()?);
     let _ = writeln!(out, "ttl\t{}", crate::config::duration_text(node.ttl()));
     let _ = writeln!(out, "collecting\t{}", if collecting { "yes" } else { "no" });
     let _ = writeln!(out, "condemned\t{}", node.condemned().count()?);

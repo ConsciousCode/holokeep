@@ -1045,7 +1045,7 @@ mod tests {
         Replica { label: vec![label], risks: risks.iter().map(|&risk| risk.to_owned()).collect() }
     }
 
-    const TWO: Worth = Worth { n: 2, q: 0.1 };
+    const TWO: Worth = Worth::even(2, 0.1);
 
     /// `k` copies, one to a node.
     const fn each(k: usize) -> Counts {
@@ -1226,7 +1226,7 @@ mod tests {
         sightings.see(key.as_ref(), &peer, &replica(1, &["volume:01", "disk:elsewhere"])).expect("see");
         // Enough copies, freshly sighted: nothing to say
         let advertised = |sightings: &Sightings| {
-            Audit::start(&catalog, sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, cost: 1.0 }, [key.clone()]).expect("start").0.report.advertised
+            Audit::start(&catalog, sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()]).expect("start").0.report.advertised
         };
         assert_eq!(advertised(&sightings), 0);
         // Four days on, it's due

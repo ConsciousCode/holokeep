@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn copies_here_are_worth_what_they_add_to_each_count() {
-        let worth = Worth { n: 2, q: 0.1 };
+        let worth = Worth::even(2, 0.1);
         let replica = |label: u8| Replica { label: vec![label], risks: Vec::new() };
         let elsewhere = BTreeMap::from([(PeerId::random(), vec![replica(9)])]);
         let candidate = |mine: Vec<Replica>| Candidate { granted: elsewhere.clone(), ..Candidate::new(mine, Vec::new(), Some(worth), 1.0, Values::default()) };
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn what_a_copy_is_used_here_keeps_it_till_space_costs_more() {
-        let worth = Some(Worth { n: 2, q: 0.1 });
+        let worth = Some(Worth::even(2, 0.1));
         let replica = |label: u8| Replica { label: vec![label], risks: Vec::new() };
         let at = |own: f64| Costs { own, public: f64::INFINITY };
         let idle = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], worth, 1.0, Values::default());
@@ -599,14 +599,14 @@ mod tests {
         let asked = |served: f64| Values { served, leased: true, ..Values::default() };
         // A copy adding nothing, the volumes staying holding it, that the
         // public asks for daily, of ten strangers
-        let third = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], Some(Worth { n: 2, q: 0.1 }), 1.0, asked(7.0));
+        let third = Candidate::new(vec![replica(1)], vec![replica(2), replica(3)], Some(Worth::even(2, 0.1)), 1.0, asked(7.0));
         assert!(!third.goes(Costs { own: 1.0, public: 0.0 }), "the share empty, it's held");
         assert!(third.public(Costs { own: 1.0, public: 0.0 }));
         assert!(!third.goes(Costs { own: 1.0, public: 7.0 }), "till the share's seven eighths full");
         assert!(third.goes(Costs { own: 1.0, public: 7.5 }));
         assert!(!third.public(Costs { own: 0.0, public: 0.0 }), "worth its space to the node, space costing nothing, it's the node's own");
         // Its lease lapsed, nothing holds it for the public
-        let lapsed = Candidate::new(vec![replica(1)], vec![replica(2)], Some(Worth { n: 1, q: 0.1 }), 1.0, Values { leased: false, ..asked(7.0) });
+        let lapsed = Candidate::new(vec![replica(1)], vec![replica(2)], Some(Worth::even(1, 0.1)), 1.0, Values { leased: false, ..asked(7.0) });
         assert!(lapsed.goes(Costs { own: 1.0, public: 0.0 }));
         // The public's alone: worth nothing but what it's asked, and can go
         // with no other copy

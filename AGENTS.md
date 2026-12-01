@@ -442,4 +442,16 @@ and trim skips a copy on a label a member's grant names. Checked by
 mutation: without it the scenario fails. Found there, not fixed: a keep
 doesn't reach a member that holds its target only on a shared volume,
 so that member's account can't read it (claims go to members that ask).
-Step 3, `q_node` measured from sightings.
+Step 3 built (2026-11-30): `q_node` measured (`net/presence.rs`), not
+from sightings after all but from connections: per member of the mesh,
+time watched and time away from here, both fading over the `ttl`, a
+`presence` table keyed by mesh (meshes share the catalog's database).
+`q_node` is away over watched, summed, with `copy-loss` as a prior worth
+*one* member-`ttl`: the fading caps each member's data at one `ttl`, so
+the wiki's prior of 10 would never be outweighed. A gap over 5 minutes
+between looks (node off) counts for no one. Looked at each trickle tick.
+`Worth` and `Scales` carry `q_node`; `Worth::even` for tests. Clients
+don't count. Not done, noted: wanting claims about blocks held on a
+shared volume though the account can't see them yet (why a keep never
+reaches a member holding its target only on a shared volume; the notices
+protocol, `net/structure.rs`, is the backreference push).

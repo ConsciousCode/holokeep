@@ -219,8 +219,6 @@ rule saying which kind of copy is preferred. The preference comes from the sum:
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
 
-For now both counts use one `q`, `copy-loss`; measuring `q_node` is next.
-
 ### Two failure rates
 
 `q_volume` and `q_node` shouldn't be the same number, because nodes go offline
@@ -228,11 +226,23 @@ far more often than disks die.
 
 - **`q_volume`** stays `copy-loss`, a stated value. Disk deaths are too rare to
   estimate well (see [[#Failure rates]]).
-- **`q_node`** could be measured. Nodes going offline is common, and members
-  already watch for it through sightings and the `ttl`. So it could find its own
-  level, with no setting.
+- **`q_node`** is measured. Nodes going offline is common, and each node sees it
+  happen, so `q_node` finds its own level, with no setting:
+  - For each member of its mesh (clients don't count, as their copies don't), a
+    node counts the time it has watched the member and the time it couldn't
+    reach it. Both counts fade by a factor of `e` over the `ttl`, as uses do, so
+    the measure follows how things have been lately.
+  - `q_node` is the share of the watched time that members were away, over all
+    of them. `copy-loss` is the prior, counted as one member watched for one
+    `ttl`. So a new node starts where `q_volume` is, and its own watching
+    outweighs the prior once it has watched a few members for about a `ttl`.
+  - Only the time the node itself runs is watched. A gap of more than five
+    minutes between looks, when the node was off or asleep, counts for no one.
+  - "Away" means away from here: a member cut off from this node by the network
+    counts, since that's the access this node would lose.
+  - `hk node status` shows it as `node loss`.
 
-`n` would stay one setting for both counts until there's a reason to split it.
+`n` stays one setting for both counts until there's a reason to split it.
 
 ## Adding and dropping
 
@@ -373,5 +383,5 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
   The rules on this page would apply unchanged among those candidates.
 
 Source: `src/balance.rs`, with its use in `src/net/durability.rs` and
-`src/net/trim.rs`; `src/store/room.rs` for choosing a volume;
+`src/net/trim.rs`; `src/store/room.rs` for choosing a volume; `src/net/presence.rs` for `q_node`;
 `src/store/uses.rs` for local value.
