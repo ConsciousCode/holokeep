@@ -391,14 +391,24 @@ there can't really be a main volume"):
     claim index (tags, keeps, heads, grants) apart from claim rows, and
     whatever `file_root`, `rehome` and the mount-point scan read of
     `unixfs_*` (those read `blocks.db` only now).
-  - **Claims move and are collected** like structure, by different
-    rules: a claim goes once everything it's about has been collected
-    everywhere (the user's first design; "never collected" came in
-    later). Sets go with their anchor once nothing keeps it; tombs only
-    after what they retract is gone everywhere, or it comes back;
-    grants, certificates and signatures with what they're about. More
-    copies of claims for recovering the index come from step 2's
-    `k_volume`, claims being tiny, not from a rule.
+  - **Claims are collected** (built 2026-11-30; the wiki's "Collecting
+    claims"): a claim goes once it's retracted by a tomb that counts, or
+    everything it's about is gone (not held, not referenced, not
+    leased), the user's first design ("never collected" came in later).
+    An identity target (an anchor) is gone once unreferenced, so sets go
+    with their anchor once nothing keeps it. Tombs and signatures go once
+    what they target has; `device`, `name` and `grant` never, nor their
+    tombs. A member answers `condemn` for a claim by these rules, so it
+    keeps a tomb while it holds what the tomb retracts. Claims about what
+    goes, and about an anchor a gone block linked to, are judged in the
+    cascade; the trickle samples claims (`claim_sample`) as dissolved ones
+    are in no volume. A dry run on a copy of ender's catalog found 3 of
+    about 27,000 collectable: two sets of an unreferenced anchor, and a
+    keep that never counted. Not handled: a member lacking a tomb can't
+    say it holds what the tomb retracts. More copies of claims for
+    recovering the index come from step 2's `k_volume`, not a rule.
+    Structure stays in the catalog: its index would be most of it again
+    (decided with the user, 2026-11-30).
   - **A superblock** on each volume, the user's idea: keys (sealed) and
     what's needed to bring the node back from that volume alone. The
     user's further idea: a key per superblock, signed by the node's key

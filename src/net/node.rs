@@ -1871,7 +1871,9 @@ impl Node {
     /// due, and ask connected members whether they keep what's condemned.
     /// See `collect`.
     pub fn collect(&mut self, all: bool) -> Result<collect::Report> {
-        let keys = if all { self.catalog.keys()? } else { self.catalog.sample(durability::FRESH)? };
+        let mut keys = if all { self.catalog.keys()? } else { self.catalog.sample(durability::FRESH)? };
+        // Claims too, dissolved ones being in no volume to sample
+        keys.extend(self.catalog.claim_sample((!all).then_some(durability::FRESH))?);
         let mut report = collect::judge(&self.catalog, &self.condemned, &keys, None)?;
         report.add(&self.collect_due()?);
         self.ask_condemned()?;

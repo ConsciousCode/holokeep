@@ -1736,15 +1736,24 @@ fn collecting_a_file_takes_its_kept_file_along() {
     let root = import_copying(&mut router, &file);
     let root = owned(root.cid.multihash()).expect("root");
     assert!(router.can_collect(root.as_ref()).expect("can") && !router.referenced(root.as_ref()).expect("referenced"));
-    let (dropping, leaves) = router.collect_all(std::slice::from_ref(&root)).expect("collect");
+    let (dropping, children) = router.collect_all(std::slice::from_ref(&root)).expect("collect");
     assert_eq!(dropping.dropped, [root]);
-    assert_eq!(leaves.len(), 16);
+    // Its leaves, and the claim saying it's the same as the whole file
+    let (said, leaves): (Vec<Multihash>, Vec<Multihash>) = children.into_iter().partition(|key| router.is_claim(key.as_ref()).expect("claim"));
+    assert_eq!((said.len(), leaves.len()), (1, 16));
+    // The whole file's kept as the leaves' bytes, not a block of its own,
+    // so with the root gone the claim has nothing left to be about
+    assert!(router.can_collect(said[0].as_ref()).expect("can"));
     // Nothing references the leaves now, and they go together, moving nothing
     assert!(leaves.iter().all(|leaf| !router.referenced(leaf.as_ref()).expect("referenced")));
     let (dropping, _) = router.collect_all(&leaves).expect("collect");
     assert_eq!((dropping.dropped.len(), dropping.freed), (16, 1000));
     assert!(kept_files(&scratch).is_empty());
     assert_eq!(forms(&router), [("claims".to_owned(), 1)], "but what was said of it");
+    let (dropping, _) = router.collect_all(&said).expect("collect");
+    assert_eq!(dropping.dropped, said);
+    assert!(forms(&router).is_empty());
+    assert!(!router.is_claim(said[0].as_ref()).expect("claim"));
 }
 
 #[test]
@@ -4210,4 +4219,47 @@ fn a_watch_stopped_stays_as_it_was_and_whats_unchanged_isnt_read_again() {
     assert!(catalog.remount(&rewatched).is_err(), "not watched");
     assert_eq!(catalog.anchor_value(&mount.anchor).expect("value"), Some(third));
     assert!(catalog.unwatch(None, Some(&mount.anchor)).expect("unwatch").is_none(), "once");
+}
+
+#[test]
+fn claims_are_collected_once_theres_nothing_left_theyre_about() {
+    let router = router();
+    let key = |link: &crate::model::Link| owned(link.multihash()).expect("key");
+    let (a, b, value) = (raw(b"tagged"), raw(b"kept"), raw(b"an anchor's value"));
+    for block in [&a, &b, &value] {
+        router.put_block(block, CidVersion::V1).expect("put");
+    }
+
+    // A tag stays while what it tags is here, and is judged as that goes
+    let music = key(&router.tag(&link(&a), &tag("music")).expect("tag"));
+    assert!(router.is_claim(music.as_ref()).expect("claim") && !router.can_collect(music.as_ref()).expect("can"));
+    let (_, children) = router.collect_all(&[key(&link(&a))]).expect("collect");
+    assert!(children.contains(&music), "{children:?}");
+    assert!(router.can_collect(music.as_ref()).expect("can"));
+    let (dropping, _) = router.collect_all(std::slice::from_ref(&music)).expect("collect");
+    assert_eq!(dropping.dropped, std::slice::from_ref(&music));
+    assert!(!router.is_claim(music.as_ref()).expect("claim") && tagged(&router, "music").is_empty());
+
+    // A keep that counts references what it keeps; retracted, it goes, and
+    // its tomb once it's gone
+    let keep = key(&router.keep(&link(&b)).expect("keep"));
+    assert!(!router.can_collect(keep.as_ref()).expect("can"));
+    let tombs = router.unkeep(&link(&b)).expect("unkeep");
+    let tomb = key(&tombs[0]);
+    assert!(router.can_collect(keep.as_ref()).expect("can"), "retracted");
+    assert!(!router.can_collect(tomb.as_ref()).expect("can"), "what it retracts is here");
+    let (_, children) = router.collect_all(std::slice::from_ref(&keep)).expect("collect");
+    assert!(children.contains(&tomb) && children.contains(&key(&link(&b))), "{children:?}");
+    assert!(router.can_collect(tomb.as_ref()).expect("can"));
+    router.collect_all(std::slice::from_ref(&tomb)).expect("collect");
+    assert!(!router.is_claim(tomb.as_ref()).expect("claim"));
+
+    // An anchor's sets are its live history while it's kept, and go with
+    // it once it isn't
+    let anchor = router.new_anchor().expect("anchor");
+    router.keep(&anchor).expect("keep");
+    let set = key(&router.set_anchor(&anchor, &link(&value)).expect("set"));
+    assert!(!router.can_collect(set.as_ref()).expect("can"));
+    router.unkeep(&anchor).expect("unkeep");
+    assert!(router.can_collect(set.as_ref()).expect("can"), "nothing keeps its anchor");
 }

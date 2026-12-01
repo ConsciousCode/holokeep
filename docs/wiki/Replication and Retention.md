@@ -309,7 +309,7 @@ Note these cases:
 
 - Tags don't keep things.
 - A tomb's link to the claim it retracts is the opposite of a reference.
-- Claims are never collected.
+- Claims are collected by rules of their own; see [[#Collecting claims]].
 
 ### Anchor history
 
@@ -331,6 +331,46 @@ let go of are removed. Each account's root anchor (its top-level directory) is
 protected by a keep of its own (see [[Anchors and Names#The root anchor]]). So
 everything named under the root is kept, however deeply, including everything
 the root has ever named.
+
+### Collecting claims
+
+A claim is about something: its targets. Once nothing it's about is left, the
+claim has nothing left to say, so it's condemned and collected like a block. Why
+keep a tag on a file you haven't had for years? A target is **gone** when this
+node doesn't hold it and nothing here references it. A block that's referenced
+but missing, a lost one, isn't gone, so the claims about it stay, including the
+`lost` claim that reports it.
+
+What each kind of claim is about:
+
+- **Tags, keeps, `lost`, `same` and `public` claims** are about their targets,
+  blocks or anchors. An anchor is gone once nothing here references it: no keep
+  that counts targets it, and no block here links to it. A keep that counts
+  references its own targets, so it stays until it's retracted; then its targets
+  can go, and the keep with them.
+- **Sets and `serve` claims** are about their anchor. While the anchor is kept,
+  its sets are its live history, which goes only when you say so (see
+  [[#Forgetting history]]). Once nothing keeps the anchor, its sets go with it.
+- **Tombs and signatures** are about the claims they retract or sign. Each goes
+  once every claim it targets has gone here. A claim always travels with its
+  tombs and signatures (see [[Claims#Semantics]]), so as long as a node holds a
+  claim, it holds what retracts and signs it too.
+- **`device`, `name` and `grant` claims** are about keys and access: who a user
+  is, what a device is called, and who may hold what. They're never collected,
+  and so neither are the tombs that revoke them.
+
+A claim that's **retracted**, by a tomb that counts, is gone whatever it's
+about, so forgotten history goes too. A tomb's signer can be revoked, which
+brings back what the tomb retracted. Revoking it within the grace period
+pardons the claim; after that, the claim has gone.
+
+Claims follow the same steps as blocks: condemned, asked of every member,
+collected after the grace period. A member answers that it keeps a claim if the
+claim isn't collectable there by these rules. In particular, a member that still
+holds a claim a tomb retracts keeps the tomb, so a tomb is never collected while
+any member could still send the claim it retracts. When a block goes, the claims
+about it are judged in the same cascade, as what it linked to is; and when a
+claim goes, so are its tombs and signatures.
 
 ### Forgetting history
 

@@ -4,8 +4,9 @@
 //! Collection is incremental, top down. A node condemns a block it holds
 //! when nothing here references it: no structure links to it, and no keep
 //! that counts targets it (tags don't keep what they tag, and a tomb's
-//! link is the opposite of a reference). Claims themselves are never
-//! collected; they're the history of what's kept.
+//! link is the opposite of a reference). A claim is collected once it has
+//! nothing left to say: it's retracted, or nothing it's about is left
+//! (see `Catalog::can_collect`, and the wiki's "Collecting claims").
 //!
 //! Not knowing of a reference isn't there being none, so the node asks
 //! every member whether it keeps what's condemned, by whether a keep it
@@ -302,13 +303,20 @@ pub fn judge(catalog: &Catalog, condemned: &Condemned, keys: &[Multihash], since
     Ok(report)
 }
 
-/// What a member asks of: whichever of the blocks a keep here reaches.
+/// What a member asks of: whichever of the blocks a keep here reaches,
+/// and whichever of the claims here has something left to say.
+///
+/// Claims are judged by the rules collection judges them by here (see
+/// `Catalog::can_collect`). A tomb of a claim held here is so kept, and not
+/// collected while the claim could still come back.
 pub fn answer(catalog: &Catalog, condemn: &Condemn) -> Result<Verdict> {
     let mut kept = Vec::new();
     for key in &condemn.blocks {
-        if let Some(multihash) = decode(key)
-            && catalog.kept_for_acting(multihash.as_ref())?
-        {
+        let Some(multihash) = decode(key) else {
+            continue;
+        };
+        let keeps = if catalog.is_claim(multihash.as_ref())? { !unreferenced(catalog, multihash.as_ref())? } else { catalog.kept_for_acting(multihash.as_ref())? };
+        if keeps {
             kept.push(key.clone());
         }
     }
@@ -343,6 +351,20 @@ mod tests {
         assert!(!unreferenced(&catalog, key).expect("judge"), "leased, it's held");
         catalog.db().conn().execute("UPDATE uses SET lease = 1", []).expect("lapse");
         assert!(unreferenced(&catalog, key).expect("judge"), "lapsed, it goes as anything nothing keeps");
+    }
+
+    #[test]
+    fn a_member_keeps_a_tomb_while_it_holds_what_the_tomb_retracts() {
+        use crate::block::Block;
+        use crate::cid::{CidRef as _, CidVersion, Cidv1Spec};
+        let catalog = Catalog::standard(Db::memory().expect("db")).expect("catalog");
+        let kept = Block::hash(Cidv1Spec::default(), b"kept a while".as_slice().into());
+        catalog.put_block(&kept, CidVersion::V1).expect("put");
+        let target: crate::model::Link = kept.cid().clone().into();
+        let keep = crate::store::owned(catalog.keep(&target).expect("keep").multihash()).expect("key");
+        let tomb = crate::store::owned(catalog.unkeep(&target).expect("unkeep")[0].multihash()).expect("key");
+        let verdict = answer(&catalog, &ask(&[tomb.clone(), keep])).expect("answer");
+        assert_eq!(verdict.kept, [ByteBuf::from(tomb.to_bytes())], "the keep it retracts is here still, and is itself retracted");
     }
 
     #[test]

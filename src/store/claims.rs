@@ -18,7 +18,9 @@
 //! claim certifies, signed by the root and not tombed by a tomb the root
 //! signed. A database with no user, such as a test's, takes every claim
 //! at its word. Tombed claims keep their rows, dissolved or not, since
-//! the tomb may not count for long: its signer can be revoked.
+//! the tomb may not count for long: its signer can be revoked. Collection
+//! lets them go after its grace period, as it does any claim with nothing
+//! left to say (see `Catalog::can_collect`).
 
 use rusqlite::{OptionalExtension, params};
 
@@ -2430,6 +2432,99 @@ fn key_of(claim: Option<Vec<u8>>, dissolved: impl FnOnce() -> Result<Claim>) -> 
 impl Store for ClaimStore {
     fn name(&self) -> &'static str { NAME }
     fn refs(&self) -> Option<&dyn RefIndex> { Some(self) }
+
+    /// A claim goes with its rows, and whatever it said of who's
+    /// authorized or what's public is worked out again.
+    fn remove(&self, key: Key<'_>) -> Result<Option<u64>> {
+        let Some((id, kind)) = self.row_of(key)? else {
+            return Ok(Some(0));
+        };
+        let claim = self.claim(id, &kind)?;
+        let bytes = crate::dag::len64(claim.block().data());
+        self.db.atomically(|| {
+            let authorizing = self.changes_who_is_authorized(&claim)?;
+            self.db.conn().prepare_cached("DELETE FROM claims WHERE id = ?1")?.execute([id])?;
+            if authorizing {
+                self.authorize()?;
+            }
+            self.public_changed(&claim, authorizing)?;
+            Ok(Some(bytes))
+        })
+    }
+}
+
+impl ClaimStore {
+    /// A claim's row and kind, by the multihash it's known by: its own,
+    /// or a dissolved one's identity.
+    pub fn row_of(&self, key: Key<'_>) -> Result<Option<(Id, String)>> {
+        Ok(self.db.conn()
+            .prepare_cached("SELECT c.id, c.kind FROM multihashes m JOIN claim_keys k ON k.key = m.id JOIN claims c ON c.id = k.claim WHERE m.multihash = ?1")?
+            .query_row([key.to_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
+
+    /// Whether a claim's retracted: a tomb that counts targets it, and it
+    /// counts for no one. A tomb whose signer isn't known to be authorized
+    /// yet, its certificate still to come, retracts nothing.
+    pub fn retracted_row(&self, id: Id) -> Result<bool> {
+        Ok(self.db.conn()
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM claim_keys tk JOIN claim_targets x ON x.target = tk.key JOIN claims c ON c.id = x.claim
+                     WHERE tk.claim = ?1 AND c.kind = 'tomb' AND {LIVE_ANY})
+                     AND NOT {LIVE_ANY}
+                 FROM claims c WHERE c.id = ?1"
+            ))?
+            .query_row([id], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// What a claim's about: its targets, by multihash.
+    pub fn about(&self, id: Id) -> Result<Vec<Multihash>> {
+        self.targets(id)?.iter().map(|target| super::owned(target.multihash())).collect()
+    }
+
+    /// The claims about a block, anchor or claim, by the multihashes
+    /// they're known by: those targeting it.
+    pub fn about_this(&self, key: Key<'_>) -> Result<Vec<Multihash>> {
+        let rows: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT km.multihash FROM multihashes m JOIN claim_targets t ON t.target = m.id JOIN claim_keys k ON k.claim = t.claim
+                 JOIN multihashes km ON km.id = k.key WHERE m.multihash = ?1",
+            )?
+            .query_map([key.to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|bytes| decode_key(NAME, bytes)).collect()
+    }
+
+    /// Up to `k` claims, by the multihashes they're known by, from a place
+    /// in the table picked at random; all of them if `k` is None.
+    pub fn sample_keys(&self, k: Option<usize>) -> Result<Vec<Multihash>> {
+        let conn = self.db.conn();
+        let rows: Vec<Vec<u8>> = match k {
+            None => conn.prepare_cached("SELECT m.multihash FROM claim_keys k JOIN multihashes m ON m.id = k.key")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            Some(k) => {
+                let k = i64::try_from(k).unwrap_or(i64::MAX);
+                let start: i64 = conn.prepare_cached("SELECT abs(random()) % (coalesce(max(claim), 0) + 1) FROM claim_keys")?.query_row([], |row| row.get(0))?;
+                let mut from = conn.prepare_cached(
+                    "SELECT m.multihash FROM claim_keys k JOIN multihashes m ON m.id = k.key WHERE k.claim >= ?1 ORDER BY k.claim LIMIT ?2",
+                )?;
+                let mut rows: Vec<Vec<u8>> = from.query_map([start, k], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+                // Round from the start, for what's short
+                let short = k.saturating_sub(i64::try_from(rows.len()).unwrap_or(i64::MAX));
+                if short > 0 && start > 0 {
+                    let mut wrap = conn.prepare_cached(
+                        "SELECT m.multihash FROM claim_keys k JOIN multihashes m ON m.id = k.key WHERE k.claim < ?1 ORDER BY k.claim LIMIT ?2",
+                    )?;
+                    rows.extend(wrap.query_map([start, short], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+                }
+                rows
+            },
+        };
+        rows.iter().map(|bytes| decode_key(NAME, bytes)).collect()
+    }
 }
 
 impl BlockIndex for ClaimStore {

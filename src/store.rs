@@ -2396,13 +2396,22 @@ impl Catalog {
     }
 
     /// Where a block is in the repo's own volumes, if it's one garbage
-    /// collection could let go of: anything but claims, which hold the
-    /// history of what's kept, in stores which can remove it.
+    /// collection could let go of, in stores which can remove it. A claim
+    /// is, once nothing it's about is left (see `claim_collectable`); a
+    /// dissolved one is in no volume, but rows of the claim store.
     fn collectable(&self, key: Key<'_>) -> Result<Option<Vec<Placement>>> {
+        let own = self.own_volumes();
+        if let Some(claims) = &self.claims
+            && let Some((id, kind)) = claims.row_of(key)?
+        {
+            if !self.claim_collectable(id, &kind)? {
+                return Ok(None);
+            }
+            return Ok(Some(self.placements(key)?.into_iter().filter(|(v, form)| own.contains(v) && form == "claims").collect()));
+        }
         if key.code() == IDENTITY {
             return Ok(None);
         }
-        let own = self.own_volumes();
         let placed: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v)).collect();
         if placed.is_empty() || placed.iter().any(|(_, form)| form == "claims") {
             return Ok(None);
@@ -2415,6 +2424,55 @@ impl Catalog {
 
     pub fn can_collect(&self, key: Key<'_>) -> Result<bool> {
         Ok(self.collectable(key)?.is_some())
+    }
+
+    /// Whether a claim, by its row, has nothing left to say: it's
+    /// retracted, or everything it's about is gone (see `gone`). Claims
+    /// about keys and access, `device`, `name` and `grant`, never are, nor
+    /// so the tombs revoking them. See the wiki's "Replication and
+    /// Retention", "Collecting claims".
+    fn claim_collectable(&self, id: Id, kind: &str) -> Result<bool> {
+        let Some(claims) = &self.claims else {
+            return Ok(false);
+        };
+        if matches!(kind, "device" | "name" | "grant") {
+            return Ok(false);
+        }
+        if claims.retracted_row(id)? {
+            return Ok(true);
+        }
+        for target in claims.about(id)? {
+            if !self.gone(target.as_ref())? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether something a claim's about has gone from here: a block or
+    /// claim this node doesn't hold, or an anchor, that nothing here
+    /// references or holds for the public.
+    fn gone(&self, key: Key<'_>) -> Result<bool> {
+        if self.claims.as_ref().map(|claims| claims.row_of(key)).transpose()?.flatten().is_some() {
+            return Ok(false);
+        }
+        // An identity's always had, being its CID: an anchor's is had
+        // while it's referenced
+        if key.code() != IDENTITY && self.has(key)? {
+            return Ok(false);
+        }
+        Ok(!self.referenced(key)? && !self.leased(key)?)
+    }
+
+    /// Whether a block's a claim this node holds, dissolved or not.
+    pub fn is_claim(&self, key: Key<'_>) -> Result<bool> {
+        Ok(self.claims.as_ref().map(|claims| claims.row_of(key)).transpose()?.flatten().is_some())
+    }
+
+    /// Up to `k` claims here, all if None, for collection to judge, as it
+    /// does a sample of blocks: dissolved ones are in no volume to sample.
+    pub fn claim_sample(&self, k: Option<usize>) -> Result<Vec<Multihash>> {
+        self.claims.as_ref().map_or_else(|| Ok(Vec::new()), |claims| claims.sample_keys(k))
     }
 
     /// Whether anything here references a block: structure linking to it,
@@ -2476,18 +2534,26 @@ impl Catalog {
             let Some(block) = self.readable(key.as_ref())? else {
                 continue;
             };
+            // The claims about it have one thing fewer left to be about
+            for claim in self.claims.as_ref().map(|claims| claims.about_this(key.as_ref())).transpose()?.unwrap_or_default() {
+                children.insert(claim.to_bytes(), claim);
+            }
             // A linked anchor's child is what the anchor is now, linked by an
-            // IPLD link or a mount point
+            // IPLD link or a mount point, and so are the claims about it,
+            // its sets among them
             let links = crate::links::links(block.cid().codec(), block.data()).unwrap_or_default();
             let mounted = mount_point(block.cid().codec(), block.data());
             for link in links.iter().chain(mounted.as_ref()) {
                 let child = owned(link.multihash())?;
                 children.insert(child.to_bytes(), child);
-                if crate::claim::is_anchor(link)
-                    && let Some(value) = self.anchor_value(link)?
-                {
-                    let child = owned(value.multihash())?;
-                    children.insert(child.to_bytes(), child);
+                if crate::claim::is_anchor(link) {
+                    if let Some(value) = self.anchor_value(link)? {
+                        let child = owned(value.multihash())?;
+                        children.insert(child.to_bytes(), child);
+                    }
+                    for claim in self.claims.as_ref().map(|claims| claims.about_this(link.multihash())).transpose()?.unwrap_or_default() {
+                        children.insert(claim.to_bytes(), claim);
+                    }
                 }
             }
         }
@@ -2530,6 +2596,12 @@ impl Catalog {
                     self.gave(placement.0, bytes);
                     freed = freed.saturating_add(bytes);
                     self.unrecord(id, placement.0)?;
+                }
+                // A dissolved claim's in no volume: it's its rows
+                if placed.is_empty()
+                    && let Some(claims) = &self.claims
+                {
+                    freed = freed.saturating_add(claims.remove(key.as_ref())?.unwrap_or_default());
                 }
             }
             if let Some(offsets) = &self.offsets {
