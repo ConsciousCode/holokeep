@@ -323,7 +323,8 @@ client with DCUtR, and relay reservations behind a NAT. Not done:
 phase two (relaying wants); a fetch outliving the command that started
 it, which the user may want cancelled with the command; `hk block get`
 falling back to Amino as `cat` and `get` do; a "hold no copies" setting
-for a relay like miny; `strip = true` for a smaller binary.
+for a relay like miny. (`strip = true` is in the release profile since
+2026-12-01: 39 MB down to 28 MB.)
 
 ## Placement per volume (step 1 built 2026-11-30)
 
