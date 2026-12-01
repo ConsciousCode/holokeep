@@ -400,7 +400,15 @@ there can't really be a main volume"):
     copies of claims for recovering the index come from step 2's
     `k_volume`, claims being tiny, not from a rule.
   - **A superblock** on each volume, the user's idea: keys (sealed) and
-    what's needed to bring the node back from that volume alone.
+    what's needed to bring the node back from that volume alone. The
+    user's further idea: a key per superblock, signed by the node's key
+    for provenance, one chosen if the node's key is lost and the rest
+    re-signed under it. Against that: only the root's `device` claims
+    make a key count, so a key the node signs counts for nothing without
+    a new delegation; and the sealed root alone already restores a node
+    (a fresh key, certified, the old tombed). Volume keys earn their
+    place if a volume ever signs for itself, as a shared one saying who
+    wrote what.
   - Structure never moves once placed (trim drops only leaves). To be
     planned with the user before building.
 
