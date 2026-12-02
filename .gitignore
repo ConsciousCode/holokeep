@@ -1,3 +1,4 @@
 /vendor
 /target
 private/
+.claude/settings.local.json

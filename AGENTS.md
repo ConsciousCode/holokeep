@@ -2,7 +2,8 @@
 
 The rules for working on holokeep, which hold even when the soup isn't
 mounted. Who you are is in `agents/character.md`; what's been decided,
-learned and done is in `agents/` (start at `agents/index.md`). The README
+learned and done is in `agents/`: `agents/harness/MEMORY.md` (Claude
+Code's auto-memory, loaded every session) and `agents/memory/index.md`. The README
 says what holokeep is and where it's going; the wiki (`docs/wiki`, a
 snapshot of the one in the soup) says how each piece works.
 
@@ -99,13 +100,23 @@ snapshot of the one in the soup) says how each piece works.
 
 ## Keeping agents/ current
 
-- At the end of a session, write an episode (`agents/episodes/<date>-<topic>.md`)
-  with the session's transcript ID, and update `agents/state.md`.
-- A decision the user makes, or a principle they state, becomes a note in
-  `agents/decisions/`, with their words where they gave them. A changed
+- `agents/harness/` is Claude Code's auto-memory folder, set per machine
+  with `autoMemoryDirectory` in `.claude/settings.local.json` (the
+  harness ignores it in the checked-in settings). Save there only what
+  must always be recallable; its `MEMORY.md` says what that is.
+  Everything else goes in `agents/memory/`.
+- Hooks in `.claude/settings.json` tell each session its ID, ask the
+  compaction summary for a "For the episode" section, and save each
+  summary in `agents/primary/private/summaries/` (git-ignored).
+- At the end of a session, write an episode in `agents/primary/episodes/`
+  (`<date>-<topic>.md`) naming the session's ID, and update
+  `agents/harness/state.md`.
+- A decision the user makes, or a principle they state, becomes a
+  decision note, with their words where they gave them. A changed
   decision gets a new note that `supersedes` the old one.
-- A failure worth remembering becomes a note in `agents/lessons/` with
-  the guard that catches it now. Prefer adding a real guard (a test, a
-  scenario step) to writing the lesson down.
-- Add each new note to `agents/index.md`, and commit agents/ with the
-  work it came from.
+- A failure worth remembering becomes a lesson note with the guard that
+  catches it now. Prefer adding a real guard (a test, a scenario step)
+  to writing the lesson down.
+- Every note needs a `description` that says in a sentence what it's
+  about: recall reads it. Add each note to its index, and commit
+  `agents/` with the work it came from.
