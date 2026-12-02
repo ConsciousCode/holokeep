@@ -362,6 +362,8 @@ pub struct Node {
     /// Trims, and for which account each is.
     trims: BTreeMap<TrimId, (u32, Trim)>,
     trim_groups: BTreeMap<TrimId, Group<trim::Report>>,
+    /// How far trims have come through what's here, least used first
+    trim_walk: crate::store::uses::Walk,
     next_trim: TrimId,
     weighing: Weighing,
     /// The fetch asking members for what a scan found gone, if it's underway.
@@ -558,6 +560,7 @@ impl Node {
             trickle: Trickle::default(),
             trims: BTreeMap::new(),
             trim_groups: BTreeMap::new(),
+            trim_walk: crate::store::uses::Walk::default(),
             next_trim: 0,
             weighing: Weighing::default(),
             lost_scan: None,
@@ -1734,13 +1737,14 @@ impl Node {
         }
     }
 
-    /// Under pressure, let go of a sample of what's here, handing off what
-    /// isn't spare: the half least used here (`store::uses`) of twice as
-    /// many as a batch, so what's held settles into what's wanted. Or, when asked, of
+    /// Under pressure, let go of a batch of what's here, handing off what
+    /// isn't spare: the next of a walk from the least used here up
+    /// (`store::uses`), so what's held settles into what's wanted, and
+    /// each trim looks at what the last didn't. Or, when asked, of
     /// whatever's spare of everything. Weighed by what's stored now.
     pub fn trim_some(&mut self, copies: usize, all: bool) -> Result<TrimId> {
         self.measure()?;
-        let keys = if all { self.catalog.keys()? } else { self.catalog.least_used(self.catalog.sample(trim::BATCH.saturating_mul(2))?, trim::BATCH)? };
+        let keys = if all { self.catalog.keys()? } else { self.catalog.least_used(&mut self.trim_walk, trim::BATCH)? };
         self.trim(copies, &keys, !all)
     }
 

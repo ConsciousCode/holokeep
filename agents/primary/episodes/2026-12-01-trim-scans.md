@@ -51,6 +51,17 @@ fixture `2026-12-02-suspects`) fed by members' drops, `forget_peer` and
 to one. Whole mesh suite passed. Fixtures never held the sightings
 tables, which only a running node makes.
 
+**Then, step 2 and 3.** `copies_target`: no walk while no keep states
+a count (6.4 s to under 1 ms a batch), and `visible_to_others` walks
+only if another user's keep counts; ender then sat under 10% CPU. The
+user took the shortcut, leaving stored values for the refcounts, and
+was surprised ender has two users: no commands for users exist (to-do).
+Step 3's order: trims walk from the least used up by an indexed rank
+(SCHEMA 15, fixture `2026-12-02-ranks`), no random sample. Merging
+audit and trim into one protocol was left for the user. On the way,
+the wiki's claim that Amino serves don't count toward trim's order
+was found stale and fixed.
+
 **Surprised.** An all-keys `hk node trim` on the copy didn't finish in
 200 s even after the fix: `copies_wanted` at ~7 ms a key over 48k keys.
 The daemon trims batches of 512, so it isn't what the daemon runs, but

@@ -1,0 +1,8 @@
+# hk's configuration: `hk config show` shows every key and what it's for,
+# and the wiki's "Configuration" page says more.
+
+# The repo's own database and shards, in this directory.
+[volume.default]
+# The most to keep on it: a size, as "200G", or a share of the room on
+# its filesystem, what's kept there and what's free, as that changes.
+capacity = "50%"

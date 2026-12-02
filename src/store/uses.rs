@@ -25,6 +25,12 @@
 //! block's counts go with its last copy here; brought back, they start
 //! again.
 //!
+//! Each row has a rank too, so trim can walk what's here from the least
+//! used up: a count fading as `e^(−t/ttl)` orders the same at any time
+//! as `ln(count) + at/ttl`, so the rank is that, written with the count,
+//! and an index on it needs no rewriting as time goes by. What's never
+//! been used has no row, and is less used than anything that has.
+//!
 //! Uses are noted in memory and written now and then, in one
 //! transaction, never waiting for another writer: what can't be written
 //! now is written next time. A block used again within `GAP` of its last
@@ -54,13 +60,28 @@ pub const SCHEMA: &str = "
         public INTEGER NOT NULL DEFAULT 0
     );";
 
-/// Bring a table from before `served`, `lease` or `public` up to them.
+/// Bring a table from before `served`, `lease`, `public` or `rank` up to
+/// them. Ranks are first worked out by the default ttl, and by the one
+/// in use as each block's used again.
 pub fn migrate(db: &Db) -> Result<()> {
+    let has = |column: &str| db.conn().prepare("SELECT 1 FROM pragma_table_info('uses') WHERE name = ?1")?.exists([column]);
     for (column, kind) in [("served", "REAL"), ("lease", "INTEGER"), ("public", "INTEGER")] {
-        if !db.conn().prepare("SELECT 1 FROM pragma_table_info('uses') WHERE name = ?1")?.exists([column])? {
+        if !has(column)? {
             db.conn().execute_batch(&format!("ALTER TABLE uses ADD COLUMN {column} {kind} NOT NULL DEFAULT 0"))?;
         }
     }
+    if !has("rank")? {
+        db.conn().execute_batch("ALTER TABLE uses ADD COLUMN rank REAL NOT NULL DEFAULT 0")?;
+        let rows: Vec<(i64, f64, f64, i64)> = db.conn()
+            .prepare("SELECT block, score, served, at FROM uses")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut set = db.conn().prepare("UPDATE uses SET rank = ?2 WHERE block = ?1")?;
+        for (block, score, served, at) in rows {
+            set.execute(params![block, rank(score + served, at, crate::config::TTL)])?;
+        }
+    }
+    db.conn().execute_batch("CREATE INDEX IF NOT EXISTS uses_rank ON uses (rank, block)")?;
     Ok(())
 }
 
@@ -168,6 +189,12 @@ fn faded(score: f64, at: i64, now: u64, life: Duration) -> f64 {
     score * (-Duration::from_secs(gone).as_secs_f64() / life).exp()
 }
 
+/// Where a count as of `at` falls among others fading by the same
+/// `life`, at any time: higher is more used.
+fn rank(count: f64, at: i64, life: Duration) -> f64 {
+    count.max(f64::MIN_POSITIVE).ln() + Duration::from_secs(u64::try_from(at).unwrap_or_default()).as_secs_f64() / life.as_secs_f64().max(1.0)
+}
+
 fn write(db: &Db, noted: &BTreeMap<Vec<u8>, Noted>, life: Duration, now: u64) -> Result<()> {
     let conn = db.conn();
     let at = i64::try_from(now).unwrap_or(i64::MAX);
@@ -179,8 +206,8 @@ fn write(db: &Db, noted: &BTreeMap<Vec<u8>, Noted>, life: Duration, now: u64) ->
          WHERE m.multihash = ?1 AND (f.name IN ({LEAF_FORMS}) OR ?2)
          ORDER BY f.name IN ({LEAF_FORMS}) DESC LIMIT 1"
     ))?;
-    let mut put = conn.prepare_cached("INSERT INTO uses (block, score, served, at, lease) VALUES (?1, ?2, ?3, ?4, ?5)
-        ON CONFLICT (block) DO UPDATE SET score = excluded.score, served = excluded.served, at = excluded.at, lease = excluded.lease")?;
+    let mut put = conn.prepare_cached("INSERT INTO uses (block, score, served, at, lease, rank) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT (block) DO UPDATE SET score = excluded.score, served = excluded.served, at = excluded.at, lease = excluded.lease, rank = excluded.rank")?;
     for (key, noted) in noted {
         let row = find.query_row(params![key, noted.served > 0.0], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Option<f64>>(1)?, row.get::<_, Option<f64>>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, bool>(5)?))
@@ -192,7 +219,7 @@ fn write(db: &Db, noted: &BTreeMap<Vec<u8>, Noted>, life: Duration, now: u64) ->
         let score = faded(score.unwrap_or_default(), was, now, life) + if noted.here && leaf { 1.0 } else { 0.0 };
         let served = faded(served.unwrap_or_default(), was, now, life) + noted.served;
         let lease = u64::try_from(leased.unwrap_or_default()).unwrap_or_default().max(noted.lease);
-        put.execute(params![id, score, served, at, i64::try_from(lease).unwrap_or(i64::MAX)])?;
+        put.execute(params![id, score, served, at, i64::try_from(lease).unwrap_or(i64::MAX), rank(score + served, at, life)])?;
     }
     Ok(())
 }
@@ -240,6 +267,73 @@ pub fn public_bytes(db: &Db) -> Result<u64> {
     Ok(u64::try_from(bytes).unwrap_or_default())
 }
 
+/// How far a walk from the least used up has come: through what's never
+/// been used, by id, then what has, by rank.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Walk {
+    /// Past this id, of what's never been used.
+    Unused(i64),
+    /// Past this rank and id, of what has; from the start, if none.
+    Used(Option<(f64, i64)>),
+}
+
+impl Default for Walk {
+    fn default() -> Self {
+        Self::Unused(i64::MIN)
+    }
+}
+
+/// The next `n` blocks here, at most, of a walk from the least used up,
+/// moving it on.
+///
+/// Once it's been through them all it's back at the start, so the next
+/// page starts there; a walk at the very end starts again at once, so a
+/// page is empty only if nothing's here.
+pub fn walk(db: &Db, walk: &mut Walk, n: usize) -> Result<Vec<(i64, Vec<u8>)>> {
+    let from = *walk;
+    let found = page(db, walk, n)?;
+    if found.is_empty() && from != Walk::default() {
+        return page(db, walk, n);
+    }
+    Ok(found)
+}
+
+fn page(db: &Db, walk: &mut Walk, n: usize) -> Result<Vec<(i64, Vec<u8>)>> {
+    let limit = i64::try_from(n).unwrap_or(i64::MAX);
+    let mut found: Vec<(i64, Vec<u8>)> = Vec::new();
+    if let Walk::Unused(after) = *walk {
+        found = db.conn()
+            .prepare_cached(
+                "SELECT DISTINCT b.block, m.multihash FROM blocks b JOIN multihashes m ON m.id = b.block
+                 WHERE b.block > ?1 AND NOT EXISTS (SELECT 1 FROM uses u WHERE u.block = b.block) ORDER BY b.block LIMIT ?2",
+            )?
+            .query_map(params![after, limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        *walk = match found.last() {
+            Some(&(id, _)) if found.len() >= n => Walk::Unused(id),
+            _ => Walk::Used(None),
+        };
+    }
+    if let Walk::Used(after) = *walk && found.len() < n {
+        let (rank, block) = after.unwrap_or((f64::MIN, i64::MIN));
+        let rows: Vec<(f64, i64, Vec<u8>)> = db.conn()
+            .prepare_cached(
+                "SELECT u.rank, u.block, m.multihash FROM uses u JOIN multihashes m ON m.id = u.block
+                 WHERE (u.rank, u.block) > (?1, ?2) AND EXISTS (SELECT 1 FROM blocks b WHERE b.block = u.block)
+                 ORDER BY u.rank, u.block LIMIT ?3",
+            )?
+            .query_map(params![rank, block, i64::try_from(n.saturating_sub(found.len())).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let wanted = n.saturating_sub(found.len());
+        *walk = match rows.last() {
+            Some(&(rank, block, _)) if rows.len() >= wanted => Walk::Used(Some((rank, block))),
+            _ => Walk::default(),
+        };
+        found.extend(rows.into_iter().map(|(_, block, multihash)| (block, multihash)));
+    }
+    Ok(found)
+}
+
 /// Forget a block's uses, its last copy here gone.
 pub fn forget(db: &Db, id: i64) -> Result<()> {
     db.conn().prepare_cached("DELETE FROM uses WHERE block = ?1")?.execute([id])?;
@@ -257,6 +351,20 @@ mod tests {
         assert!((faded(1.0, 0, 0, life) - 1.0).abs() < 1e-9);
         assert!((faded(1.0, 0, week, life) - (-1.0f64).exp()).abs() < 1e-9);
         assert!((faded(2.0, 100, week.saturating_add(100), life) / 2.0 - (-1.0f64).exp()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ranks_order_as_the_counts_faded_to_any_time() {
+        let life = Duration::from_hours(24 * 7);
+        let week = i64::try_from(life.as_secs()).expect("week");
+        assert!((rank(1.0, week, life) - rank(1.0f64.exp(), 0, life)).abs() < 1e-9, "one use now is as many a life ago as e are");
+        let (old, new) = ((5.0, 0), (1.0, week));
+        for now in [week, week * 3, week * 10] {
+            let now = u64::try_from(now).expect("now");
+            let faded_first = faded(old.0, old.1, now, life) < faded(new.0, new.1, now, life);
+            assert_eq!(faded_first, rank(old.0, old.1, life) < rank(new.0, new.1, life), "the same order at {now}");
+        }
+        assert!(rank(0.0, 0, life).is_finite(), "nothing used is still a rank");
     }
 
     #[test]
@@ -292,8 +400,8 @@ mod tests {
         assert!((catalog.use_value(leaf.cid().multihash()).expect("value") - 1.0).abs() < 1e-3, "read again at once, one use");
         let unread = Block::hash(Cidv1Spec::default(), b"a leaf never read".as_slice().into());
         catalog.put_block(&unread, CidVersion::V1).expect("put");
-        let owned = |block: &Block| crate::multihash::Multihash::decode(&block.cid().multihash().to_bytes()).expect("multihash");
-        assert_eq!(catalog.least_used(vec![owned(&leaf), owned(&unread)], 1).expect("order"), [owned(&unread)], "what's never used is looked at first");
+        let owned = |block: &Block| crate::store::owned(block.cid().multihash()).expect("multihash");
+        assert_eq!(catalog.least_used(&mut Walk::default(), 10).expect("order"), [owned(&structure), owned(&unread), owned(&leaf)], "what's never used is looked at first, by when it came");
         // Served to Amino's peers, by their credit, apart from what's used
         // here; each peer once a gap
         catalog.note_served(&leaf_cid, b"one peer", 0.5);
@@ -316,7 +424,14 @@ mod tests {
         catalog.put_block(&never, CidVersion::V1).expect("put");
         catalog.note_served(&unread.cid().clone().into(), b"a stranger", 0.1);
         catalog.write_uses().expect("write");
-        assert_eq!(catalog.least_used(vec![owned(&unread), owned(&never)], 1).expect("order"), [owned(&never)], "what's asked for is looked at after what isn't");
+        let mut walk = Walk::default();
+        let paged: Vec<_> = (0..5).flat_map(|_| catalog.least_used(&mut walk, 1).expect("page")).collect();
+        assert_eq!(paged, [owned(&never), owned(&unread), owned(&structure), owned(&leaf), owned(&never)], "what's asked for after what isn't, the least first, a page at a time and round again");
+        let (mut short, mut whole) = (Walk::default(), Walk::default());
+        assert_eq!(catalog.least_used(&mut short, 3).expect("page").len(), 3);
+        assert_eq!(catalog.least_used(&mut short, 3).expect("page"), [owned(&leaf)], "the rest, then the start again");
+        assert_eq!(catalog.least_used(&mut whole, 4).expect("page").len(), 4);
+        assert_eq!(catalog.least_used(&mut short, 1).expect("page"), catalog.least_used(&mut whole, 1).expect("page"), "both start again");
         // Held only for the public, it's counted while its lease holds
         assert_eq!(catalog.public_bytes().expect("public"), 0);
         catalog.mark_public(leaf.cid().multihash(), true).expect("mark");

@@ -24,13 +24,16 @@ git and in the watch.
   - A "hold no copies" setting for a relay like miny.
   - Unmarking a shared volume; refreshing superblocks on config or
     member changes; a restore attaching the volumes it names.
-  - The trickles (trim, collection, audits) still walk the DAG per
-    block: `copies_wanted` is 4.4 s of each 512-block trim batch on
-    ender, on the daemon's one loop. The per-key table scans that kept
-    ender at 40–100% are gone (2026-12-01). The user's direction is
-    refcounts instead ([[refcounts-over-dag-walks]]), and audits and
-    trims by local events ([[balance-by-local-events]]): step 1, suspects
-    fed by members leaving and sightings ageing, is done (SCHEMA 14);
-    step 2's shortcut (no walk while no keep states a count) is done,
-    its stored values and step 3 aren't.
+  - Trim, collection and audits still walk the DAG per block where a
+    keep states a count or another user's keep counts
+    (`copies_wanted`, `visible_to_others`); ender's daemon is under 10%
+    CPU since 2026-12-02. The user's direction is refcounts instead
+    ([[refcounts-over-dag-walks]]), and audits and trims by local
+    events ([[balance-by-local-events]]): suspects (SCHEMA 14), no walk
+    while no keep states a count, and trims walking from the least used
+    up by an indexed rank (SCHEMA 15) are done. Stored wanted copies
+    wait for the refcounts; one protocol for audit and trim isn't
+    decided.
+  - No commands for users: ender has a second (uid 2147484648) the user
+    doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

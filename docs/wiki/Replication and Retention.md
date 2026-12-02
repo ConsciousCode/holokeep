@@ -212,14 +212,21 @@ what's used on a node stays there as a cache, however many other copies exist
 (see [[Replication as a Balance#Local value]]).
 
 Trim looks first at the blocks that are worth least because they're little used
-here. Each trim takes a random sample twice as large as it needs, and examines
-the half that has been used least (by that same count of uses), with blocks
-never used coming first. As a result, what a node holds gradually settles into
-what's wanted from it, with no age limit to configure, and this is remembered
-across restarts. Blocks served to Amino's peers (peers on the public IPFS
-network) aren't counted in this, so a node serving the public doesn't keep what
-they ask for any longer than anything else. Public demand is a separate kind of
-value, still to be designed.
+here. Trims walk through what's here from the least used up, a batch each, each
+trim taking up where the last left off and starting over once it's been through
+everything: first the blocks never used, oldest first, then the rest by how
+much they've been used, with each use fading over the `ttl`. As a result, what a
+node holds gradually settles into what's wanted from it, with no age limit to
+configure, and every block is looked at once each time round, none twice. The
+counts are remembered across restarts; a restarted node starts again from the
+least used. Serving Amino's peers (peers on the public IPFS network) counts
+toward the same order, weighed by their credit (see [[Cooperation]]).
+
+To walk in that order without sorting, each block's row in the `uses` table
+holds a rank beside its count: `ln(count) + at/ttl`, `at` being when the count
+was last written. A count fading by `e^(−t/ttl)` ranks among others the same at
+any time, so the rank is written only with the count, and an index on it is
+never rewritten as time passes.
 
 ### Capacity
 

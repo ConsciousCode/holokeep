@@ -49,6 +49,11 @@ walks only if some keep counts for another user. The walks remain for
 repos with `--copies` keeps, another account's keeps, and `hk dag
 health`, which tells "kept" from "not".
 
+**The shortcut taken, 2026-12-02.** "Let's take that shortcut and go
+on to step 3": the stored values below wait for the refcounts, since
+they need the same upkeep (liveness per user from signs, tombs and
+devices; anchor views per user; a row per user and block).
+
 **Step 2: wanted copies stored per block.** A block's wanted copies is
 the most of its own keeps' and its parents' (anchors' parents being
 their history). A keep added pushes the value down, stopping where it
@@ -58,11 +63,20 @@ again from its direct parents. This replaces `copies_wanted`'s walk
 replaces `visible_to_others`' walk. A schema change, planned with the
 refcounts ([[refcounts-over-dag-walks]]).
 
-**Step 3: one trickle judging both ways.** A block's worth against its
-space can tip toward a copy more or one fewer, so audit and trim become
-one trickle over one queue. Fill, the one global input, is met by
-order: trim takes from the least-wanted end of an index on `uses`
-([[local-value-and-uses]]), not a random sample.
+**Step 3, order (done 2026-12-02).** Fill, the one global input, is
+met by order: trims walk from the least used up, each where the last
+left off, never used first by id, then by a rank in `uses`
+(`ln(count) + at/ttl`, which orders as the fading counts do at any
+time, so its index is written only with the count; SCHEMA 15). No
+random sample in trim; every block is looked at once a time round.
 
-**Open.** Whether step 3 keeps any random sample at all, as a check on
-what no event covers.
+**Step 3, one trickle judging both ways (not started).** A block's
+worth against its space can tip toward a copy more or one fewer, so
+audit and trim could become one trickle over one queue. Each already
+judges by the same balance; what merging would change is the wire
+protocols (adverts and trim intents), so every machine would need the
+new build at once. Fewer moving parts, but no saving in work: left for
+the user to decide.
+
+**Open.** Whether the audit keeps its random sample (once a sighting's
+life), as a check on what no event covers.

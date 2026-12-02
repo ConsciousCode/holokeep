@@ -3,7 +3,7 @@ name: todo
 description: "the shared to-do list: things the user means to do (shown at every session start by a hook) and things sessions owe; tick or remove items as they're done"
 kind: state
 date: 2026-12-01
-modified: 2026-12-01
+modified: 2026-12-02
 metadata:
   type: project
 ---
@@ -15,7 +15,8 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 
 ## For the user
 
-- [ ] Restart the hk daemon and mount on ender (the repo is SCHEMA 14 now; older builds refuse it)
+- [ ] Restart the hk daemon and mount on ender (the repo is SCHEMA 15 now; older builds refuse it)
+- [ ] Look into ender's second user (uid 2147484648, with a live keep): likely left from setting up; `hk` has no commands for users yet, to be added once the trim work is done
 - [ ] Copy the new `target/release/hk` to miny and theseus and restart their daemons
 - [ ] Run `hk watch add agents` in the repo, once the daemon runs the new build
 - [ ] Run `hk volume seal` on any machine with volumes besides the default one, so they get superblocks
@@ -25,5 +26,5 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 
 ## For sessions
 
-- [ ] At the first compaction, check that a summary landed in `agents/primary/private/summaries/` with a "For the episode" section
+- [x] At the first compaction, check that a summary landed in `agents/primary/private/summaries/` with a "For the episode" section
 - [ ] Update the 2026-12-01 episode with the agents/ restructure and the hooks, and update `state.md`
