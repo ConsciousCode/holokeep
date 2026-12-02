@@ -23,7 +23,9 @@ snapshot of the one in the soup) says how each piece works.
   - `cargo test --all-features`
   - `tests/mesh/run.sh [scenario...]`: rootless Podman containers; the
     whole suite takes about 10 minutes, so name the scenarios a change
-    touches (`amino` for Amino work).
+    touches (`amino` for Amino work), in the suite's own order and with
+    what they build on: `late_joiner` reads the page `write_read`
+    writes, and `thin` uses the machine `shared` makes.
     **A flaky scenario is a bug until shown otherwise**: every one so
     far has been a real race with effects outside the test. Reproduce
     with `KEEP=1` in a loop till it fails, then look at the kept

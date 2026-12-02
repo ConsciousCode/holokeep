@@ -2779,17 +2779,22 @@ fn the_nearest_keep_says_how_many_copies_and_the_most_of_any_path() {
         repo.put_block(block, CidVersion::V1).expect("put");
     }
     let wanted = |block: &Block| repo.copies_wanted(block.cid().multihash(), 2).expect("copies");
+    let target = |block: &Block| repo.copies_target(block.cid().multihash(), 2).expect("target");
     assert_eq!(wanted(&leaf), None, "nothing keeps it");
+    assert_eq!(target(&leaf), 2, "so the mesh's target");
 
     // Kept through an anchor: what the mesh runs with
     let anchor = repo.new_anchor().expect("anchor");
     repo.set_anchor(&anchor, &link(&top)).expect("set");
     repo.keep(&anchor).expect("keep");
     assert_eq!(wanted(&leaf), Some(2));
+    assert_eq!(target(&leaf), 2, "no keep states a count: nothing walked");
 
     // A nearer keep says otherwise for what's under it
     repo.keep_copies(&link(&sub), 1).expect("keep");
     assert_eq!(wanted(&leaf), Some(1));
+    assert_eq!(target(&leaf), 1, "once one does, it's walked");
+    assert_eq!(target(&top), 2);
     assert_eq!(wanted(&sub), Some(1));
     assert_eq!(wanted(&top), Some(2), "not above it");
 

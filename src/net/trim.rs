@@ -301,7 +301,7 @@ fn thin_structure(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], ow
             sighted.entry(peer).or_default().push(replica);
         }
     }
-    let worth = scales.worth(catalog.copies_wanted(key, scales.copies)?.unwrap_or(scales.copies));
+    let worth = scales.worth(catalog.copies_target(key, scales.copies)?);
     // `thin` weighs only more than one copy here; the index is one of them
     let index_copy: Vec<Replica> = staying.iter().filter(|replica| Some(&replica.label) == index.as_ref()).cloned().collect();
     let others: Vec<Replica> = staying.into_iter().filter(|replica| Some(&replica.label) != index.as_ref()).collect();
@@ -376,7 +376,7 @@ impl Trim {
             let used = catalog.use_values(key.as_ref())?;
             // What's no one's here but the public's is worth nothing else
             let worth = if catalog.visible(key.as_ref())? {
-                Some(scales.worth(catalog.copies_wanted(key.as_ref(), scales.copies)?.unwrap_or(scales.copies)))
+                Some(scales.worth(catalog.copies_target(key.as_ref(), scales.copies)?))
             } else if used.leased {
                 None
             } else {

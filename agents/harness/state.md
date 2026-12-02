@@ -31,5 +31,6 @@ git and in the watch.
     refcounts instead ([[refcounts-over-dag-walks]]), and audits and
     trims by local events ([[balance-by-local-events]]): step 1, suspects
     fed by members leaving and sightings ageing, is done (SCHEMA 14);
-    steps 2 and 3 aren't.
+    step 2's shortcut (no walk while no keep states a count) is done,
+    its stored values and step 3 aren't.
   - Placement units ([[placement-units]]).

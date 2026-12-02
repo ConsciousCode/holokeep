@@ -3271,6 +3271,17 @@ impl Catalog {
         self.kept_under_by(key, claims::LIVE, "anchor_history")
     }
 
+    /// How many failures it should take to lose a block, as trim and
+    /// audits weigh it: `copies_wanted`, or `default` where no keep says.
+    /// While no keep states a count, that's `default` whatever reaches
+    /// the block, so nothing's walked.
+    pub fn copies_target(&self, key: Key<'_>, default: usize) -> Result<usize> {
+        if self.claims.is_some() && !self.db.conn().prepare_cached("SELECT 1 FROM keep_copies LIMIT 1")?.exists([])? {
+            return Ok(default);
+        }
+        Ok(self.copies_wanted(key, default)?.unwrap_or(default))
+    }
+
     /// How many failures it should take to lose a block, for the acting
     /// account's user: along each path up from it, by links and from
     /// anchors' values, the nearest keep says, as its `copies` or else
@@ -3421,13 +3432,18 @@ impl Catalog {
         if self.claims.is_none() || !others {
             return Ok(false);
         }
+        // Keeps are few, blocks many: with none counting for anyone else,
+        // there's nothing to walk up to
+        let kept_by_others = self.db.conn()
+            .prepare_cached(&format!("SELECT 1 FROM claims c WHERE c.kind = 'keep' AND {} LIMIT 1", claims::LIVE_OTHERS))?
+            .exists([])?;
         let held = self.db.conn()
             .prepare_cached(
                 "SELECT 1 FROM holdings h JOIN multihashes m ON m.id = h.block
                  WHERE m.multihash = ?1 AND h.uid != ?2 AND h.since >= ?3",
             )?
             .exists(params![key.to_bytes(), self.uid, held_since()])?;
-        Ok(held || self.kept_under_by(key, claims::LIVE_OTHERS, "anchor_history_any")?)
+        Ok(held || (kept_by_others && self.kept_under_by(key, claims::LIVE_OTHERS, "anchor_history_any")?))
     }
 
     /// What isn't here of the DAG under a root: each block linked to,

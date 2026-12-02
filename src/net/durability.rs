@@ -789,7 +789,7 @@ impl Audit {
             let ours = if own { catalog.replicas(key.as_ref())? } else { Vec::new() };
             // A client's done once a member holds it, whose audits see to
             // the rest
-            let worth = if own { Some(scales.worth(catalog.copies_wanted(key.as_ref(), scales.copies)?.unwrap_or(scales.copies))) } else { None };
+            let worth = if own { Some(scales.worth(catalog.copies_target(key.as_ref(), scales.copies)?)) } else { None };
             let mut holding = Holding { holders: BTreeMap::new(), passed: BTreeSet::new(), pushing: false, worth };
             for (peer, replica) in sightings.of(key.as_ref())? {
                 if peers.contains(&peer) {

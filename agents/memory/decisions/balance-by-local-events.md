@@ -40,6 +40,15 @@ departed member held, and what's sighted only long ago, is queued to be
 audited, paged in by the trickle; the random sample shrinks to what no
 event covers.
 
+**Step 2, first part (done 2026-12-02): no walk where nothing could
+change the answer.** Trim and audits only need a number, and while no
+keep states a count (`keep_copies` empty, as on ender, 11 keeps) every
+block's is the default whatever reaches it: `copies_target` returns it
+without walking (6.4 s to under 1 ms a batch). `visible_to_others`
+walks only if some keep counts for another user. The walks remain for
+repos with `--copies` keeps, another account's keeps, and `hk dag
+health`, which tells "kept" from "not".
+
 **Step 2: wanted copies stored per block.** A block's wanted copies is
 the most of its own keeps' and its parents' (anchors' parents being
 their history). A keep added pushes the value down, stopping where it
