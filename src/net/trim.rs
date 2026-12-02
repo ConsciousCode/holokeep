@@ -60,6 +60,7 @@
 //! they let go of they'd have said.
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use libp2p::request_response::OutboundRequestId;
 use libp2p::{PeerId, StreamProtocol};
@@ -77,11 +78,35 @@ use super::mesh::Result;
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/holokeep/trim/1.0.0");
 pub const DROPPED: StreamProtocol = StreamProtocol::new("/holokeep/dropped/1.0.0");
 
+/// The longest a trim waits for the next: what a trim that let go of
+/// nothing waits.
+pub const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long to wait for the next trim, after one that took `took`.
+///
+/// A trim gets as much of the loop's time as the share of what it looked
+/// at that it let go of or moved. One that let go of everything goes again at
+/// once, as more's likely to go; one that let go of 3 of 100 waits 32
+/// times as long as it ran, what it looked at being a fair guess at the
+/// next; and none waits longer than `LONGEST_PAUSE`. The time includes
+/// waiting on members, which takes none of the loop's, so this errs
+/// toward waiting.
+pub fn pause(report: &Report, took: Duration) -> Duration {
+    let done = report.dropped.saturating_add(report.moved).saturating_add(report.seconds);
+    let (Ok(done), Ok(considered)) = (u128::try_from(done), u128::try_from(report.considered)) else {
+        return LONGEST_PAUSE;
+    };
+    let Some(nanos) = took.as_nanos().saturating_mul(considered.saturating_sub(done)).checked_div(done) else {
+        return LONGEST_PAUSE;
+    };
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX)).min(LONGEST_PAUSE)
+}
+
 /// The most blocks in one intent.
 pub const BATCH: usize = 512;
 
 /// About the most block data one trim hands off: it's held in memory to
-/// push, and a trim which freed space is followed by another at once.
+/// push, and a trim which freed space is soon followed by another.
 const HANDING: u64 = 64 << 20;
 
 /// Blocks a node means to let go of.
@@ -606,6 +631,18 @@ pub fn dropped(keys: &[Multihash]) -> Dropped {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trim_waits_by_the_share_it_let_go_of() {
+        let report = |considered, dropped| Report { considered, dropped, ..Default::default() };
+        let took = Duration::from_millis(500);
+        assert_eq!(pause(&report(100, 100), took), Duration::ZERO, "everything went: at once");
+        assert_eq!(pause(&report(100, 50), took), took, "half went: as long again");
+        assert_eq!(pause(&report(100, 3), took), Duration::from_nanos(500_000_000 * 97 / 3), "3 of 100: 32 times as long");
+        assert_eq!(pause(&report(100, 3), Duration::from_secs(1)), LONGEST_PAUSE, "but no longer than the longest pause");
+        assert_eq!(pause(&report(100, 0), took), LONGEST_PAUSE, "nothing went");
+        assert_eq!(pause(&report(0, 0), took), LONGEST_PAUSE, "nothing looked at");
+    }
 
     #[test]
     fn copies_here_are_worth_what_they_add_to_each_count() {

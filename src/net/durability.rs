@@ -44,6 +44,7 @@ use crate::block::{Block, IDENTITY};
 use crate::cid::{BaseCid, Cid, CidRef};
 use crate::model::Link;
 use crate::multihash::Multihash;
+use crate::store::uses::Walk;
 use crate::store::{BlockIndex, Catalog, Db, Key, Offer, Replica};
 
 use super::mesh::Result;
@@ -440,6 +441,36 @@ impl Sightings {
 
     pub fn set_fresh_cursor(&self, cursor: i64) -> Result<()> {
         self.db.conn().prepare_cached("INSERT OR REPLACE INTO audit_state (name, value) VALUES ('fresh', ?1)")?.execute([cursor])?;
+        Ok(())
+    }
+
+    /// How far the trickle's walk from the least used up has come
+    /// (`store::uses::Walk`), kept so a restart carries on rather than
+    /// going back to the least used and never reaching the rest.
+    pub fn walk(&self) -> Result<Walk> {
+        let value = |name: &str| -> Result<Option<i64>> {
+            Ok(self.db.conn().prepare_cached("SELECT value FROM audit_state WHERE name = ?1")?.query_row([name], |row| row.get(0)).optional()?)
+        };
+        let (phase, block, rank) = (value("walk")?, value("walk_block")?.unwrap_or(i64::MIN), value("walk_rank")?.unwrap_or_default());
+        let rank = f64::from_bits(u64::from_ne_bytes(rank.to_ne_bytes()));
+        Ok(match phase {
+            Some(1) => Walk::Used(None),
+            Some(2) => Walk::Used(Some((rank, block))),
+            _ => Walk::Unused(block),
+        })
+    }
+
+    pub fn set_walk(&self, walk: Walk) -> Result<()> {
+        let (phase, block, rank) = match walk {
+            Walk::Unused(block) => (0, block, 0.0),
+            Walk::Used(None) => (1, i64::MIN, 0.0),
+            Walk::Used(Some((rank, block))) => (2, block, rank),
+        };
+        let rank = i64::from_ne_bytes(f64::to_bits(rank).to_ne_bytes());
+        let mut put = self.db.conn().prepare_cached("INSERT OR REPLACE INTO audit_state (name, value) VALUES (?1, ?2)")?;
+        for (name, value) in [("walk", phase), ("walk_block", block), ("walk_rank", rank)] {
+            put.execute(rusqlite::params![name, value])?;
+        }
         Ok(())
     }
 
@@ -1016,9 +1047,9 @@ pub const ALERT: Duration = Duration::from_secs(2);
 /// notice any gone or changed which no watch did.
 pub const EXTERNAL: usize = 64;
 
-/// About how often, while calm, each block is sampled, as a share of how
-/// long sightings are believed in: once, as a check on what no event
-/// says, a copy a member lost without saying while it stayed connected.
+/// About how often, while calm, the trickle's walk comes round to each
+/// block, as a share of how long sightings are believed in: once, as a
+/// check on what no event says, a copy a member lost without saying while it stayed connected.
 /// What a member lets go of, or holds when it leaves or is away past its
 /// sightings' time, is suspect (`Sightings::suspects`) and audited
 /// within a tick.
@@ -1027,8 +1058,8 @@ const REVISITS: u32 = 1;
 /// The most of what's arrived audited at once.
 pub const FRESH: usize = 256;
 
-/// Auditing as a trickle, a few blocks at a time, at a pace that answers
-/// to what it finds.
+/// Auditing and trimming as one trickle, a few blocks at a time, at a
+/// pace that answers to what it finds.
 ///
 /// Copies made means more may be needed, so it hurries, halving its
 /// interval down to `ALERT`; nothing to do and it relaxes, back up to
@@ -1037,9 +1068,13 @@ pub const FRESH: usize = 256;
 ///
 /// Each tick audits what's arrived since the last, so new blocks find
 /// copies within seconds; what's suspect, as a copy elsewhere stopped
-/// counting (`Sightings::suspects`); and a sample at random of the rest,
-/// sized so that at the calm pace each block comes up `REVISITS` times in
-/// a sighting's life.
+/// counting (`Sightings::suspects`); and the next page of a walk through
+/// everything here from the least used up (`store::uses::walk`), sized
+/// so that at the calm pace each block comes up `REVISITS` times in a
+/// sighting's life. That page is weighed both ways: audited for a copy
+/// more, and trimmed for one fewer. A trim is due again by the share of
+/// what the last let go of (`trim::pause`), and a tick it's due takes a
+/// whole trim's batch.
 #[derive(Debug, Clone)]
 pub struct Trickle {
     interval: Duration,
@@ -1052,7 +1087,7 @@ impl Default for Trickle {
 }
 
 impl Trickle {
-    /// How many blocks of `blocks` to sample each tick, sightings being
+    /// How many blocks of `blocks` to walk through each tick, sightings being
     /// believed in for `ttl`: all of them, if that's too short for less.
     pub fn sample_size(blocks: u64, ttl: Duration) -> usize {
         let revisit = ttl.checked_div(REVISITS).unwrap_or_default().as_secs().max(1);
@@ -1338,6 +1373,17 @@ mod tests {
         assert!(sightings.of(key).expect("of").is_empty());
         assert_eq!(sightings.expire().expect("expire"), 1);
         assert_eq!(sightings.suspects(10).expect("suspects"), (vec![crate::store::owned(key).expect("key")], false), "away past its time, its copy's suspect");
+    }
+
+    #[test]
+    fn the_walk_is_kept_where_it_got_to() {
+        let (db, _catalog, _blocks) = catalog_of(1);
+        let sightings = Sightings::open(db).expect("open");
+        assert_eq!(sightings.walk().expect("walk"), Walk::default(), "from the start, at first");
+        for walk in [Walk::Unused(7), Walk::Used(None), Walk::Used(Some((2_969.981_137_566_14, 42))), Walk::Used(Some((-708.4, i64::MIN))), Walk::default()] {
+            sightings.set_walk(walk).expect("set");
+            assert_eq!(sightings.walk().expect("walk"), walk);
+        }
     }
 
     #[test]

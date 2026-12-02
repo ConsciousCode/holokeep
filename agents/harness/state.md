@@ -30,10 +30,9 @@ git and in the watch.
     CPU since 2026-12-02. The user's direction is refcounts instead
     ([[refcounts-over-dag-walks]]), and audits and trims by local
     events ([[balance-by-local-events]]): suspects (SCHEMA 14), no walk
-    while no keep states a count, and trims walking from the least used
-    up by an indexed rank (SCHEMA 15) are done. Stored wanted copies
-    wait for the refcounts; one protocol for audit and trim isn't
-    decided.
+    while no keep states a count, a walk from the least used up by an
+    indexed rank (SCHEMA 15), and audit and trim as one trickle over
+    that walk are done. Stored wanted copies wait for the refcounts.
   - No commands for users: ender has a second (uid 2147484648) the user
     doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

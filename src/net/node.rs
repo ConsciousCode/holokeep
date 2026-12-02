@@ -342,6 +342,20 @@ impl Default for Weighing {
     }
 }
 
+/// The trickle's trims: when it may start the next (`trim::pause`), and
+/// the one it started, with when.
+#[derive(Debug)]
+struct TrickleTrim {
+    due: Instant,
+    started: Option<(TrimId, Instant)>,
+}
+
+impl Default for TrickleTrim {
+    fn default() -> Self {
+        Self { due: Instant::now(), started: None }
+    }
+}
+
 pub struct Node {
     swarm: Swarm<Behaviour>,
     members: Members,
@@ -362,8 +376,7 @@ pub struct Node {
     /// Trims, and for which account each is.
     trims: BTreeMap<TrimId, (u32, Trim)>,
     trim_groups: BTreeMap<TrimId, Group<trim::Report>>,
-    /// How far trims have come through what's here, least used first
-    trim_walk: crate::store::uses::Walk,
+    trickle_trim: TrickleTrim,
     next_trim: TrimId,
     weighing: Weighing,
     /// The fetch asking members for what a scan found gone, if it's underway.
@@ -560,7 +573,7 @@ impl Node {
             trickle: Trickle::default(),
             trims: BTreeMap::new(),
             trim_groups: BTreeMap::new(),
-            trim_walk: crate::store::uses::Walk::default(),
+            trickle_trim: TrickleTrim::default(),
             next_trim: 0,
             weighing: Weighing::default(),
             lost_scan: None,
@@ -1420,8 +1433,10 @@ impl Node {
     }
 
     /// One tick of the trickle: audit what's arrived since the last, what's
-    /// suspect, and a sample of the rest. Nothing, while no member's connected to send
-    /// copies to; what's arrived waits. See `Trickle`.
+    /// suspect, and the next page of the walk from the least used up, and
+    /// trim that page too if a trim's due, a whole batch then. The audit
+    /// is the id returned: none if one's still under way, or no member's
+    /// connected to send copies to; what's arrived waits. See `Trickle`.
     pub fn trickle(&mut self, copies: usize) -> Result<Option<AuditId>> {
         // Files imported in place are the user's to change, and nothing may
         // read them to notice
@@ -1431,6 +1446,24 @@ impl Node {
         if self.connected().is_empty() {
             return Ok(None);
         }
+        let trim_due = !self.trimming() && Instant::now() >= self.trickle_trim.due;
+        let auditing = self.auditing();
+        if auditing && !trim_due {
+            return Ok(None);
+        }
+        let size = if trim_due { trim::BATCH } else { Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()) };
+        let mut walk = self.sightings.walk()?;
+        let page = self.catalog.least_used(&mut walk, size)?;
+        self.sightings.set_walk(walk)?;
+        if trim_due {
+            self.measure()?;
+            // Before it starts, since one with nothing to ask finishes at once
+            self.trickle_trim.started = Some((self.next_trim, Instant::now()));
+            self.trim(copies, &page, true)?;
+        }
+        if auditing {
+            return Ok(None);
+        }
         let cursor = self.sightings.fresh_cursor()?;
         let (mut keys, latest) = self.catalog.fresh_since(cursor, durability::FRESH)?;
         self.sightings.set_fresh_cursor(latest)?;
@@ -1438,7 +1471,7 @@ impl Node {
         let more = keys.len() >= durability::FRESH || more_suspects;
         keys.extend(suspects.iter().cloned());
         keys.extend(self.reported_lost_here()?);
-        keys.extend(self.catalog.sample(Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()))?);
+        keys.extend(page);
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
         let id = self.audit_of_keys(copies, keys)?;
@@ -1733,19 +1766,22 @@ impl Node {
         if group.parts.is_empty()
             && let Some(group) = self.trim_groups.remove(&id)
         {
+            if let Some((started, at)) = self.trickle_trim.started
+                && started == id
+            {
+                self.trickle_trim = TrickleTrim { due: Instant::now().checked_add(trim::pause(&group.report, at.elapsed())).unwrap_or_else(Instant::now), started: None };
+            }
             self.ready.push_back(Event::Trimmed { id, report: group.report });
         }
     }
 
-    /// Under pressure, let go of a batch of what's here, handing off what
-    /// isn't spare: the next of a walk from the least used here up
-    /// (`store::uses`), so what's held settles into what's wanted, and
-    /// each trim looks at what the last didn't. Or, when asked, of
-    /// whatever's spare of everything. Weighed by what's stored now.
-    pub fn trim_some(&mut self, copies: usize, all: bool) -> Result<TrimId> {
+    /// Let go of whatever's spare of everything here, handing nothing off,
+    /// as `hk node trim` asks. Weighed by what's stored now. The trickle
+    /// trims the rest of the time, a page at a time (`trickle`).
+    pub fn trim_all(&mut self, copies: usize) -> Result<TrimId> {
         self.measure()?;
-        let keys = if all { self.catalog.keys()? } else { self.catalog.least_used(&mut self.trim_walk, trim::BATCH)? };
-        self.trim(copies, &keys, !all)
+        let keys = self.catalog.keys()?;
+        self.trim(copies, &keys, false)
     }
 
     /// Once every member's answered a trim's intent, let go of what can go
@@ -1999,9 +2035,11 @@ impl Node {
         Ok(())
     }
 
-    /// How long until the trickle's next tick.
+    /// How long until the trickle's next tick: sooner than its pace says
+    /// if a trim's due by then.
     pub fn trickle_delay(&self) -> Duration {
-        self.trickle.delay()
+        let delay = self.trickle.delay();
+        if self.trimming() { delay } else { delay.min(self.trickle_trim.due.saturating_duration_since(Instant::now())) }
     }
 
     /// The trickle's interval, as it stands.

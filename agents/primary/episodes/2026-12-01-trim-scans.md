@@ -58,7 +58,13 @@ user took the shortcut, leaving stored values for the refcounts, and
 was surprised ender has two users: no commands for users exist (to-do).
 Step 3's order: trims walk from the least used up by an indexed rank
 (SCHEMA 15, fixture `2026-12-02-ranks`), no random sample. Merging
-audit and trim into one protocol was left for the user. On the way,
+audit and trim into one protocol was left for the user, who chose
+the combined trickle: one walk, each page audited and trimmed, trim's
+pause kept, the daemon's pressure timer and the audit's random sample
+gone, the walk's place kept in `audit_state`. Messages between members
+unchanged. A trim with nothing to ask finished inside `trim()` before
+the trickle had noted it, so its pause was lost; caught by the new
+test, fixed by noting the id first, as audits already did. On the way,
 the wiki's claim that Amino serves don't count toward trim's order
 was found stale and fixed.
 

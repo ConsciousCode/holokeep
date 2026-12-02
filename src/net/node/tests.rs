@@ -1001,6 +1001,47 @@ async fn the_trickle_copies_what_arrives() {
     assert_eq!(a.trickle_interval(), durability::ALERT);
 }
 
+/// The trickle's page is trimmed as well as audited, a whole batch while
+/// a trim's due, and the next trim waits by the share the last let go of.
+#[tokio::test]
+async fn the_trickle_trims_its_page_and_waits_by_what_went() {
+    let (mut a, mut b, mut c) = Box::pin(three()).await;
+    let blocks = wide();
+    let (_, leaves) = blocks.split_last().expect("root");
+    for node in [&a, &b, &c] {
+        for block in &blocks {
+            node.catalog().put_block(block, CidVersion::V1).expect("put");
+        }
+    }
+    let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit")), (2, c.audit(2).expect("audit"))];
+    audited(&mut [&mut a, &mut b, &mut c], &audits).await;
+    // A quarter full, a's third copies cost more than they're worth
+    let stored = a.catalog().stored().expect("stored");
+    capacity(&mut a, stored.saturating_mul(4));
+    a.trickle(2).expect("trickle").expect("connected");
+    let (id, _) = a.trickle_trim.started.expect("a trim, due from the start");
+    let reports = trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
+    assert_eq!(reports[0].dropped, 16, "{reports:?}");
+    assert!(leaves.iter().all(|leaf| !has(&a, leaf) && has(&b, leaf)));
+    // All it looked at went, so another's due at once; that one finds
+    // nothing, so the next waits the longest
+    assert_eq!(a.trickle_delay(), Duration::ZERO);
+    while a.auditing() {
+        a.next().await.expect("event");
+    }
+    a.trickle(2).expect("trickle");
+    // With nothing of a's to let go of, it asks no one, and is done at once
+    if let Some((id, _)) = a.trickle_trim.started {
+        trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
+    }
+    assert!(a.trickle_trim.due.saturating_duration_since(Instant::now()) > trim::LONGEST_PAUSE.saturating_sub(Duration::from_secs(1)), "due in {:?}", a.trickle_trim.due.saturating_duration_since(Instant::now()));
+    while a.auditing() {
+        a.next().await.expect("event");
+    }
+    a.trickle(2).expect("trickle").expect("an audit, without a trim");
+    assert!(a.trickle_trim.started.is_none(), "not due yet");
+}
+
 #[tokio::test]
 async fn the_trickle_waits_for_someone_to_send_copies_to() {
     let swarm_key = mesh::fresh_swarm_key().expect("key");

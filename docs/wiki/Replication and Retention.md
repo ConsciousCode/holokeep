@@ -108,28 +108,34 @@ again somewhere else. For a laptop that will be away for two weeks, you'd want
 a `ttl` longer than that. Otherwise its copies are remade while it's gone, and
 then trimmed when it returns.
 
-The audit trickle (below) samples every block about once during a sighting's
+The trickle (below) comes round to every block about once during a sighting's
 lifetime, so a shorter `ttl` means more auditing on each step.
 
-### The audit trickle
+### The trickle
 
-At each tick of its timer, a node audits the blocks that arrived since the
-previous tick, the blocks that are suspect, and a random sample of the others.
+Auditing and trimming are one trickle. At each tick of its timer, a node audits
+the blocks that arrived since the previous tick, the blocks that are suspect,
+and the next page of a walk through everything it holds, from the least used up
+(see [[#Trimming]]). That page is weighed both ways: audited for a copy more,
+and trimmed for one fewer when a trim is due.
 A block is suspect once a copy of it elsewhere stops counting: a member let go
 of it, the member was forgotten, or the member has been away past its
 sighting's time. Suspects wait in the database, so a member that held many is
 audited for a page at a time, and none are lost to a restart.
 
-The sample is a check on what no event says, such as a copy lost by a member
-that stayed connected without its saying. It's sized so that every block comes
-up about once in a sighting's life: about once a week by default.
+The walk is a check on what no event says, such as a copy lost by a member that
+stayed connected without its saying. Its page is sized so that every block comes
+up once in a sighting's life, about once a week by default, and a tick a trim is
+due takes a whole trim's batch of 512 instead. Where the walk has got to is
+kept in the database, so a restart carries on from there.
 
 The time between ticks adapts:
 
 - after a tick that made copies, or left arrivals or suspects for the next,
   the interval halves (down to a minimum of 2 s);
 - after a quiet tick, it grows by a quarter (up to a maximum of a minute);
-- when the mesh's membership changes, it snaps back.
+- when the mesh's membership changes, it snaps back;
+- a trim due sooner than that brings the tick forward.
 
 Each interval is randomly varied (jittered) by up to a fifth.
 
@@ -185,7 +191,7 @@ and the sampling done by audits eventually catches the rest.
 
 A node **trims** (drops) a copy on its disk once the copy is worth less than the
 space it occupies, as [[Replication as a Balance]] weighs them. It does this
-for a sample of blocks, pausing between trims by how much the last one found:
+for the trickle's page, a trim being due again by how much the last one found:
 a trim gets as much of the node's time as the share of what it looked at that
 it dropped or moved. One that dropped everything it looked at goes again at
 once; one that dropped 3 of 100 waits 32 times as long as it took; none waits
@@ -218,8 +224,7 @@ everything: first the blocks never used, oldest first, then the rest by how
 much they've been used, with each use fading over the `ttl`. As a result, what a
 node holds gradually settles into what's wanted from it, with no age limit to
 configure, and every block is looked at once each time round, none twice. The
-counts are remembered across restarts; a restarted node starts again from the
-least used. Serving Amino's peers (peers on the public IPFS network) counts
+counts, and where the walk is, are remembered across restarts. Serving Amino's peers (peers on the public IPFS network) counts
 toward the same order, weighed by their credit (see [[Cooperation]]).
 
 To walk in that order without sorting, each block's row in the `uses` table

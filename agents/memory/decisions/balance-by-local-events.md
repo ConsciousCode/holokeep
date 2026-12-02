@@ -1,9 +1,9 @@
 ---
 name: balance-by-local-events
-description: "proposed: audits and trims driven by local events (arrivals, drops, members leaving, sightings ageing) with wanted copies stored per block, in three steps, in place of random samples and DAG walks"
+description: "accepted, but for stored wanted copies: audits and trims driven by local events (arrivals, drops, members leaving, sightings ageing) with wanted copies stored per block, in three steps, in place of random samples and DAG walks"
 kind: decision
 date: 2026-12-02
-status: proposed
+status: accepted
 links: [refcounts-over-dag-walks, copies-are-a-balance, ttl-is-intent, local-value-and-uses, fewer-moving-parts]
 from: 2026-12-01-trim-scans
 modified: 2026-12-02
@@ -70,13 +70,17 @@ left off, never used first by id, then by a rank in `uses`
 time, so its index is written only with the count; SCHEMA 15). No
 random sample in trim; every block is looked at once a time round.
 
-**Step 3, one trickle judging both ways (not started).** A block's
-worth against its space can tip toward a copy more or one fewer, so
-audit and trim could become one trickle over one queue. Each already
-judges by the same balance; what merging would change is the wire
-protocols (adverts and trim intents), so every machine would need the
-new build at once. Fewer moving parts, but no saving in work: left for
-the user to decide.
+**Step 3, one trickle judging both ways (done 2026-12-02).** "Great,
+let's continue to the combined trickle." Each tick takes the next page
+of the walk and weighs it both ways: audited for a copy more, trimmed
+for one fewer when a trim's due (`trim::pause`, the share the last let
+go of), a whole batch then. The page replaces the audit's random sample
+(every block once a sighting's life, now exactly) and trim's own timer
+in the daemon. Where the walk is lives in `audit_state`, so restarts
+don't starve the most-used end. Merged by schedule and queue, not by
+protocol: adverts and trim intents are as before, so machines needn't
+update together. One protocol would still be fewer moving parts, if
+ever wanted.
 
-**Open.** Whether the audit keeps its random sample (once a sighting's
-life), as a check on what no event covers.
+**Open.** Events that tip toward fewer copies (a member taking a copy)
+still wait for the walk to come round.
