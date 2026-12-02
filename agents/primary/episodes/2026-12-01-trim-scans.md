@@ -32,6 +32,16 @@ user's say, so stacks can be read. Lesson `union-views-worked-out-whole`
 extended with the profiling recipe; the user's design direction recorded
 as `refcounts-over-dag-walks`. To-do: ender's daemon restart ticked.
 
+**Then.** With trims fast, they still ran back to back: any trim that let
+go of anything set the next going at once, and each let go of about 3
+of 100 it looked at. The user set `perf_event_paranoid=1`, and perf on
+the live daemon showed trims 59% of its time, audits 25%,
+`copies_wanted` 68% across both. Now a trim the pressure started pauses
+the next by the share it let go of (`trim_pause`: duty cycle equal to
+that share, at most `PRESSURE`), as the user put it, a sample being
+"informative to how much to expect with the next one". Wiki's
+"Replication and Retention" says so.
+
 **Surprised.** An all-keys `hk node trim` on the copy didn't finish in
 200 s even after the fix: `copies_wanted` at ~7 ms a key over 48k keys.
 The daemon trims batches of 512, so it isn't what the daemon runs, but

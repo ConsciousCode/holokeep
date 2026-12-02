@@ -176,8 +176,11 @@ and the sampling done by audits eventually catches the rest.
 
 A node **trims** (drops) a copy on its disk once the copy is worth less than the
 space it occupies, as [[Replication as a Balance]] weighs them. It does this
-every 30 s for a sample of blocks, and again immediately after any trim that
-dropped something.
+for a sample of blocks, pausing between trims by how much the last one found:
+a trim gets as much of the node's time as the share of what it looked at that
+it dropped or moved. One that dropped everything it looked at goes again at
+once; one that dropped 3 of 100 waits 32 times as long as it took; none waits
+longer than 30 s.
 
 Only certain copies can be dropped:
 

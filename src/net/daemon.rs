@@ -70,7 +70,8 @@ const ANNOUNCE: Duration = Duration::from_secs(10);
 /// connected.
 const SETTLE: Duration = Duration::from_secs(5);
 
-/// How often to weigh what's here against the space it takes, and trim.
+/// How often to weigh what's here against the space it takes, and trim,
+/// at the least: sooner as trims find more to let go of (`trim_pause`).
 const PRESSURE: Duration = Duration::from_secs(30);
 
 /// How often to collect garbage from a sample of what's here, when
@@ -821,6 +822,8 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     let mut trickle = later(SETTLE);
     let mut announce = tokio::time::interval(ANNOUNCE);
     let mut pressure = later(SETTLE);
+    // The trim the pressure started, and when
+    let mut trim_started: Option<(TrimId, tokio::time::Instant)> = None;
     let mut collect = later(SETTLE);
     let mut lost_scan = later(LOST_SCAN_FIRST);
     let mut waiting = Waiting::default();
@@ -849,11 +852,12 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             event = node.next() => match event {
                 Ok(Event::Served { session, message }) => relays.answered(session, message),
                 Ok(event) => {
-                    // A trim let go of something: perhaps more's to go, at once
-                    if let Event::Trimmed { report, .. } = &event
-                        && report.dropped > 0
+                    if let Event::Trimmed { id, report } = &event
+                        && let Some((started, at)) = trim_started
+                        && started == *id
                     {
-                        pressure = tokio::time::Instant::now();
+                        trim_started = None;
+                        pressure = later(trim_pause(report, at.elapsed()));
                     }
                     waiting.finished(event).await;
                 },
@@ -918,7 +922,10 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             },
             () = tokio::time::sleep_until(pressure) => {
                 if !node.trimming() && !node.connected().is_empty() {
-                    unless_busy(node.trim_some(copies, false).map(drop), "trimming")?;
+                    match node.trim_some(copies, false) {
+                        Ok(id) => trim_started = Some((id, tokio::time::Instant::now())),
+                        Err(e) => unless_busy(Err(e), "trimming")?,
+                    }
                 }
                 pressure = later(PRESSURE);
             },
@@ -1143,6 +1150,24 @@ fn on_change(node: &mut Node, remounts: &mut Remounts, path: PathBuf) -> Result<
         paths.push(path);
     }
     remounts.changed(node, &paths)
+}
+
+/// How long to wait for the next trim, after one that took `took`: a
+/// trim gets as much of the loop's time as the share of what it looked at
+/// that it let go of or moved. One that let go of everything goes again at
+/// once, as more's likely to go; one that let go of 3 of 100 waits 32
+/// times as long as it ran, a sample being a fair guess at the next; and
+/// none waits longer than `PRESSURE`. The time includes waiting on
+/// members, which takes none of the loop's, so this errs toward waiting.
+fn trim_pause(report: &super::trim::Report, took: Duration) -> Duration {
+    let done = report.dropped.saturating_add(report.moved).saturating_add(report.seconds);
+    let (Ok(done), Ok(considered)) = (u128::try_from(done), u128::try_from(report.considered)) else {
+        return PRESSURE;
+    };
+    let Some(nanos) = took.as_nanos().saturating_mul(considered.saturating_sub(done)).checked_div(done) else {
+        return PRESSURE;
+    };
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX)).min(PRESSURE)
 }
 
 /// Those on the control socket waiting on fetches, audits and trims, to be
@@ -1650,6 +1675,18 @@ mod tests {
         message.resize(usize::try_from(u32::from_le_bytes(size)).expect("size"), 0);
         stream.read_exact(message.get_mut(4..).expect("rest")).await.expect("read");
         Rmsg::decode(&message).expect("decode").1
+    }
+
+    #[test]
+    fn a_trim_waits_by_the_share_it_let_go_of() {
+        let report = |considered, dropped| super::super::trim::Report { considered, dropped, ..Default::default() };
+        let took = Duration::from_millis(500);
+        assert_eq!(trim_pause(&report(100, 100), took), Duration::ZERO, "everything went: at once");
+        assert_eq!(trim_pause(&report(100, 50), took), took, "half went: as long again");
+        assert_eq!(trim_pause(&report(100, 3), took), Duration::from_nanos(500_000_000 * 97 / 3), "3 of 100: 32 times as long");
+        assert_eq!(trim_pause(&report(100, 3), Duration::from_secs(1)), PRESSURE, "but no longer than the pressure's interval");
+        assert_eq!(trim_pause(&report(100, 0), took), PRESSURE, "nothing went");
+        assert_eq!(trim_pause(&report(0, 0), took), PRESSURE, "nothing looked at");
     }
 
     #[tokio::test]
