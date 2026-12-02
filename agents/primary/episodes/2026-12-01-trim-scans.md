@@ -42,6 +42,15 @@ that share, at most `PRESSURE`), as the user put it, a sample being
 "informative to how much to expect with the next one". Wiki's
 "Replication and Retention" says so.
 
+**Then, audits.** The user asked whether audits could follow just what's
+under-replicated, updated as members come and go, and to look at
+trimming as a trickle. Written up as `balance-by-local-events`
+(proposed, three steps); step 1 done: a `suspects` table (SCHEMA 14,
+fixture `2026-12-02-suspects`) fed by members' drops, `forget_peer` and
+`expire`, and the random sample cut from eight visits a sighting's life
+to one. Whole mesh suite passed. Fixtures never held the sightings
+tables, which only a running node makes.
+
 **Surprised.** An all-keys `hk node trim` on the copy didn't finish in
 200 s even after the fix: `copies_wanted` at ~7 ms a key over 48k keys.
 The daemon trims batches of 512, so it isn't what the daemon runs, but

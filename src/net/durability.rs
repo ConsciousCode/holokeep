@@ -283,6 +283,14 @@ impl Sightings {
                  seen INTEGER NOT NULL,
                  PRIMARY KEY (block, label)
              ) WITHOUT ROWID;
+             -- What a member that's leaving held
+             CREATE INDEX IF NOT EXISTS sightings_peer ON sightings (peer);
+             -- Blocks held here that a copy elsewhere has stopped counting
+             -- for, as a member let go of it, left, or has been away past
+             -- its sightings' time: for the trickle to audit
+             CREATE TABLE IF NOT EXISTS suspects (
+                 block INTEGER PRIMARY KEY REFERENCES multihashes (id) ON DELETE CASCADE
+             );
              -- Where audits are up to.
              CREATE TABLE IF NOT EXISTS audit_state (
                  name TEXT PRIMARY KEY,
@@ -354,8 +362,40 @@ impl Sightings {
     }
 
     /// Forget every copy a peer was believed to have: it's no member now.
+    /// What it held is suspect.
     pub fn forget_peer(&self, peer: &PeerId) -> Result<()> {
-        self.db.conn().prepare_cached("DELETE FROM sightings WHERE peer = ?1")?.execute([peer.to_string()])?;
+        let conn = self.db.conn();
+        conn.prepare_cached("INSERT OR IGNORE INTO suspects (block) SELECT block FROM sightings WHERE peer = ?1")?.execute([peer.to_string()])?;
+        conn.prepare_cached("DELETE FROM sightings WHERE peer = ?1")?.execute([peer.to_string()])?;
+        Ok(())
+    }
+
+    /// Note a block held here as suspect: a copy elsewhere may have
+    /// stopped counting.
+    pub fn suspect(&self, key: Key<'_>) -> Result<()> {
+        let block = self.db.intern(key)?;
+        self.db.conn().prepare_cached("INSERT OR IGNORE INTO suspects (block) VALUES (?1)")?.execute([block])?;
+        Ok(())
+    }
+
+    /// Up to `n` of the suspects, and whether there are more. They stay
+    /// suspect till `cleared`, once an audit of them has started.
+    pub fn suspects(&self, n: usize) -> Result<(Vec<Multihash>, bool)> {
+        let limit = i64::try_from(n.saturating_add(1)).unwrap_or(i64::MAX);
+        let found: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached("SELECT m.multihash FROM suspects s JOIN multihashes m ON m.id = s.block ORDER BY s.block LIMIT ?1")?
+            .query_map([limit], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let more = found.len() > n;
+        Ok((found.iter().take(n).filter_map(|bytes| decode(bytes).ok()).collect(), more))
+    }
+
+    /// These are suspect no longer: an audit is seeing to them.
+    pub fn cleared(&self, keys: &[Multihash]) -> Result<()> {
+        let mut delete = self.db.conn().prepare_cached("DELETE FROM suspects WHERE block = (SELECT id FROM multihashes WHERE multihash = ?1)")?;
+        for key in keys {
+            delete.execute([key.to_bytes()])?;
+        }
         Ok(())
     }
 
@@ -438,7 +478,9 @@ impl Sightings {
     }
 
     /// Forget sightings no longer believed in, and those of blocks this
-    /// node no longer holds. Returns how many.
+    /// node no longer holds. Returns how many. A block held here whose
+    /// copy elsewhere is forgotten so is suspect: its holder's been away
+    /// past the sighting's time.
     pub fn expire(&self) -> Result<usize> {
         let conn = self.db.conn();
         let mut forgotten = conn.prepare_cached("DELETE FROM sightings WHERE block NOT IN (SELECT block FROM blocks)")?.execute([])?;
@@ -448,9 +490,11 @@ impl Sightings {
             .query_map([cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut delete = conn.prepare_cached("DELETE FROM sightings WHERE block = ?1 AND label = ?2")?;
+        let mut suspect = conn.prepare_cached("INSERT OR IGNORE INTO suspects (block) VALUES (?1)")?;
         for (block, label, peer, seen) in old {
             if !PeerId::from_str(&peer).is_ok_and(|peer| self.believed(&peer, seen, cutoff)) {
                 forgotten = forgotten.saturating_add(delete.execute(params![block, label])?);
+                suspect.execute([block])?;
             }
         }
         Ok(forgotten)
@@ -973,10 +1017,12 @@ pub const ALERT: Duration = Duration::from_secs(2);
 pub const EXTERNAL: usize = 64;
 
 /// About how often, while calm, each block is sampled, as a share of how
-/// long sightings are believed in: often enough that a sighting is
-/// usually refreshed in the second half of its time, before it's
-/// forgotten.
-const REVISITS: u32 = 8;
+/// long sightings are believed in: once, as a check on what no event
+/// says, a copy a member lost without saying while it stayed connected.
+/// What a member lets go of, or holds when it leaves or is away past its
+/// sightings' time, is suspect (`Sightings::suspects`) and audited
+/// within a tick.
+const REVISITS: u32 = 1;
 
 /// The most of what's arrived audited at once.
 pub const FRESH: usize = 256;
@@ -990,9 +1036,10 @@ pub const FRESH: usize = 256;
 /// don't count, or they'd keep it hurrying for nothing.
 ///
 /// Each tick audits what's arrived since the last, so new blocks find
-/// copies within seconds, and a sample at random of the rest, sized so
-/// that at the calm pace each block comes up `REVISITS` times in a
-/// sighting's life.
+/// copies within seconds; what's suspect, as a copy elsewhere stopped
+/// counting (`Sightings::suspects`); and a sample at random of the rest,
+/// sized so that at the calm pace each block comes up `REVISITS` times in
+/// a sighting's life.
 #[derive(Debug, Clone)]
 pub struct Trickle {
     interval: Duration,
@@ -1163,11 +1210,11 @@ mod tests {
     #[test]
     fn samples_visit_every_block_about_as_often_as_asked() {
         assert_eq!(Trickle::sample_size(0, TTL), 1);
-        // A tick a minute, every block about every 21 hours
-        assert_eq!(Trickle::sample_size(75_600, TTL), 60);
-        assert_eq!(Trickle::sample_size(1_000_000, TTL), 794);
+        // A tick a minute, every block about once a week
+        assert_eq!(Trickle::sample_size(75_600, TTL), 8);
+        assert_eq!(Trickle::sample_size(1_000_000, TTL), 100);
         // A shorter life, a bigger sample, but never more than there is
-        assert_eq!(Trickle::sample_size(75_600, TTL / 7), 420);
+        assert_eq!(Trickle::sample_size(75_600, TTL / 7), 53);
         assert_eq!(Trickle::sample_size(100, Duration::from_mins(1)), 100);
     }
 
@@ -1286,9 +1333,37 @@ mod tests {
         assert_eq!(sightings.of(key).expect("of").len(), 1);
         assert!(!sightings.stale(key).expect("stale"));
         assert_eq!(sightings.expire().expect("expire"), 0);
+        assert_eq!(sightings.suspects(10).expect("suspects"), (Vec::new(), false), "nothing's stopped counting");
         sightings.disconnected(&peer);
         assert!(sightings.of(key).expect("of").is_empty());
         assert_eq!(sightings.expire().expect("expire"), 1);
+        assert_eq!(sightings.suspects(10).expect("suspects"), (vec![crate::store::owned(key).expect("key")], false), "away past its time, its copy's suspect");
+    }
+
+    #[test]
+    fn what_a_member_held_is_suspect_once_it_leaves_till_audited() {
+        let (db, _catalog, blocks) = catalog_of(3);
+        let keys: Vec<Multihash> = blocks.iter().map(|block| crate::store::owned(block.cid().multihash()).expect("key")).collect();
+        let (leaving, staying) = (PeerId::random(), PeerId::random());
+        let sightings = Sightings::open(db).expect("open");
+        for key in &keys {
+            sightings.see(key.as_ref(), &leaving, &replica(1, &[])).expect("see");
+        }
+        if let Some(key) = keys.first() {
+            sightings.see(key.as_ref(), &staying, &replica(2, &[])).expect("see");
+        }
+        sightings.forget_peer(&staying).expect("forget");
+        assert_eq!(sightings.suspects(10).expect("suspects").0.len(), 1, "only what the one leaving held");
+        sightings.forget_peer(&leaving).expect("forget");
+        // A page at a time, each staying suspect till an audit's started
+        let (page, more) = sightings.suspects(2).expect("suspects");
+        assert_eq!((page.len(), more), (2, true));
+        assert_eq!(sightings.suspects(2).expect("suspects").0, page);
+        sightings.cleared(&page).expect("cleared");
+        let (rest, more) = sightings.suspects(2).expect("suspects");
+        assert_eq!((rest.len(), more), (1, false));
+        sightings.cleared(&rest).expect("cleared");
+        assert_eq!(sightings.suspects(2).expect("suspects"), (Vec::new(), false));
     }
 
     #[test]

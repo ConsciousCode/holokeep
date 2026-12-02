@@ -364,8 +364,6 @@ pub struct Node {
     trim_groups: BTreeMap<TrimId, Group<trim::Report>>,
     next_trim: TrimId,
     weighing: Weighing,
-    /// Blocks members let go of which this node holds, to audit soon.
-    suspects: Vec<Multihash>,
     /// The fetch asking members for what a scan found gone, if it's underway.
     lost_scan: Option<FetchId>,
     /// How far through lost claims this has looked for what's here.
@@ -562,7 +560,6 @@ impl Node {
             trim_groups: BTreeMap::new(),
             next_trim: 0,
             weighing: Weighing::default(),
-            suspects: Vec::new(),
             lost_scan: None,
             lost_cursor: 0,
             trickling: None,
@@ -1419,8 +1416,8 @@ impl Node {
         self.audit_of_keys(copies, keys)
     }
 
-    /// One tick of the trickle: audit what's arrived since the last, and a
-    /// sample of the rest. Nothing, while no member's connected to send
+    /// One tick of the trickle: audit what's arrived since the last, what's
+    /// suspect, and a sample of the rest. Nothing, while no member's connected to send
     /// copies to; what's arrived waits. See `Trickle`.
     pub fn trickle(&mut self, copies: usize) -> Result<Option<AuditId>> {
         // Files imported in place are the user's to change, and nothing may
@@ -1434,13 +1431,16 @@ impl Node {
         let cursor = self.sightings.fresh_cursor()?;
         let (mut keys, latest) = self.catalog.fresh_since(cursor, durability::FRESH)?;
         self.sightings.set_fresh_cursor(latest)?;
-        let more = keys.len() >= durability::FRESH;
-        keys.append(&mut self.suspects);
+        let (suspects, more_suspects) = self.sightings.suspects(durability::FRESH)?;
+        let more = keys.len() >= durability::FRESH || more_suspects;
+        keys.extend(suspects.iter().cloned());
         keys.extend(self.reported_lost_here()?);
         keys.extend(self.catalog.sample(Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()))?);
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
-        self.audit_of_keys(copies, keys).map(Some)
+        let id = self.audit_of_keys(copies, keys)?;
+        self.sightings.cleared(&suspects)?;
+        Ok(Some(id))
     }
 
     /// No longer take a peer for a member, as one that won't be back: it
@@ -1856,13 +1856,15 @@ impl Node {
     /// A member let go of copies: forget them, and audit soon what's here.
     fn on_dropped(&mut self, event: request_response::Event<Dropped, Ack>) -> Result<()> {
         if let request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } = event {
+            let mut suspect = false;
             for key in request.keys() {
                 self.sightings.unsee(key.as_ref(), &peer)?;
                 if self.catalog.has(key.as_ref())? {
-                    self.suspects.push(key);
+                    self.sightings.suspect(key.as_ref())?;
+                    suspect = true;
                 }
             }
-            if !self.suspects.is_empty() {
+            if suspect {
                 self.trickle.alarm();
             }
             let _ = self.swarm.behaviour_mut().dropped.send_response(channel, Ack {});

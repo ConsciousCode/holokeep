@@ -56,6 +56,7 @@ become. Add a line to the right index for each new note.
 - [shared-volumes-marked](decisions/shared-volumes-marked.md): blocks found that this node didn't put mark a volume never droppable
 - [superblocks](decisions/superblocks.md): sealed node key, root, config per node per volume; restore
 - [placement-units](decisions/placement-units.md): proposed: rendezvous on what a block was placed as part of
+- [balance-by-local-events](decisions/balance-by-local-events.md): proposed: audits and trims by local events, wanted copies stored, one trickle
 
 ## Lessons
 

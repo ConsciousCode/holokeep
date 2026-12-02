@@ -28,5 +28,8 @@ git and in the watch.
     block: `copies_wanted` is 4.4 s of each 512-block trim batch on
     ender, on the daemon's one loop. The per-key table scans that kept
     ender at 40–100% are gone (2026-12-01). The user's direction is
-    refcounts instead ([[refcounts-over-dag-walks]]).
+    refcounts instead ([[refcounts-over-dag-walks]]), and audits and
+    trims by local events ([[balance-by-local-events]]): step 1, suspects
+    fed by members leaving and sightings ageing, is done (SCHEMA 14);
+    steps 2 and 3 aren't.
   - Placement units ([[placement-units]]).

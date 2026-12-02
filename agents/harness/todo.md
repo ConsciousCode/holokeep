@@ -15,7 +15,7 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 
 ## For the user
 
-- [x] Restart the hk daemon and mount on ender (the repo is SCHEMA 13 now; older builds refuse it)
+- [ ] Restart the hk daemon and mount on ender (the repo is SCHEMA 14 now; older builds refuse it)
 - [ ] Copy the new `target/release/hk` to miny and theseus and restart their daemons
 - [ ] Run `hk watch add agents` in the repo, once the daemon runs the new build
 - [ ] Run `hk volume seal` on any machine with volumes besides the default one, so they get superblocks

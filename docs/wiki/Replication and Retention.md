@@ -98,27 +98,36 @@ A **sighting** is a node's belief that another member has a copy of a block.
 - A sighting expires after the `ttl` (time to live; a week unless set, see
   [[Configuration]]), measured by the node's own clock, unless the peer has
   stayed connected.
-- A sighting is refreshed by advertising the block once the sighting is past
-  half its life.
+- A sighting past half its life is refreshed by advertising the block when it
+  next comes up in an audit.
+- A sighting that runs out, or a member's being forgotten, makes each block it
+  was a copy of **suspect**, to be audited at the next tick.
 
 So `ttl` is how long a member may be away before the blocks it holds are copied
 again somewhere else. For a laptop that will be away for two weeks, you'd want
 a `ttl` longer than that. Otherwise its copies are remade while it's gone, and
 then trimmed when it returns.
 
-The audit trickle (below) samples every block about eight times during a
-sighting's lifetime, so a shorter `ttl` means more auditing on each step.
+The audit trickle (below) samples every block about once during a sighting's
+lifetime, so a shorter `ttl` means more auditing on each step.
 
 ### The audit trickle
 
 At each tick of its timer, a node audits the blocks that arrived since the
-previous tick, plus a random sample of the others. The sample is sized so that
-every block comes up about every 21 hours.
+previous tick, the blocks that are suspect, and a random sample of the others.
+A block is suspect once a copy of it elsewhere stops counting: a member let go
+of it, the member was forgotten, or the member has been away past its
+sighting's time. Suspects wait in the database, so a member that held many is
+audited for a page at a time, and none are lost to a restart.
+
+The sample is a check on what no event says, such as a copy lost by a member
+that stayed connected without its saying. It's sized so that every block comes
+up about once in a sighting's life: about once a week by default.
 
 The time between ticks adapts:
 
-- after a tick that made copies, the interval halves (down to a minimum of
-  2 s);
+- after a tick that made copies, or left arrivals or suspects for the next,
+  the interval halves (down to a minimum of 2 s);
 - after a quiet tick, it grows by a quarter (up to a maximum of a minute);
 - when the mesh's membership changes, it snaps back.
 
