@@ -41,3 +41,4 @@ Note format and kinds: see `agents/memory/index.md`.
 
 ## Now
 - [State](state.md) — what's done and what isn't
+- [To do](todo.md) — the user's to-dos and what sessions owe
