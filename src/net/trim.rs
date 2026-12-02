@@ -347,6 +347,7 @@ impl Trim {
     /// intents to send every peer.
     pub fn start(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], scales: Scales, public: f64, hand_off: bool, keys: impl IntoIterator<Item = Multihash>) -> Result<(Self, Vec<Intent>)> {
         let own = catalog.own_labels()?;
+        let droppable = catalog.droppable_volumes()?;
         // What can't be handed off or spared may still move here
         let moving = catalog.filesystems()?.len() > 1;
         let mut trim = Self {
@@ -366,7 +367,7 @@ impl Trim {
             if trim.candidates.contains_key(&bytes) || catalog.visible_to_others(key.as_ref())? {
                 continue;
             }
-            if !catalog.can_drop(key.as_ref())? {
+            if !catalog.can_drop(key.as_ref(), &droppable)? {
                 if thin_structure(catalog, sightings, peers, &own, scales, key.as_ref())? {
                     trim.report.seconds = trim.report.seconds.saturating_add(1);
                 }
@@ -672,7 +673,7 @@ mod tests {
             catalog.put_block(block, CidVersion::V1).expect("put");
         }
         assert_eq!(catalog.store_of(large.cid().multihash()).expect("store").as_deref(), Some("flatfs"));
-        assert!(!catalog.can_drop(structure.cid().multihash()).expect("can"), "structure stays");
+        assert!(!catalog.can_drop(structure.cid().multihash(), &catalog.droppable_volumes().expect("volumes")).expect("can"), "structure stays");
         assert_eq!(catalog.drop_copies(structure.cid().multihash()).expect("drop"), None);
         assert_eq!(catalog.drop_copies(small.cid().multihash()).expect("drop"), Some(10));
         assert_eq!(catalog.drop_copies(large.cid().multihash()).expect("drop"), Some(128 << 10));

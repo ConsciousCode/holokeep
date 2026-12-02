@@ -25,6 +25,8 @@ git and in the watch.
   - Unmarking a shared volume; refreshing superblocks on config or
     member changes; a restore attaching the volumes it names.
   - The trickles (trim, collection, audits) still walk the DAG per
-    block, and the daemon peaks at 100% CPU now and then. The user would
-    rather they came to dynamics that don't.
+    block: `copies_wanted` is 4.4 s of each 512-block trim batch on
+    ender, on the daemon's one loop. The per-key table scans that kept
+    ender at 40–100% are gone (2026-12-01). The user's direction is
+    refcounts instead ([[refcounts-over-dag-walks]]).
   - Placement units ([[placement-units]]).

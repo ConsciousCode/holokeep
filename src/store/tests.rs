@@ -1691,7 +1691,8 @@ fn kept_files_go_whole_when_their_leaves_all_do() {
     import_copying(&mut router, &file);
     let leaves = kept_leaves(&router, &content(1000, 0));
     assert_eq!(leaves.len(), 16);
-    assert!(leaves.iter().all(|leaf| router.can_drop(leaf.as_ref()).expect("can")));
+    let own = router.droppable_volumes().expect("volumes");
+    assert!(leaves.iter().all(|leaf| router.can_drop(leaf.as_ref(), &own).expect("can")));
 
     let dropping = router.drop_all(&leaves).expect("drop");
     assert_eq!((dropping.dropped.len(), dropping.freed), (16, 1000), "nothing moved");
@@ -1765,7 +1766,8 @@ fn leaves_of_files_imported_in_place_stay() {
     import_copying(&mut router, &file);
     import_in_place(&mut router, &file);
     let leaves = kept_leaves(&router, &content(1000, 0));
-    assert!(leaves.iter().all(|leaf| !router.can_drop(leaf.as_ref()).expect("can")), "they're the user's");
+    let own = router.droppable_volumes().expect("volumes");
+    assert!(leaves.iter().all(|leaf| !router.can_drop(leaf.as_ref(), &own).expect("can")), "they're the user's");
     assert_eq!(router.drop_all(&leaves).expect("drop").dropped.len(), 0);
     assert_eq!(kept_files(&scratch).len(), 1);
 }

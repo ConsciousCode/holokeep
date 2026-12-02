@@ -2396,12 +2396,13 @@ impl Catalog {
     /// Where a leaf is in the repo's own volumes, if every copy there can
     /// be let go of: a block with no links, under every CID it's had, in
     /// stores which can remove it, or as ranges only of files the repo
-    /// keeps. Structure stays, being small and what's queried.
-    fn droppable(&self, key: Key<'_>) -> Result<Option<Vec<Placement>>> {
+    /// keeps. Structure stays, being small and what's queried. `own` is
+    /// what `droppable_volumes` says, worked out once for a batch, as it
+    /// looks through every sighting.
+    fn droppable(&self, key: Key<'_>, own: &[usize]) -> Result<Option<Vec<Placement>>> {
         if key.code() == IDENTITY || self.cids(key)?.iter().any(|cid| cid.codec() != crate::cid::RAW_CODEC) {
             return Ok(None);
         }
-        let own = self.droppable_volumes()?;
         let placed: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v)).collect();
         if placed.is_empty() {
             return Ok(None);
@@ -2427,9 +2428,10 @@ impl Catalog {
         self.own().and_then(|own| self.volumes.get(own)).map(|volume| volume.label().to_vec())
     }
 
-    /// Whether this node could let go of its own copies of a block.
-    pub fn can_drop(&self, key: Key<'_>) -> Result<bool> {
-        Ok(self.droppable(key)?.is_some())
+    /// Whether this node could let go of its own copies of a block, on
+    /// these of `droppable_volumes`.
+    pub fn can_drop(&self, key: Key<'_>, own: &[usize]) -> Result<bool> {
+        Ok(self.droppable(key, own)?.is_some())
     }
 
     /// Note a leaf read for this node's own ends (see `uses`), writing
@@ -2535,7 +2537,8 @@ impl Catalog {
     /// which other DAGs share, becomes blocks of their own first. Leaves
     /// let go of together cost nothing to move.
     pub fn drop_all(&self, keys: &[Multihash]) -> Result<Dropping> {
-        self.let_go(keys, Self::droppable)
+        let own = self.droppable_volumes()?;
+        self.let_go(keys, |catalog, key| catalog.droppable(key, &own))
     }
 
     /// Where a block is in the repo's own volumes, if it's one garbage
@@ -3413,7 +3416,7 @@ impl Catalog {
     /// another user. Copies the acting account's mesh can spare are only
     /// spare here if it isn't.
     pub fn visible_to_others(&self, key: Key<'_>) -> Result<bool> {
-        let others = self.db.conn().prepare_cached("SELECT 1 FROM holdings WHERE uid != ?1 LIMIT 1")?.exists([self.uid])?
+        let others = self.db.conn().prepare_cached("SELECT 1 FROM holdings WHERE uid < ?1 OR uid > ?1 LIMIT 1")?.exists([self.uid])?
             || self.db.conn().prepare_cached("SELECT 1 FROM accounts WHERE uid != ?1 LIMIT 1").and_then(|mut stmt| stmt.exists([self.uid])).unwrap_or(false);
         if self.claims.is_none() || !others {
             return Ok(false);

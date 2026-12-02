@@ -6,7 +6,7 @@ date: 2026-11-29
 status: current
 guard: AGENTS.md, check a new walk with EXPLAIN QUERY PLAN (by hand)
 links: []
-modified: 2026-11-29
+modified: 2026-12-01
 metadata:
   type: feedback
 ---
@@ -22,3 +22,18 @@ A constant (`a.value = ?1`) is pushed in fine.
 Check a new walk with `EXPLAIN QUERY PLAN` on a copy of the real repo,
 looking for `AUTOMATIC` indexes or a `SCAN` of a big table. The guard is
 by hand, so this lesson is only as strong as remembering it.
+
+**Again, 2026-12-01.** ender's daemon sat at 40–100% CPU, trims back to
+back, each blocking the loop about a minute so members dropped. Two
+checks whose answer is the same for every key ran once per key in
+`Trim::start`: `droppable_volumes` scans all of `sightings` (no index on
+`label`), 15.5 s a 512-block batch, now worked out once a batch and
+passed to `can_drop`; and `holdings WHERE uid != ?1` scanned every row,
+now `uid < ?1 OR uid > ?1`, which searches the primary key. So: look for
+a per-key call whose answer doesn't hang on the key, as well as at plans.
+To find such things on the live daemon, which can't be profiled
+(`perf_event_paranoid` 4, ptrace limited to descendants), copy
+`blocks.db` with `sqlite3 .backup`, point its `volumes` paths and the
+`shards/VOLUME` label at the copy, run a build with symbols on it as a
+throwaway node under gdb, and `kill -INT` it during `hk node trim`. The
+release build keeps its symbols now for this.

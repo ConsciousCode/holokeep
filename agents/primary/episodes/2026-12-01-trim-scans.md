@@ -1,0 +1,45 @@
+---
+name: 2026-12-01-trim-scans
+description: "why ender's daemon sat at 40–100% CPU: per-key table scans in trim; fixed, symbols back in release builds"
+kind: episode
+date: 2026-12-01
+session: b6ebcb71-b473-4354-9509-33398b151b0d
+written: at the end of the session
+links: [union-views-worked-out-whole, refcounts-over-dag-walks]
+modified: 2026-12-01
+metadata:
+  type: project
+---
+
+**Asked.** Why hk was at 40–50% CPU on ender.
+
+**Found.** The daemon's main thread read 2–3 GB/s of a 1.1 GB
+`blocks.db` from cache. Trims ran back to back (one that lets go of
+anything sets the next going at once), each about a minute on the one
+loop, so both members dropped as each ended. The live daemon couldn't be
+profiled, so a copy of the database ran as a throwaway node under gdb
+with a build that had symbols, and `hk node trim` reproduced it. The
+samples landed in `Trim::start`: `droppable_volumes` through `can_drop`
+(55%: a scan of `sightings` per volume per key), `copies_wanted` (28%:
+the recursive walk) and `visible_to_others` (14%: `holdings WHERE uid !=
+?1`, a scan of every row).
+
+**Done.** The droppable volumes are worked out once per batch and passed
+to `can_drop` (15.5 s to 9 ms per 512 keys); the holdings check reads
+`uid < ?1 OR uid > ?1`, which searches the primary key. The release
+profile keeps symbols again (`strip = "none"`, 28 to 45 MB), at the
+user's say, so stacks can be read. Lesson `union-views-worked-out-whole`
+extended with the profiling recipe; the user's design direction recorded
+as `refcounts-over-dag-walks`. To-do: ender's daemon restart ticked.
+
+**Surprised.** An all-keys `hk node trim` on the copy didn't finish in
+200 s even after the fix: `copies_wanted` at ~7 ms a key over 48k keys.
+The daemon trims batches of 512, so it isn't what the daemon runs, but
+it's what a user typing `hk node trim` waits on. A first mesh run picked
+`thin` by grepping and ran it without `shared` before it, which it
+depends on: scenarios run in the order given and build on each other.
+
+**Open.** `copies_wanted` is now most of a trim. Why ender stays over
+capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
+overlays in `work/`) wasn't looked into. Many short connections from
+192.168.1.2 to port 4011 that never show as members.

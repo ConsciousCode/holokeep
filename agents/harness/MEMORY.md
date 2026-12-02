@@ -22,6 +22,7 @@ Note format and kinds: see `agents/memory/index.md`.
 - [Fewer moving parts](fewer-moving-parts.md) — extend what's there; offer the merge
 - [Write for first-pass comprehension](write-for-first-pass-comprehension.md) — explicit, terms first, not compressed
 - [No silent privilege](no-silent-privilege.md) — no standing root without the user's say
+- [Refcounts over DAG walks](refcounts-over-dag-walks.md) — trim and collection by counts, not walks (proposed)
 
 ## Decisions a change could break
 - [Copies are a balance](copies-are-a-balance.md) — worth `q^(k−n)` against cost `p/(1−p)`

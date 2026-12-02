@@ -88,5 +88,6 @@ serde_ipld_dagjson = "0.2"
 serde_json = "1"
 
 [profile.release]
-# No symbols or debug info in the binary copied to the machines
-strip = true
+# Symbols kept, so a stack sampled from a running daemon names its
+# functions: they cost about 10 MB
+strip = "none"
