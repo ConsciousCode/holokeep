@@ -34,11 +34,21 @@ git and in the watch.
     indexed rank (SCHEMA 15), and audit and trim as one trickle over
     that walk, and new sightings queued for trim, are done.
     [[anchors-are-the-keeps]], accepted: phase 1 (anchors held till
-    tombed, `hk anchor rm`) done; phase 2, membership per holder with
-    copies stopping at holders, next.
+    tombed, `hk anchor rm`) and phase 2 (what each holder holds kept as
+    rows, `kept_reach`/`kept_edges`, SCHEMA 16) done; phase 3,
+    vocabulary and docs, next. `shared_with_acting` and
+    `reached_by_guest` still walk up the DAG.
   - `a_new_repo_keeps_half_the_room_on_its_filesystem_as_its_config_says`
-    measures the real disk, and failed once when parallel tests wrote
-    over a megabyte between its measurements.
+    failed once (2026-12-02) and passed on rerun: a trespasser to hunt,
+    not weather. The user: "over a MB wouldn't be a rounding error would
+    it?" Its slack is 1 MiB on *half* the room, so the disk moved by
+    over 2 MiB between the test's `free_space` and the catalog's
+    `measure`, a window of a few queries. Parallel tests alone seem too
+    small for that; suspects are the repo's own database and WAL (not
+    counted in `stored`, which sums block sizes) and other writers on
+    the disk (the user's daemon). Which of its two asserts failed, and
+    the numbers, weren't kept: next time, loop it alone and under the
+    full suite and log free, stored and capacity at each step.
   - No commands for users: ender has a second (uid 2147484648) the user
     doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

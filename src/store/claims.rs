@@ -33,6 +33,8 @@ use crate::multihash::Multihash;
 
 use super::{BlockIndex, BlockSource, BlockStore, Db, Error, Id, Key, Put, RefIndex, Result, Store, query_keys, split_cid};
 
+pub(super) mod kept;
+
 pub(super) const NAME: &str = "claims";
 
 /// A key's CID prefix: CIDv1, `libp2p-key`.
@@ -472,6 +474,23 @@ const SCHEMA: &str =
              PRIMARY KEY (unit, child)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS public_edges_child ON public_edges (child);
+         -- What each holder holds (see `kept`): a keep's target, or an
+         -- anchor with a set that counts for someone, reaches what it links
+         -- to, however deep, here or not, short of other holders, its
+         -- edges; an anchor from everything it's been. Whether a holder
+         -- counts, and for whom, is the claims' to say when asked.
+         CREATE TABLE IF NOT EXISTS kept_reach (
+             block INTEGER NOT NULL REFERENCES multihashes (id),
+             holder INTEGER NOT NULL REFERENCES multihashes (id),
+             PRIMARY KEY (block, holder)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS kept_reach_holder ON kept_reach (holder);
+         CREATE TABLE IF NOT EXISTS kept_edges (
+             holder INTEGER NOT NULL REFERENCES multihashes (id),
+             child INTEGER NOT NULL REFERENCES multihashes (id),
+             PRIMARY KEY (holder, child)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS kept_edges_child ON kept_edges (child);
          -- What's particular to each type; a tomb has nothing but targets.
          CREATE TABLE IF NOT EXISTS group_claims (
              id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
@@ -509,6 +528,9 @@ pub struct ClaimStore {
     /// The multihash of the user whose views of anchors are looked at,
     /// which SQL reads as `viewing_owner()`: None for the acting user's.
     viewing: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// Whether this is a catalog's own database, with the links what's kept
+    /// is walked by (see `kept`): once found, it stays so.
+    catalog: std::cell::Cell<bool>,
 }
 
 /// One of the host's users, as this repo knows them.
@@ -617,7 +639,7 @@ impl ClaimStore {
         }
         db.conn().execute_batch("CREATE INDEX IF NOT EXISTS sign_claims_prev ON sign_claims (prev)")?;
         widen_kinds(&db)?;
-        let store = Self { db, acting, viewing };
+        let store = Self { db, acting, viewing, catalog: std::cell::Cell::new(false) };
         store.key_claims()?;
         if !store.authorized_current()? {
             store.authorize()?;
@@ -676,6 +698,18 @@ impl ClaimStore {
     fn authorize(&self) -> Result<()> {
         self.db.conn().execute_batch(&format!("DELETE FROM authorized; INSERT OR IGNORE INTO authorized (user, key) {AUTHORIZED};"))?;
         Ok(())
+    }
+
+    /// Work out who's authorized again, saying whether that changed: a
+    /// user's sign mostly signs no certificate, and what's kept is walked
+    /// afresh only when it does.
+    fn reauthorize(&self) -> Result<bool> {
+        let authorized = || -> Result<Vec<(Id, Id)>> {
+            Ok(self.db.conn().prepare_cached("SELECT user, key FROM authorized ORDER BY user, key")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let before = authorized()?;
+        self.authorize()?;
+        Ok(authorized()? != before)
     }
 
     /// Whether the keys kept as authorized are those that are.
@@ -757,7 +791,10 @@ impl ClaimStore {
                 &format!("INSERT INTO accounts (uid, {column}) VALUES (?1, ?2) ON CONFLICT (uid) DO UPDATE SET {column} = excluded.{column}"),
                 params![uid, key],
             )?;
-            self.authorize()
+            if self.reauthorize()? {
+                self.rebuild_kept()?;
+            }
+            Ok(())
         })
     }
 
@@ -1321,7 +1358,9 @@ impl ClaimStore {
             for user in &after {
                 conn.prepare_cached("INSERT INTO mesh_users (key) VALUES (?1)")?.execute([user])?;
             }
-            self.authorize()?;
+            if self.reauthorize()? {
+                self.rebuild_kept()?;
+            }
         }
         conn.execute_batch("DELETE FROM anchor_access; DELETE FROM anchor_stood;")?;
         for share in shares {
@@ -2013,8 +2052,10 @@ impl ClaimStore {
     }
 
     /// A block's arrived: what it links to is in the reach of each unit
-    /// it's in, but those it's an edge of, the unit it is being its own.
+    /// it's in, but those it's an edge of, the unit it is being its own,
+    /// and of each holder it's in.
     pub(super) fn arrived(&self, block: Id) -> Result<()> {
+        self.kept_arrived(block)?;
         let units: Vec<Id> = self.db.conn()
             .prepare_cached(
                 "SELECT r.unit FROM public_reach r WHERE r.block = ?1
@@ -2444,10 +2485,9 @@ impl Store for ClaimStore {
         self.db.atomically(|| {
             let authorizing = self.changes_who_is_authorized(&claim)?;
             self.db.conn().prepare_cached("DELETE FROM claims WHERE id = ?1")?.execute([id])?;
-            if authorizing {
-                self.authorize()?;
-            }
+            let reauthorized = authorizing && self.reauthorize()?;
             self.public_changed(&claim, authorizing)?;
+            self.kept_changed(&claim, reauthorized, true)?;
             Ok(Some(bytes))
         })
     }
@@ -2576,10 +2616,9 @@ impl BlockStore for ClaimStore {
             // Before it's in: a tomb takes a dissolved certificate with it
             let authorizing = self.changes_who_is_authorized(&claim)?;
             self.insert(&claim, (!dissolved).then_some(key))?;
-            if authorizing {
-                self.authorize()?;
-            }
+            let reauthorized = authorizing && self.reauthorize()?;
             self.public_changed(&claim, authorizing)?;
+            self.kept_changed(&claim, reauthorized, false)?;
             Ok(Put::Stored)
         })
     }

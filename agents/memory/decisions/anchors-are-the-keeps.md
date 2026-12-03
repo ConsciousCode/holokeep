@@ -1,6 +1,6 @@
 ---
 name: anchors-are-the-keeps
-description: "accepted, in phases: anchors replace keeps, live till tombed; copies stop at the nearest anchor and are inherited only across the anchor graph; an (anchor, block) membership table, kept up at commit, answers wanted copies and collection without walking the DAG"
+description: "accepted, phases 1 and 2 done: anchors held till tombed beside keeps; copies stop at the nearest anchor and are inherited only across the anchor graph; an (anchor, block) membership table, kept up at commit, answers wanted copies and collection without walking the DAG"
 kind: decision
 date: 2026-12-02
 status: accepted
@@ -100,9 +100,22 @@ claims either, you'd need CRDT magic."
    root anchor's. Mount points and links no longer hold an anchor up.
    No new claim kind: a tomb of each set, judged per user as now. On
    ender, 24 of 25 anchors were held already; one more is now.
-2. *Membership per holder*, `copies` stopping at holders and inherited
-   across the anchor graph, replacing `copies_wanted`,
-   `visible_to_others` and the condemn answer's walk.
+2. *Membership per holder (done 2026-12-03).* `kept_reach (block,
+   holder)` and `kept_edges (holder, child)`, in `src/store/claims/kept.rs`,
+   mirroring the public units' reach. Holders are keep targets and
+   anchors with a set that counts; views are walked through, not holders.
+   Kept up on arrival, keep, set, sign and tomb (a tomb counts once
+   signed, so a sign of a tomb shrinks); a change to who's authorized
+   rebuilds all. What changed from the proposal: keep targets are
+   boundaries too, so "the nearest keep says" holds per path; so whether
+   a block's held climbs edges through keep targets, never into anchors.
+   Walking keep targets whatever their keeps' liveness keeps a forged
+   keep harmless; set roots are judged (any account or mesh user, or the
+   set's own view), so a forged set adds nothing. On ender's copy: 155k
+   rows, 32 holders, 28 edges, walked in under 2 s; the 831 non-claim
+   blocks outside every reach were unheld by the old walk too, liveness
+   ignored. `kept_for_acting` ~60 µs a block, `copies_wanted` ~200 µs,
+   `visible_to_others` 1.6 ms → 150 µs.
 3. *Vocabulary and docs* as keeps and anchors settle.
 
 **Open.**

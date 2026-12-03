@@ -44,21 +44,53 @@ members last reported and by the replicas (copies) the node knows of.
 ### A block's target
 
 A block's **target** is the number of copies that its [[Claims|keeps]] ask
-for. (A *keep* is a claim saying to retain some data.) It's determined like
-this:
+for. (A *keep* is a claim saying to retain some data.) What a block is under is
+looked up, not walked, from what each holder holds (see
+[[#What each holder holds]]). It's determined like this:
 
-1. Start at the block and walk upwards, following links back to the blocks that
-   link to it, and from anchors' values to the anchors. (An *anchor* is a name
-   whose value changes.)
-2. Each upward path stops at the first block or anchor that a keep targets.
-   That keep's `copies` is the path's target. If the keep doesn't give one,
-   the mesh's setting is used (`hk node run --copies`, default 2).
-3. The block's target is the highest target of any path.
+1. Find each **holder** whose reach the block is in: a block a keep targets,
+   or an anchor (a name whose value changes), which holds what it is and was.
+   A holder's reach stops at other holders, so these are the nearest ones
+   along each path up from the block.
+2. A holder that a keep targets takes that keep's `copies`, or the mesh's
+   setting if the keep gives none (`hk node run --copies`, default 2). A
+   holder no keep targets, such as an anchor nothing keeps, takes what the
+   holders whose reach links to it take, and so on up; one that nothing links
+   to takes the mesh's setting.
+3. The block's target is the highest of these.
 
 So for the data under it, a nearer keep overrides a farther one. For example,
 you can use `hk keep add --copies 1` on something that's easy to recreate. And
 a block that's shared with something more precious is kept as safe as the
-precious thing. A block that no keep reaches gets the mesh's setting.
+precious thing. An anchor inside another, such as a directory a `copies=` rule
+made an anchor of its own, takes the count of the keep above it.
+
+### What each holder holds
+
+Each node keeps, for every holder, the blocks it reaches: what it links to,
+however deep, whether the blocks are here or not, short of other holders,
+which are kept as its edges. An anchor's reach starts from every value it has
+had. A view of another user's anchor (see [[Anchors and Names]]) isn't a
+holder: a reach goes through it to what that anchor has been.
+
+The reach is kept up as things arrive, a holder at a time:
+
+- A block arriving extends the reach of each holder it's in, through its
+  links. Blocks may arrive in any order.
+- A keep or set makes its target a holder, or grows it from the new value.
+  Holders that reached through something that has just become a holder stop
+  at it. History only adds, so this costs the changed part, not the whole
+  tree.
+- A tomb of a keep or set, which counts once it's signed, walks that holder's
+  reach afresh. So does a change to who's authorized, which can change which
+  sets count; that walks every holder's afresh.
+
+Which sets an anchor's reach starts from is judged as it's walked: sets that
+count for a user here or in the mesh, or in the view they're for, so a forged
+set adds nothing. Whether a holder counts, and for whom, is judged when asked.
+A block is held for a user if a holder counting for them has it in reach, or
+one reaching that holder does, and so on, through keeps' targets but never
+into an anchor: only an anchor's own sets hold it (see [[#Anchor history]]).
 
 ### Making a copy
 
@@ -352,8 +384,8 @@ getting at things conveniently, and some things are better found another way,
 such as by tags. Links to an anchor, an IPLD link (`{"/": "bafyqag…"}` in
 dag-cbor, or a PBLink) or a **mount point**, a symlink to the anchor (see
 [[Anchors and Names#Mount points]]), don't hold it up once it's let go of. They
-still matter for how many copies are wanted, since a keep reaches through them
-(see [[#Durability]]).
+still matter for how many copies are wanted, since an anchor no keep targets
+takes the count of what links to it (see [[#A block's target]]).
 
 So nothing is collected just for being old: only things that have been explicitly
 let go of are removed.
@@ -436,4 +468,4 @@ new keep (with `n` + 1).
 `hk node collect` immediately condemns everything unreferenced and deletes
 whatever is due. `--no-collect` turns collection off.
 
-Source: `src/net/durability.rs`, `src/net/check.rs`, `src/health.rs`, `src/net/trim.rs`, `src/net/collect.rs`.
+Source: `src/net/durability.rs`, `src/net/check.rs`, `src/health.rs`, `src/net/trim.rs`, `src/net/collect.rs`, `src/store/claims/kept.rs`.

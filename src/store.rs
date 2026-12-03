@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 15;
+pub const SCHEMA: i64 = 16;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -753,6 +753,9 @@ const KEPT_ROOTS: &str = "kept files are the same as their roots";
 
 /// Public claims made before what's public was kept by unit, built so.
 const PUBLIC_UNITS: &str = "what's public is kept by unit";
+
+/// The migration walking what each keep and anchor holds, once.
+const KEPT_REACH: &str = "what's kept is kept by holder";
 
 /// Uses noted are written as the catalog's let go of, if they can be at
 /// once.
@@ -1590,6 +1593,7 @@ impl Catalog {
         catalog.offsets = Some(offsets);
         catalog.claims = Some(claims);
         catalog.shards = shards;
+        catalog.migrate(KEPT_REACH, |catalog| catalog.claims.as_ref().map_or(Ok(()), |claims| claims.rebuild_kept()))?;
         Ok(catalog)
     }
 
@@ -3239,20 +3243,19 @@ impl Catalog {
         self.put_claim(&claim)
     }
 
-    /// Whether a keep that counts for anyone reaches a block, by its
-    /// backrefs: the block, or anything linking to it however indirectly,
-    /// is a keep's target, or an anchor with a set that counts, as an
-    /// anchor is held till it's tombed; an anchor links to what it is and
-    /// was. Without
-    /// claims to keep, everything is kept.
+    /// Whether a holder that counts for anyone holds a block: it's in the
+    /// reach of a keep's target that a keep counting targets, or of an
+    /// anchor with a set that counts, as an anchor is held till it's
+    /// tombed and holds what it is and was. Without claims to keep,
+    /// everything is kept.
     pub fn kept_under(&self, key: Key<'_>) -> Result<bool> {
-        self.kept_under_by(key, claims::LIVE_ANY, "anchor_history_any")
+        self.kept_under_by(key, claims::LIVE_ANY)
     }
 
-    /// Whether a keep that counts for the acting account's user reaches a
+    /// Whether a holder that counts for the acting account's user holds a
     /// block: whether its mesh keeps it, as far as this node can say.
     pub fn kept_for_acting(&self, key: Key<'_>) -> Result<bool> {
-        self.kept_under_by(key, claims::LIVE, "anchor_history")
+        self.kept_under_by(key, claims::LIVE)
     }
 
     /// How many failures it should take to lose a block, as trim and
@@ -3267,53 +3270,56 @@ impl Catalog {
     }
 
     /// How many failures it should take to lose a block, for the acting
-    /// account's user: along each path up from it, by links and from
-    /// anchors' values, the nearest keep says, as its `copies` or else
-    /// `default`; of every path, the most. None if no keep reaches it.
+    /// account's user: of each holder whose reach it's in, what the
+    /// nearest keep says, as its `copies` or else `default`, climbing past
+    /// holders no keep counting targets to those that reach them, or
+    /// `default` where none do; of them all, the most. None if no holder
+    /// counting for the user holds it.
     pub fn copies_wanted(&self, key: Key<'_>, default: usize) -> Result<Option<usize>> {
         if self.claims.is_none() {
             return Ok(Some(default));
         }
+        if !self.kept_for_acting(key)? {
+            return Ok(None);
+        }
         let live = claims::LIVE;
-        let kept = format!(
-            "EXISTS (SELECT 1 FROM claim_targets t JOIN claims c ON c.id = t.claim WHERE t.target = up.id AND c.kind = 'keep' AND {live})"
-        );
+        let owns = |h: &str| format!("EXISTS (SELECT 1 FROM claim_targets ot JOIN claims c ON c.id = ot.claim WHERE ot.target = {h} AND c.kind = 'keep' AND {live})");
         let most: Option<i64> = self.db.conn()
             .prepare_cached(&format!(
-                "WITH RECURSIVE up (id) AS (
-                     SELECT id FROM multihashes WHERE multihash = ?1
-                     {links}
-                     {history}
+                "WITH RECURSIVE up (h) AS (
+                     SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
+                     UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h WHERE NOT {owned}
                  )
-                 SELECT max(coalesce(k.copies, ?2)) FROM up
-                 JOIN claim_targets t ON t.target = up.id
-                 JOIN claims c ON c.id = t.claim
-                 LEFT JOIN keep_copies k ON k.claim = c.id
-                 WHERE c.kind = 'keep' AND {live}",
-                links = up_by_links(&format!("NOT {kept}")),
-                history = up_by_history("anchor_history", &format!("NOT {kept}")),
+                 SELECT max(CASE
+                     WHEN {owned} THEN (
+                         SELECT max(coalesce(k.copies, ?2)) FROM claim_targets ot JOIN claims c ON c.id = ot.claim
+                         LEFT JOIN keep_copies k ON k.claim = c.id WHERE ot.target = up.h AND c.kind = 'keep' AND {live})
+                     WHEN NOT EXISTS (SELECT 1 FROM kept_edges e WHERE e.child = up.h) THEN ?2
+                 END) FROM up",
+                owned = owns("up.h"),
             ))?
             .query_row(params![key.to_bytes(), i64::try_from(default).unwrap_or(i64::MAX)], |row| row.get(0))?;
-        Ok(most.map(|most| usize::try_from(most).unwrap_or(default)))
+        Ok(Some(most.map_or(default, |most| usize::try_from(most).unwrap_or(default))))
     }
 
-    fn kept_under_by(&self, key: Key<'_>, live: &str, anchors: &str) -> Result<bool> {
+    /// Whether a holder that counts for users the condition `live` allows
+    /// holds a block: one whose reach it's in, or one reaching that, and so
+    /// on, through keeps' targets but never into an anchor, which only its
+    /// own sets hold.
+    fn kept_under_by(&self, key: Key<'_>, live: &str) -> Result<bool> {
         if self.claims.is_none() {
             return Ok(true);
         }
         Ok(self.db.conn()
             .prepare_cached(&format!(
-                "WITH RECURSIVE up (id) AS (
-                     SELECT id FROM multihashes WHERE multihash = ?1
-                     {links}
-                     {history}
+                "WITH RECURSIVE up (h) AS (
+                     SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
+                     UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h WHERE NOT {anchor}
                  )
-                 SELECT 1 FROM up
-                 JOIN claim_targets t ON t.target = up.id
-                 JOIN claims c ON c.id = t.claim
-                 WHERE c.kind IN ('keep', 'set') AND {live} LIMIT 1",
-                links = up_by_links("1"),
-                history = up_by_history(anchors, "1"),
+                 SELECT 1 FROM up WHERE EXISTS (
+                     SELECT 1 FROM claim_targets ht JOIN claims c ON c.id = ht.claim
+                     WHERE ht.target = up.h AND c.kind IN ('keep', 'set') AND {live}) LIMIT 1",
+                anchor = claims::kept::anchor("up.h"),
             ))?
             .exists([key.to_bytes()])?)
     }
@@ -3416,18 +3422,13 @@ impl Catalog {
         if self.claims.is_none() || !others {
             return Ok(false);
         }
-        // Keeps and anchors are few, blocks many: with none counting for
-        // anyone else, there's nothing to walk up to
-        let kept_by_others = self.db.conn()
-            .prepare_cached(&format!("SELECT 1 FROM claims c WHERE c.kind IN ('keep', 'set') AND {} LIMIT 1", claims::LIVE_OTHERS))?
-            .exists([])?;
         let held = self.db.conn()
             .prepare_cached(
                 "SELECT 1 FROM holdings h JOIN multihashes m ON m.id = h.block
                  WHERE m.multihash = ?1 AND h.uid != ?2 AND h.since >= ?3",
             )?
             .exists(params![key.to_bytes(), self.uid, held_since()])?;
-        Ok(held || (kept_by_others && self.kept_under_by(key, claims::LIVE_OTHERS, "anchor_history_any")?))
+        Ok(held || self.kept_under_by(key, claims::LIVE_OTHERS)?)
     }
 
     /// What isn't here of the DAG under a root: each block linked to,

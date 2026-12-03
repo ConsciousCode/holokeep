@@ -2777,6 +2777,92 @@ fn what_an_anchor_is_is_held_till_its_tombed_whatever_names_it() {
     assert_eq!(refs(&repo), 1, "the root's mount point, not the link into an anchor");
 }
 
+/// Rows of ids, two each.
+type Pairs = Vec<(i64, i64)>;
+
+/// Every holder's reach and edges, as rows, to see what's kept up is what
+/// walking afresh finds.
+fn reaches(repo: &Catalog) -> (Pairs, Pairs) {
+    let rows = |sql: &str| repo.db().conn().prepare(sql).expect("prepare").query_map([], |row| Ok((row.get(0)?, row.get(1)?))).expect("query").collect::<rusqlite::Result<Vec<_>>>().expect("rows");
+    (rows("SELECT block, holder FROM kept_reach ORDER BY 1, 2"), rows("SELECT holder, child FROM kept_edges ORDER BY 1, 2"))
+}
+
+/// What's kept up as blocks and claims arrive, in whatever order, is what a
+/// walk afresh finds.
+fn reach_is_as_walked(repo: &Catalog, when: &str) {
+    let kept = reaches(repo);
+    repo.claims().expect("claims").rebuild_kept().expect("rebuild");
+    assert_eq!(kept, reaches(repo), "{when}");
+}
+
+#[test]
+fn what_each_holder_holds_is_kept_up_as_blocks_and_claims_come_and_go() {
+    use crate::model::Ipld;
+    let scratch = Scratch::new("holders");
+    let repo = Catalog::open_repo(scratch.path()).expect("open");
+    let doc = |links: Vec<Link>| ipld_block(DAG_CBOR_CODEC, &Ipld::List(links.into_iter().map(Ipld::Link).collect()));
+    let kept = |block: &Block| repo.kept_under(block.cid().multihash()).expect("kept");
+
+    // Kept before it's here, then fetched from the top down
+    let (leaf, other) = (raw(b"leaf"), raw(b"other"));
+    let sub = doc(vec![link(&leaf)]);
+    let top = doc(vec![link(&sub), link(&other)]);
+    repo.keep(&link(&top)).expect("keep");
+    for block in [&top, &sub, &leaf] {
+        repo.put_block(block, CidVersion::V1).expect("put");
+        assert!(kept(block), "arriving under a keep");
+    }
+    reach_is_as_walked(&repo, "fetched top down");
+
+    // Here from the bottom up, then set as an anchor's value
+    let (low, mid) = (raw(b"low"), raw(b"mid"));
+    let high = doc(vec![link(&low), link(&mid)]);
+    for block in [&low, &mid, &high] {
+        repo.put_block(block, CidVersion::V1).expect("put");
+    }
+    assert!(!kept(&low));
+    let anchor = repo.new_anchor().expect("anchor");
+    repo.set_anchor(&anchor, &link(&high)).expect("set");
+    assert!(kept(&low) && kept(&high));
+    reach_is_as_walked(&repo, "set after its blocks");
+
+    // A keep of what's held already: what held it stops there, and holds
+    // it through it while the keep stands and after
+    repo.keep_copies(&link(&sub), 3).expect("keep");
+    assert_eq!(repo.copies_wanted(leaf.cid().multihash(), 2).expect("copies"), Some(3), "the nearest keep says");
+    reach_is_as_walked(&repo, "a keep inside a keep");
+    repo.unkeep(&link(&sub)).expect("unkeep");
+    assert!(kept(&leaf), "the outer keep holds it still");
+    assert_eq!(repo.copies_wanted(leaf.cid().multihash(), 2).expect("copies"), Some(2));
+    repo.unkeep(&link(&top)).expect("unkeep");
+    assert!(!kept(&leaf) && !kept(&top), "nothing holds it");
+    reach_is_as_walked(&repo, "keeps tombed");
+
+    // An anchor's count is the nearest keep's above it, through the
+    // anchors linking to it
+    let (inner, inner_leaf) = (repo.new_anchor().expect("anchor"), raw(b"inner"));
+    repo.put_block(&inner_leaf, CidVersion::V1).expect("put");
+    repo.set_anchor(&inner, &link(&inner_leaf)).expect("set");
+    let outer_doc = doc(vec![inner.clone()]);
+    repo.put_block(&outer_doc, CidVersion::V1).expect("put");
+    let outer = repo.new_anchor().expect("anchor");
+    repo.set_anchor(&outer, &link(&outer_doc)).expect("set");
+    let wanted = |block: &Block| repo.copies_wanted(block.cid().multihash(), 2).expect("copies");
+    assert_eq!(wanted(&inner_leaf), Some(2), "no keep says");
+    repo.keep_copies(&outer, 4).expect("keep");
+    assert_eq!(wanted(&inner_leaf), Some(4), "the outer anchor's keep says");
+    repo.keep_copies(&inner, 1).expect("keep");
+    assert_eq!(wanted(&inner_leaf), Some(1), "its own keep is nearer");
+    assert_eq!(wanted(&outer_doc), Some(4));
+    reach_is_as_walked(&repo, "anchors linking anchors");
+
+    // An anchor tombed holds nothing, whoever links to it
+    repo.drop_anchor(&inner).expect("drop").expect("tomb");
+    assert!(!kept(&inner_leaf));
+    assert!(kept(&outer_doc));
+    reach_is_as_walked(&repo, "an anchor tombed");
+}
+
 #[test]
 fn the_nearest_keep_says_how_many_copies_and_the_most_of_any_path() {
     use crate::model::Ipld;

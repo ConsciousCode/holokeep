@@ -83,14 +83,35 @@ old rule and were rewritten to it. On the way,
 the wiki's claim that Amino serves don't count toward trim's order
 was found stale and fixed.
 
-**Surprised.** An all-keys `hk node trim` on the copy didn't finish in
+**Then, phase 2 (2026-12-03).** What each keep and anchor holds kept as
+rows, `kept_reach` and `kept_edges` (SCHEMA 16, fixture
+`2026-12-03-reach`), mirroring the public units' reach, kept up on
+arrival, keep, set, sign and tomb. Keep targets became boundaries too,
+so "the nearest keep says" holds per path, and whether a block's held
+climbs edges through keep targets but never into anchors. On ender's
+copy: 155k rows, 32 holders, walked in under 2 s; every block outside
+all reaches was unheld by the old walk too. `kept_for_acting` ~60 µs,
+`copies_wanted` ~200 µs a block (was ~7 ms), `visible_to_others` 150 µs
+once its claims-scan precheck went. The user asked to note that the
+room test's slack of 1 MiB on half the room means over 2 MiB moved:
+"over a MB wouldn't be a rounding error would it?"
+
+**Surprised.** Every claim a repo signs with a user's own key counted
+as "authorizing", so the first cut rebuilt every reach on each claim;
+that masked two bugs in the test (a mutation dropping `became_holder`
+passed) until it rebuilt only when the authorized keys changed. Then:
+tombs are put unsigned and signed after, so a tomb's shrink has to
+happen when its sign arrives. A volume's database has a claim store
+but no link tables, so reaches are kept only in the catalog's own.
+An all-keys `hk node trim` on the copy didn't finish in
 200 s even after the fix: `copies_wanted` at ~7 ms a key over 48k keys.
 The daemon trims batches of 512, so it isn't what the daemon runs, but
 it's what a user typing `hk node trim` waits on. A first mesh run picked
 `thin` by grepping and ran it without `shared` before it, which it
 depends on: scenarios run in the order given and build on each other.
 
-**Open.** `copies_wanted` is now most of a trim. Why ender stays over
+**Open.** Phase 3 (vocabulary and docs). `shared_with_acting` and
+`reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
 overlays in `work/`) wasn't looked into. Many short connections from
 192.168.1.2 to port 4011 that never show as members.
