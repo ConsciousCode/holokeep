@@ -80,7 +80,9 @@ enum Command {
     #[command(subcommand)]
     Tag(TagCommand),
     /// Keep blocks and what they link to, which `hk add` does for what it
-    /// adds, or stop
+    /// adds, or stop. A keep holds what's fixed by its CID; an anchor holds
+    /// what it is and was by itself, and keeping one says how many copies
+    /// of it are wanted
     #[command(subcommand)]
     Keep(KeepCommand),
     /// Say what's been lost, for what can't be found anywhere
@@ -127,7 +129,7 @@ enum Command {
     /// your own, through its running node
     Whoami,
     /// Work with anchors: empty identities, which are whatever they were
-    /// last set to
+    /// last set to, and hold everything they've been till `hk anchor rm`
     #[command(subcommand)]
     Anchor(AnchorCommand),
     /// The user's devices: the nodes its root key certified
@@ -628,7 +630,8 @@ enum KeepCommand {
         #[arg(long)]
         shallow: bool,
         /// How many failures it should take to lose what this is the
-        /// nearest keep of, rather than the copies the mesh runs with: 1
+        /// nearest keep of, anchors under it that no keep of their own
+        /// targets among them, rather than the copies the mesh runs with: 1
         /// for what's easily made again, more for what matters most
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         copies: Option<u64>,

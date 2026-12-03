@@ -42,9 +42,15 @@ as a trickle. So the direction covers audits and trims too: work
 driven by local events, not sweeps or walks.
 
 **Taken further, 2026-12-02.** [[anchors-are-the-keeps]] (proposed):
-anchors replace keeps and are live till tombed, so the correction for
+anchors are held till tombed, beside keeps, so the correction for
 anchors is that they're never collected by count at all, and blocks
 are counted by (anchor, block) membership kept up at commit.
+
+**Done for keeps and anchors, 2026-12-03.** Phase 2 of
+[[anchors-are-the-keeps]]: `copies_wanted`, `visible_to_others` and the
+condemn answer are lookups in `kept_reach`/`kept_edges`, kept up as
+blocks and claims arrive. `shared_with_acting` and `reached_by_guest`
+(what's readable through a shared view, for a guest) still walk up.
 
 **How to apply.** Don't add new walks up the DAG to trim or collection;
 reach for a count kept as blocks come and go. "Eventually we may want to

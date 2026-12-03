@@ -24,11 +24,18 @@ the latest counting set. All earlier sets are the anchor's history. The
 basic commands are `hk anchor new`, `hk anchor set <anchor> <cid>` and
 `hk anchor show <anchor>`.
 
-A `keep` of an anchor keeps every value the anchor has ever had, until you
-explicitly forget old history with `hk anchor forget` (see
-[[Replication and Retention#Garbage collection]]). Earlier values needn't
-all be stored on a given node, though: to satisfy the keep, a node only
-fetches the anchor's current value.
+An anchor **holds** every value it has ever had, whether or not anything
+keeps it or links to it, until you forget old history with
+`hk anchor forget` or let the anchor go with `hk anchor rm`, which tombs
+every set of it (see [[Replication and Retention#Anchor history]]). An anchor
+is in this way a keep that moves; a `keep` is the one that never does,
+holding a block that's fixed by its CID. A keep of an anchor adds nothing to
+what's held, but its `copies` says how many failures it should take to lose
+what the anchor holds, and anchors under it take the same count unless a keep
+of their own says otherwise (see
+[[Replication and Retention#A block's target]]). Earlier values needn't all
+be stored on a given node: keeping an anchor needs only its current value
+here.
 
 Everything that can change is built on anchors:
 
@@ -92,8 +99,11 @@ root anchor without needing any claim to say which one it is.
 `hk anchor root` prints the root anchor and its current value.
 
 The root anchor is **kept**. Starting `hk mount` in writable mode, or
-creating a user, adds a keep for it if no counting keep exists. That keep
-covers the root and, through its mount points, everything the root names.
+creating a user, adds a keep for it if no counting keep exists. The root,
+like any anchor, holds what it is and was by itself; the keep says how many
+copies are wanted of it, and of the anchors it names through its mount
+points that no keep of their own covers. The root anchor can't be let go
+of.
 
 The root's value is an ordinary UnixFS (IPFS file format) directory. Its
 entries can be anything. However, a directory created at the top level of

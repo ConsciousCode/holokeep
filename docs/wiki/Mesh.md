@@ -342,7 +342,7 @@ user:
   the member's own disk hands its work over). After that the client's part is
   done, and the member's audits take care of the rest.
 - It's a guest's machine like any other, so what other users share with its
-  user reaches it.
+  user is readable on it.
 
 However, nothing is asked of a client that would be asked of a member:
 

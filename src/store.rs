@@ -1679,7 +1679,7 @@ impl Catalog {
             "-- Which of the host's accounts put each block here, by uid, and
              -- when last: added, fetched, or had from its mesh. A block is in
              -- an account's repo while it put it here within the grace
-             -- period, or a keep that counts for its user reaches it.
+             -- period, or a keep or anchor that counts for its user holds it.
              CREATE TABLE IF NOT EXISTS holdings (
                  uid INTEGER NOT NULL,
                  block INTEGER NOT NULL REFERENCES multihashes (id) ON DELETE CASCADE,
@@ -3325,8 +3325,9 @@ impl Catalog {
     }
 
     /// Whether a block is in the repo of the account this acts for: it
-    /// put it here within the grace period, a keep that counts for its
-    /// user reaches it, or it's a claim no other account alone signed.
+    /// put it here within the grace period, a keep or anchor that counts
+    /// for its user holds it, or it's a claim no other account alone
+    /// signed.
     /// Anything else here is another account's, which this one can't
     /// read, serve or hear of. Without claims, everything is anyone's.
     pub fn visible(&self, key: Key<'_>) -> Result<bool> {
@@ -3413,8 +3414,8 @@ impl Catalog {
     }
 
     /// Whether a block is in any other account's repo: put here by it
-    /// within the grace period, or reached by a keep that counts for
-    /// another user. Copies the acting account's mesh can spare are only
+    /// within the grace period, or held by a keep or anchor that counts
+    /// for another user. Copies the acting account's mesh can spare are only
     /// spare here if it isn't.
     pub fn visible_to_others(&self, key: Key<'_>) -> Result<bool> {
         let others = self.db.conn().prepare_cached("SELECT 1 FROM holdings WHERE uid < ?1 OR uid > ?1 LIMIT 1")?.exists([self.uid])?

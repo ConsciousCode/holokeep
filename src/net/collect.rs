@@ -9,8 +9,8 @@
 //! (see `Catalog::can_collect`, and the wiki's "Collecting claims").
 //!
 //! Not knowing of a reference isn't there being none, so the node asks
-//! every member whether it keeps what's condemned, by whether a keep it
-//! knows of reaches it. A member that keeps it pardons it, as does a
+//! every member whether it keeps what's condemned, by whether a keep or
+//! anchor it knows of holds it. A member that keeps it pardons it, as does a
 //! reference arriving here. A condemned block goes once
 //!
 //! - it's been condemned for the grace period (a week, as long as a

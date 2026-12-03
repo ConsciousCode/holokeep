@@ -266,8 +266,8 @@ anchor's other versions, and the directory is removed. If a mount is running, th
 command leaves a file `work/.let-go-<anchor>`, and the mount does the release once
 nothing in the anchor is open or waiting to be committed. Otherwise it happens
 immediately. Afterwards the anchor is simply what it is, as everywhere else. Anything
-that nothing names or keeps is eventually collected, like anything that has been let
-go of. Writing to the anchor again recreates its work directory.
+that no keep or anchor holds, and nothing links to, is eventually collected, like
+anything that has been let go of. Writing to the anchor again recreates its work directory.
 
 ## From outside: `hk fs`
 
@@ -299,7 +299,7 @@ whose directory names it, which is where the mount would write it.
   other names are kept, including dotfiles. What the removed items held is collected only
   once nothing else keeps or references it (see
   [[Replication and Retention#Garbage collection]]). Unlinking a mount point leaves its
-  anchor unchanged. The anchor itself can't be unlinked, only a mount point that refers
+  anchor unchanged, still holding what it is and was until `hk anchor rm` lets it go. The anchor itself can't be unlinked, only a mount point that refers
   to it.
 - `hk fs anchor <path>` turns the item at a path into an anchor of its own, set to that
   item, and puts a mount point to it where the item was. The item is then versioned, kept

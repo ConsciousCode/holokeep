@@ -131,7 +131,8 @@ account can see is:
 
 - the blocks it stored here within the last grace period (the time before
   unkept data may be collected); and
-- whatever one of its counting keeps reaches.
+- whatever a keep or anchor counting for its user holds (see
+  [[Replication and Retention#What each holder holds]]).
 
 Anything else is as good as nonexistent to the account: it can't read it, its
 mesh can't fetch it, and members who ask hear nothing about it. Knowing a

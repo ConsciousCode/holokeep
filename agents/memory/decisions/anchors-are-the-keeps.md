@@ -1,6 +1,6 @@
 ---
 name: anchors-are-the-keeps
-description: "accepted, phases 1 and 2 done: anchors held till tombed beside keeps; copies stop at the nearest anchor and are inherited only across the anchor graph; an (anchor, block) membership table, kept up at commit, answers wanted copies and collection without walking the DAG"
+description: "accepted, all three phases done: anchors held till tombed beside keeps; keeps and anchors are holders whose reach, short of other holders, is kept as rows as blocks and claims arrive; copies are the nearest keep's through holders; this answers wanted copies and collection without walking the DAG"
 kind: decision
 date: 2026-12-02
 status: accepted
@@ -116,9 +116,18 @@ claims either, you'd need CRDT magic."
    blocks outside every reach were unheld by the old walk too, liveness
    ignored. `kept_for_acting` ~60 µs a block, `copies_wanted` ~200 µs,
    `visible_to_others` 1.6 ms → 150 µs.
-3. *Vocabulary and docs* as keeps and anchors settle.
+3. *Vocabulary and docs (done 2026-12-03).* The wiki, README, help and
+   comments say an anchor *holds* what it is and was, a keep holds what's
+   fixed by its CID, and a keep of an anchor says how many copies;
+   "a keep reaches" became "a keep or anchor holds". Stale since
+   [[history-is-a-reference]], not this decision: the README said a
+   watched path's old versions were collected after the grace period.
 
 **Open.**
+- A keep's `beyond` frontier says where its reach stops, but neither the
+  old walk nor `kept_reach` honours it for holding: what's beyond and
+  here is held. It governs only what must be here to keep. Whether it
+  should bound holding is the user's call.
 - What holds an archived subtree once its anchors are elided: a keep.
 - Shared anchors and views, to be revisited: membership over the union
   of histories meanwhile.

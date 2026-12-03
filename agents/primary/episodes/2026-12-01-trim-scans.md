@@ -110,7 +110,15 @@ it's what a user typing `hk node trim` waits on. A first mesh run picked
 `thin` by grepping and ran it without `shared` before it, which it
 depends on: scenarios run in the order given and build on each other.
 
-**Open.** Phase 3 (vocabulary and docs). `shared_with_acting` and
+**Then, phase 3.** The wiki, README, help and comments say an anchor
+holds what it is and was, a keep holds what's fixed by its CID, and a
+keep of an anchor says how many copies. Found stale on the way, from
+before this session: the README said a watched path's old versions are
+collected after the grace period, though nothing forgets history but
+`hk anchor forget`.
+
+**Open.** Whether a keep's `beyond` frontier should bound what it holds
+(neither the old walk nor the reach honours it). `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
 overlays in `work/`) wasn't looked into. Many short connections from

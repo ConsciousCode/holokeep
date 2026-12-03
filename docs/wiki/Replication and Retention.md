@@ -362,7 +362,9 @@ here.
 
 **Collection** deletes blocks that nothing needs. A block is **condemned**
 (marked for deletion) when nothing here references it: no structure links to it,
-and no counting [[Claims|keep]] reaches it.
+no counting [[Claims|keep]] targets it, and no standing anchor is or was it (see
+[[#Anchor history]]). Collection goes from the top down, so what's under a kept
+or held block is referenced by it.
 
 Note these cases:
 
@@ -447,8 +449,8 @@ same with their copies.
 
 ### The grace period
 
-The node asks every member whether one of its keeps reaches any condemned block
-(the `condemn` protocol). A condemned block is **pardoned** if a member says it
+The node asks every member whether one of its holders, a keep or an anchor, holds
+any condemned block (the `condemn` protocol; see [[#What each holder holds]]). A condemned block is **pardoned** if a member says it
 keeps it, or if a reference to it arrives here. A condemned block is only deleted
 once all of these hold:
 
