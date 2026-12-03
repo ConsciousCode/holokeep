@@ -18,6 +18,7 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 - [ ] Restart the hk daemon and mount on ender (the repo is SCHEMA 15 now; older builds refuse it)
 - [ ] Look into ender's second user (uid 2147484648, with a live keep): likely left from setting up; `hk` has no commands for users yet, to be added once the trim work is done
 - [ ] Copy the new `target/release/hk` to miny and theseus and restart their daemons
+- [ ] Decide whether machines should take new `hk` builds from the soup (a signed anchor each opts into), instead of copying over ssh
 - [ ] Run `hk watch add agents` in the repo, once the daemon runs the new build
 - [ ] Run `hk volume seal` on any machine with volumes besides the default one, so they get superblocks
 - [ ] Delete the old memory folder, `~/.claude/projects/-home-consciouscode-Desktop-coding-holokeep/memory/` (nothing reads it now)

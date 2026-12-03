@@ -1467,7 +1467,7 @@ async fn another_accounts_blocks_arent_this_meshs() {
 }
 
 #[tokio::test]
-async fn what_a_kept_root_mounts_stays_till_its_mount_point_goes() {
+async fn what_a_root_mounts_stays_till_its_own_anchor_goes() {
     use crate::cid::BaseCid as _;
     use crate::store::Catalog;
     let (mut a, mut b, _) = Box::pin(holding()).await;
@@ -1504,23 +1504,27 @@ async fn what_a_kept_root_mounts_stays_till_its_mount_point_goes() {
     condemn(&mut [&mut a, &mut b]).await;
     assert!(has(&a, &top_block) && has(&a, &inside), "what the root named, and what that mounted");
 
-    // Forgotten, the mount point goes, and what it mounted after it
+    // Forgotten, the mount point goes; what it mounted is its own
+    // anchor's, which stands till it's tombed
     let versions = a.catalog().versions_before(&root, u64::MAX).expect("versions");
     a.catalog().forget_versions(&root, &versions).expect("forget");
     condemn(&mut [&mut a, &mut b]).await;
     assert!(!has(&a, &top_block), "what the root named");
-    assert!(!has(&a, &inside), "and what that mounted, in the same cascade");
+    assert!(has(&a, &inside), "held by the anchor mounted, whatever named it");
+    a.catalog().drop_anchor(&anchor).expect("drop").expect("tomb");
+    condemn(&mut [&mut a, &mut b]).await;
+    assert!(!has(&a, &inside), "till that's let go of");
 }
 
 #[tokio::test]
-async fn what_a_document_links_to_by_anchor_goes_after_it() {
+async fn what_a_document_links_to_by_anchor_stays_till_the_anchor_goes() {
     let (mut a, mut b, _) = Box::pin(holding()).await;
     a.set_grace(Duration::ZERO).expect("grace");
     let linked = raw(b"linked");
     a.catalog().put_block(&linked, CidVersion::V1).expect("put");
     let anchor = a.catalog().new_anchor().expect("anchor");
     a.catalog().set_anchor(&anchor, &link(&linked)).expect("set");
-    let doc = cbor(&Ipld::List(vec![Ipld::Link(anchor)]));
+    let doc = cbor(&Ipld::List(vec![Ipld::Link(anchor.clone())]));
     a.catalog().put_block(&doc, CidVersion::V1).expect("put");
     a.catalog().keep(&link(&doc)).expect("keep");
     condemn(&mut [&mut a, &mut b]).await;
@@ -1528,7 +1532,10 @@ async fn what_a_document_links_to_by_anchor_goes_after_it() {
     a.catalog().unkeep(&link(&doc)).expect("unkeep");
     condemn(&mut [&mut a, &mut b]).await;
     assert!(!has(&a, &doc));
-    assert!(!has(&a, &linked), "in the same cascade");
+    assert!(has(&a, &linked), "its anchor holds it still");
+    a.catalog().drop_anchor(&anchor).expect("drop").expect("tomb");
+    condemn(&mut [&mut a, &mut b]).await;
+    assert!(!has(&a, &linked), "till it's let go of");
 }
 
 #[tokio::test]

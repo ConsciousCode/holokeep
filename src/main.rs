@@ -999,6 +999,12 @@ enum AnchorCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Let go of an anchor: tomb every set of it, so what it is and was
+    /// is collected in time unless something else holds it. An anchor's
+    /// held till this, whether or not anything keeps or links to it. A
+    /// tomb is forever: holding it again takes a new anchor. Never the root
+    /// anchor
+    Rm { anchor: Link },
     /// Print this account's root anchor, the top of `hk mount`, and what
     /// it is now
     Root,
@@ -3988,6 +3994,16 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             match repo.anchor_value(&root)? {
                 Some(value) => out!("{value}"),
                 None => out!("unset"),
+            }
+        },
+        AnchorCommand::Rm { anchor } => {
+            anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
+            match repo.drop_anchor(&anchor)? {
+                Some(tomb) => {
+                    out!("{tomb}");
+                    eprintln!("let go of: what only it holds goes once it's been condemned a week, with every member's say");
+                },
+                None => eprintln!("no set of {anchor} is here"),
             }
         },
         AnchorCommand::Forget { anchor, before, dry_run } => {

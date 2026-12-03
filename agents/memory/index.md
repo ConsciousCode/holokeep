@@ -57,7 +57,7 @@ become. Add a line to the right index for each new note.
 - [superblocks](decisions/superblocks.md): sealed node key, root, config per node per volume; restore
 - [placement-units](decisions/placement-units.md): proposed: rendezvous on what a block was placed as part of
 - [balance-by-local-events](decisions/balance-by-local-events.md): accepted: audits and trims by local events, one trickle over one walk
-- [anchors-are-the-keeps](decisions/anchors-are-the-keeps.md): proposed: anchors replace keeps, copies stop at anchors, membership kept at commit
+- [anchors-are-the-keeps](decisions/anchors-are-the-keeps.md): accepted, in phases: anchors held till tombed (done), membership per holder, copies stop at anchors
 
 ## Lessons
 

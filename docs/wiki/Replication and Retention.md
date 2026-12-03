@@ -340,24 +340,23 @@ Note these cases:
 
 ### Anchor history
 
-Every value an anchor has ever had (the value of each `set` claim that counts) is
-referenced while either of these is true:
+An anchor is a keep in itself: every value it has ever had (the value of each
+`set` claim that counts) is referenced while the anchor stands, whether or not
+anything keeps it or links to it. It stands till it's let go of with
+`hk anchor rm <anchor>`, which tombs every set of it; then what it is and was is
+condemned, unless something else holds it. A tomb is forever, so holding the same
+thing again takes a new anchor. The account's root anchor can't be let go of.
 
-- a keep targets the anchor; or
-- a block here links to the anchor. This can be an IPLD link
-  (`{"/": "bafyqag…"}` in dag-cbor, or a PBLink), or a **mount point**, a symlink
-  to the anchor (see [[Anchors and Names#Mount points]]), which is indexed as a
-  link from its block to the anchor.
-
-Claims don't count as links here, because every `set` links to its own anchor. A
-keep reaches through any of these links. When the block that holds the link is
-removed, the anchor's current and past values are condemned in the same cascade.
+This is so nothing needs naming under the root to be held: the root is there for
+getting at things conveniently, and some things are better found another way,
+such as by tags. Links to an anchor, an IPLD link (`{"/": "bafyqag…"}` in
+dag-cbor, or a PBLink) or a **mount point**, a symlink to the anchor (see
+[[Anchors and Names#Mount points]]), don't hold it up once it's let go of. They
+still matter for how many copies are wanted, since a keep reaches through them
+(see [[#Durability]]).
 
 So nothing is collected just for being old: only things that have been explicitly
-let go of are removed. Each account's root anchor (its top-level directory) is
-protected by a keep of its own (see [[Anchors and Names#The root anchor]]). So
-everything named under the root is kept, however deeply, including everything
-the root has ever named.
+let go of are removed.
 
 ### Collecting claims
 
@@ -371,13 +370,12 @@ but missing, a lost one, isn't gone, so the claims about it stay, including the
 What each kind of claim is about:
 
 - **Tags, keeps, `lost`, `same` and `public` claims** are about their targets,
-  blocks or anchors. An anchor is gone once nothing here references it: no keep
-  that counts targets it, and no block here links to it. A keep that counts
+  blocks or anchors. An anchor is gone once it's let go of: no set of it stands. A keep that counts
   references its own targets, so it stays until it's retracted; then its targets
   can go, and the keep with them.
-- **Sets and `serve` claims** are about their anchor. While the anchor is kept,
+- **Sets and `serve` claims** are about their anchor. While the anchor stands,
   its sets are its live history, which goes only when you say so (see
-  [[#Forgetting history]]). Once nothing keeps the anchor, its sets go with it.
+  [[#Forgetting history]] and `hk anchor rm`).
 - **Tombs and signatures** are about the claims they retract or sign. Each goes
   once every claim it targets has gone here. A claim always travels with its
   tombs and signatures (see [[Claims#Semantics]]), so as long as a node holds a

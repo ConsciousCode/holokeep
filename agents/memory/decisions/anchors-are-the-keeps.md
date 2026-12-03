@@ -1,9 +1,9 @@
 ---
 name: anchors-are-the-keeps
-description: "proposed: anchors replace keeps, live till tombed; copies stop at the nearest anchor and are inherited only across the anchor graph; an (anchor, block) membership table, kept up at commit, answers wanted copies and collection without walking the DAG"
+description: "accepted, in phases: anchors replace keeps, live till tombed; copies stop at the nearest anchor and are inherited only across the anchor graph; an (anchor, block) membership table, kept up at commit, answers wanted copies and collection without walking the DAG"
 kind: decision
 date: 2026-12-02
-status: proposed
+status: accepted
 supersedes: "step 2 of balance-by-local-events (wanted copies stored per block)"
 links: [refcounts-over-dag-walks, balance-by-local-events, anchors, history-is-a-reference, placement-units, fewer-moving-parts, collection]
 from: 2026-12-01-trim-scans
@@ -75,14 +75,39 @@ identities of directories. That might suggest a set of tools for
 archiving directory subtrees by eliding the anchor indirections within
 them."
 
+**Keeps stay, as the immutable form.** The user, 2026-12-02: "what
+we're really talking about is an ordinary IPLD object/file which is
+immutable by construction that also happens to be kept. Mutability only
+really matters when you reference the anchor itself, but I suppose if
+you want a file to be immutable, you simply refer to its CID. So they
+would be almost a dangling anchor that nothing references and nothing
+updates? Even if it were updated the thing it anchored would remain."
+So a `keep` is that anchor that never moves: holders are anchors and
+keeps alike, and `hk add` keeps keeping. `hk anchor ls` wasn't viable
+since the mount's auto-promotion anyway ("a design choice we'll probably
+have to revisit later to ensure it's principled"); thousands of anchors
+stay an open worry, not a blocker. "Anchors might end up replacing
+placement units too." Views and shared anchors are to be revisited:
+"different users having a separate mutable pointer is a headache, it's
+another thing entirely for the history itself to be shared and
+co-occurring. For it to be useful it couldn't just be the final set
+claims either, you'd need CRDT magic."
+
+**Phases.**
+1. *Anchors held till tombed (done 2026-12-02).* `referenced` and the
+   keep walks count any standing anchor (one with a set that counts) as
+   holding what it is and was; `hk anchor rm` tombs every set, never the
+   root anchor's. Mount points and links no longer hold an anchor up.
+   No new claim kind: a tomb of each set, judged per user as now. On
+   ender, 24 of 25 anchors were held already; one more is now.
+2. *Membership per holder*, `copies` stopping at holders and inherited
+   across the anchor graph, replacing `copies_wanted`,
+   `visible_to_others` and the condemn answer's walk.
+3. *Vocabulary and docs* as keeps and anchors settle.
+
 **Open.**
-- The shape of an anchor whose history never changes (a sealing claim?),
-  and what holds an archived subtree once its anchors are elided.
-- What becomes of `hk keep add <cid>` for someone else's DAG, Kubo-style
-  pins, git import's refs and `--shallow` frontiers: each an anchor,
-  with `hk anchor ls` good enough for many unnamed ones.
-- Shared anchors seen through views, where users see different
-  histories: membership over the union, views applied per anchor?
-- Migrating existing keeps (11 on ender) to anchors.
+- What holds an archived subtree once its anchors are elided: a keep.
+- Shared anchors and views, to be revisited: membership over the union
+  of histories meanwhile.
 - A tomb is forever, and people may tomb anchors more lightly than
   keeps: say so plainly.

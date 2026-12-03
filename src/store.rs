@@ -2620,8 +2620,8 @@ impl Catalog {
     }
 
     /// Whether anything here references a block: structure linking to it,
-    /// a keep that counts, or a kept anchor being it or having been, till
-    /// that's forgotten. Tags don't keep what they tag, and a tomb's
+    /// a keep that counts, or an anchor standing (one not tombed) being it
+    /// or having been, till that's forgotten. Tags don't keep what they tag, and a tomb's
     /// link to what it retracts is the opposite of a reference.
     pub fn referenced(&self, key: Key<'_>) -> Result<bool> {
         let Some(id) = self.db.lookup(key)? else {
@@ -2639,28 +2639,12 @@ impl Catalog {
                 "SELECT 1 FROM claim_targets t JOIN claims c ON c.id = t.claim WHERE t.target = ?1 AND c.kind = 'keep' AND {}",
                 claims::LIVE_ANY,
             ));
-            // What a kept anchor is and was: see `Self::forget_versions`
-            sources.push(format!(
-                "SELECT 1 FROM anchor_history_any a JOIN claim_targets t ON t.target = a.anchor JOIN claims c ON c.id = t.claim
-                 WHERE a.value = ?1 AND c.kind = 'keep' AND {}",
-                claims::LIVE_ANY,
-            ));
-            // What a linked anchor is and was: a block here linking to the
-            // anchor, as an IPLD link or a mount point, references it.
-            // Claims don't: a set links to its own anchor
-            for table in ["refs", "unixfs_links", "ipld_links"] {
-                let (source, target) = match table {
-                    "unixfs_links" => ("node", "target"),
-                    "ipld_links" => ("block", "target"),
-                    _ => ("source", "target"),
-                };
-                if table == "refs" || conn.prepare_cached("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])? {
-                    sources.push(format!(
-                        "SELECT 1 FROM anchor_history_any a JOIN {table} l ON l.{target} = a.anchor
-                         WHERE a.value = ?1 AND EXISTS (SELECT 1 FROM blocks b WHERE b.block = l.{source})"
-                    ));
-                }
-            }
+            // What an anchor is and was, and the anchor itself, while any
+            // set of it stands: an anchor is held till it's tombed (`hk
+            // anchor rm`), not by being kept or linked. Forgotten versions
+            // (`Self::forget_versions`) are tombed sets, so go
+            sources.push("SELECT 1 FROM anchor_history_any WHERE value = ?1".to_owned());
+            sources.push("SELECT 1 FROM anchor_history_any WHERE anchor = ?1".to_owned());
         }
         let query = sources.iter().map(|source| format!("EXISTS ({source})")).collect::<Vec<_>>().join(" OR ");
         Ok(conn.prepare_cached(&format!("SELECT {query}"))?.query_row([id], |row| row.get(0))?)
@@ -3257,7 +3241,9 @@ impl Catalog {
 
     /// Whether a keep that counts for anyone reaches a block, by its
     /// backrefs: the block, or anything linking to it however indirectly,
-    /// is a keep's target; an anchor links to what it is and was. Without
+    /// is a keep's target, or an anchor with a set that counts, as an
+    /// anchor is held till it's tombed; an anchor links to what it is and
+    /// was. Without
     /// claims to keep, everything is kept.
     pub fn kept_under(&self, key: Key<'_>) -> Result<bool> {
         self.kept_under_by(key, claims::LIVE_ANY, "anchor_history_any")
@@ -3325,7 +3311,7 @@ impl Catalog {
                  SELECT 1 FROM up
                  JOIN claim_targets t ON t.target = up.id
                  JOIN claims c ON c.id = t.claim
-                 WHERE c.kind = 'keep' AND {live} LIMIT 1",
+                 WHERE c.kind IN ('keep', 'set') AND {live} LIMIT 1",
                 links = up_by_links("1"),
                 history = up_by_history(anchors, "1"),
             ))?
@@ -3430,10 +3416,10 @@ impl Catalog {
         if self.claims.is_none() || !others {
             return Ok(false);
         }
-        // Keeps are few, blocks many: with none counting for anyone else,
-        // there's nothing to walk up to
+        // Keeps and anchors are few, blocks many: with none counting for
+        // anyone else, there's nothing to walk up to
         let kept_by_others = self.db.conn()
-            .prepare_cached(&format!("SELECT 1 FROM claims c WHERE c.kind = 'keep' AND {} LIMIT 1", claims::LIVE_OTHERS))?
+            .prepare_cached(&format!("SELECT 1 FROM claims c WHERE c.kind IN ('keep', 'set') AND {} LIMIT 1", claims::LIVE_OTHERS))?
             .exists([])?;
         let held = self.db.conn()
             .prepare_cached(
@@ -4211,6 +4197,21 @@ impl Catalog {
             }
             Ok(Some(cid))
         })
+    }
+
+    /// Let go of an anchor, tombing every set of it, so neither it nor
+    /// what it is or was is held by it any more: an anchor is held till
+    /// this. Never the account's root anchor. Returns the tomb, or None if
+    /// no set of it is here.
+    pub fn drop_anchor(&self, anchor: &Link) -> Result<Option<Link>> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        if self.root_anchor()?.as_ref() == Some(anchor) {
+            return Err(Error::Invalid { store: "router", reason: format!("{anchor} is this account's root anchor, the top of its mount") });
+        }
+        let Some(tomb) = Tomb::new(claims.sets(anchor.multihash())?.into_iter().map(|set| set.0)) else {
+            return Ok(None);
+        };
+        self.put_claim(&Claim::Tomb(tomb)).map(Some)
     }
 
     /// Stop keeping a block, tombing every keep of it. Returns the tombs'

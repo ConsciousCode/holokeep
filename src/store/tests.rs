@@ -1169,10 +1169,14 @@ fn anchors_are_what_they_were_last_set_to() {
     router.put_block(&tomb.block(), CidVersion::V1).expect("tomb");
     assert_eq!(router.anchor_value(&anchor).expect("value"), Some(link(&v1)));
 
-    // An anchor nothing keeps references nothing
+    // An anchor nothing keeps or names still holds what it is, till it's
+    // tombed
     let loose = router.new_anchor().expect("anchor");
     router.set_anchor(&loose, &link(&v2)).expect("set");
+    assert!(router.referenced(v2.cid().multihash()).expect("referenced"));
+    router.drop_anchor(&loose).expect("drop").expect("tomb");
     assert!(!router.referenced(v2.cid().multihash()).expect("referenced"));
+    assert_eq!(router.drop_anchor(&loose).expect("drop"), None, "nothing left of it to tomb");
 }
 
 #[test]
@@ -2721,7 +2725,7 @@ fn a_root_anchor_is_the_devices_then_the_users_naming_the_same() {
 }
 
 #[test]
-fn what_the_root_names_is_kept_through_mount_points() {
+fn what_an_anchor_is_is_held_till_its_tombed_whatever_names_it() {
     let scratch = Scratch::new("root-kept");
     let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
     let (inside, elsewhere) = (raw(b"inside"), raw(b"elsewhere"));
@@ -2737,33 +2741,40 @@ fn what_the_root_names_is_kept_through_mount_points() {
     let top = AnyCid::V1(Importer::default().add_path(&t, &mut repo, &mut |_, _| {}).expect("import").expect("top").cid);
     let root = repo.root_anchor().expect("root").expect("root");
     repo.set_anchor(&root, &top).expect("set");
-    assert!(!repo.kept_under(inside.cid().multihash()).expect("kept"), "nothing keeps the root yet");
-    assert!(repo.referenced(inside.cid().multihash()).expect("referenced"), "what a mount point here mounts isn't collected before it");
-    assert!(!repo.referenced(elsewhere.cid().multihash()).expect("referenced"), "an anchor's own set doesn't reference what it is");
-    // An IPLD document's link to an anchor is a link already
+    // Every anchor standing holds what it is, mounted, linked into, or
+    // named by nothing
+    for block in [&inside, &elsewhere] {
+        assert!(repo.referenced(block.cid().multihash()).expect("referenced"));
+        assert!(repo.kept_under(block.cid().multihash()).expect("kept"));
+    }
+    assert!(repo.kept_under(top.multihash()).expect("kept"), "the root's, unkept");
+    // An IPLD document's link to an anchor doesn't hold it up once it's
+    // tombed
     let linked = raw(b"linked");
     let doc_anchor = repo.new_anchor().expect("anchor");
     repo.put_block(&linked, CidVersion::V1).expect("put");
     repo.set_anchor(&doc_anchor, &link(&linked)).expect("set");
-    assert!(!repo.referenced(linked.cid().multihash()).expect("referenced"));
-    let doc = ipld_block(DAG_CBOR_CODEC, &crate::model::Ipld::Map(std::iter::once(("notes".to_owned(), crate::model::Ipld::Link(doc_anchor))).collect()));
+    let doc = ipld_block(DAG_CBOR_CODEC, &crate::model::Ipld::Map(std::iter::once(("notes".to_owned(), crate::model::Ipld::Link(doc_anchor.clone()))).collect()));
     repo.put_block(&doc, CidVersion::V1).expect("put");
-    assert!(repo.referenced(linked.cid().multihash()).expect("referenced"), "what a document here links to is now");
     repo.keep(&link(&doc)).expect("keep");
-    assert!(repo.kept_under(linked.cid().multihash()).expect("kept"), "and kept through it");
+    assert!(repo.kept_under(linked.cid().multihash()).expect("kept"));
+    repo.drop_anchor(&doc_anchor).expect("drop").expect("tomb");
+    assert!(!repo.referenced(linked.cid().multihash()).expect("referenced"), "tombed, though a kept document links to it");
+    assert!(!repo.kept_under(linked.cid().multihash()).expect("kept"));
+    // Nor does a mount point
+    repo.drop_anchor(&mounted).expect("drop").expect("tomb");
+    assert!(!repo.referenced(inside.cid().multihash()).expect("referenced"), "tombed, though the root mounts it");
+    assert!(repo.drop_anchor(&root).is_err(), "the root anchor isn't let go of");
 
     assert!(repo.keep_root().expect("keep").is_some());
     assert!(repo.keep_root().expect("keep").is_none(), "kept already");
-    assert!(repo.kept_under(top.multihash()).expect("kept"));
-    assert!(repo.kept_under(inside.cid().multihash()).expect("kept"), "through the mount point");
-    assert!(!repo.kept_under(elsewhere.cid().multihash()).expect("kept"), "a link into an anchor isn't a mount point");
 
-    // Indexed again from what's stored, as an older repo is once
+    // Mount points indexed again from what's stored, as an older repo's are once
     repo.db().conn().execute("DELETE FROM refs", []).expect("forget");
-    assert!(!repo.kept_under(inside.cid().multihash()).expect("kept"));
-    assert!(!repo.referenced(inside.cid().multihash()).expect("referenced"));
+    let refs = |repo: &Catalog| repo.db().conn().query_row("SELECT count(*) FROM refs", [], |row| row.get::<_, i64>(0)).expect("count");
+    assert_eq!(refs(&repo), 0);
     assert_eq!(repo.index_mount_points().expect("index"), 1);
-    assert!(repo.kept_under(inside.cid().multihash()).expect("kept"));
+    assert_eq!(refs(&repo), 1, "the root's mount point, not the link into an anchor");
 }
 
 #[test]
@@ -4275,12 +4286,11 @@ fn claims_are_collected_once_theres_nothing_left_theyre_about() {
     router.collect_all(std::slice::from_ref(&tomb)).expect("collect");
     assert!(!router.is_claim(tomb.as_ref()).expect("claim"));
 
-    // An anchor's sets are its live history while it's kept, and go with
-    // it once it isn't
+    // An anchor's sets are its live history while it stands, kept or
+    // not, and go once it's tombed
     let anchor = router.new_anchor().expect("anchor");
-    router.keep(&anchor).expect("keep");
     let set = key(&router.set_anchor(&anchor, &link(&value)).expect("set"));
     assert!(!router.can_collect(set.as_ref()).expect("can"));
-    router.unkeep(&anchor).expect("unkeep");
-    assert!(router.can_collect(set.as_ref()).expect("can"), "nothing keeps its anchor");
+    router.drop_anchor(&anchor).expect("drop").expect("tomb");
+    assert!(router.can_collect(set.as_ref()).expect("can"), "its anchor's let go of");
 }

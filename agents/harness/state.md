@@ -32,9 +32,13 @@ git and in the watch.
     events ([[balance-by-local-events]]): suspects (SCHEMA 14), no walk
     while no keep states a count, a walk from the least used up by an
     indexed rank (SCHEMA 15), and audit and trim as one trickle over
-    that walk, and new sightings queued for trim, are done. Next, if
-the user takes it up: [[anchors-are-the-keeps]] (proposed), anchors
-replacing keeps, copies stopping at anchors, membership per anchor.
+    that walk, and new sightings queued for trim, are done.
+    [[anchors-are-the-keeps]], accepted: phase 1 (anchors held till
+    tombed, `hk anchor rm`) done; phase 2, membership per holder with
+    copies stopping at holders, next.
+  - `a_new_repo_keeps_half_the_room_on_its_filesystem_as_its_config_says`
+    measures the real disk, and failed once when parallel tests wrote
+    over a megabyte between its measurements.
   - No commands for users: ender has a second (uid 2147484648) the user
     doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

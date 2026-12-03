@@ -74,7 +74,12 @@ kept up at commit costs only the changed path, since history only
 adds; anchors are live till tombed, so no mark-and-sweep (the user's
 correction: the root anchor is for convenience, tags are another way
 in). Written as `anchors-are-the-keeps` (proposed), superseding stored
-per-block values. New sightings now queue blocks for trim. On the way,
+per-block values. New sightings now queue blocks for trim. The user
+settled keeps as the immutable form ("almost a dangling anchor that
+nothing references and nothing updates"), left views and shared
+anchors for later, and said to start: phase 1, anchors held till
+tombed, with `hk anchor rm` tombing every set. Five tests encoded the
+old rule and were rewritten to it. On the way,
 the wiki's claim that Amino serves don't count toward trim's order
 was found stale and fixed.
 
