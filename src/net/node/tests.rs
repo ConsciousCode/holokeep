@@ -1015,11 +1015,13 @@ async fn the_trickle_trims_its_page_and_waits_by_what_went() {
     }
     let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit")), (2, c.audit(2).expect("audit"))];
     audited(&mut [&mut a, &mut b, &mut c], &audits).await;
+    assert_eq!(a.sightings().spare_waiting(), blocks.len(), "each newly seen elsewhere, so perhaps spare");
     // A quarter full, a's third copies cost more than they're worth
     let stored = a.catalog().stored().expect("stored");
     capacity(&mut a, stored.saturating_mul(4));
     a.trickle(2).expect("trickle").expect("connected");
     let (id, _) = a.trickle_trim.started.expect("a trim, due from the start");
+    assert_eq!(a.sightings().spare_waiting(), 0, "taken by the trim");
     let reports = trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
     assert_eq!(reports[0].dropped, 16, "{reports:?}");
     assert!(leaves.iter().all(|leaf| !has(&a, leaf) && has(&b, leaf)));
@@ -1564,7 +1566,7 @@ async fn node_in_file(swarm_key: PreSharedKey, path: &std::path::Path) -> (Node,
 async fn beside_one_in_a_file(path: &std::path::Path) -> (Node, Node, rusqlite::Connection) {
     let swarm_key = mesh::fresh_swarm_key().expect("key");
     let mut a = node(swarm_key).await;
-    let (mut b, writer) = node_in_file(swarm_key, path).await;
+    let (mut b, writer) = Box::pin(node_in_file(swarm_key, path)).await;
     invite(&a, &b, swarm_key);
     a.reload().expect("reload");
     b.reload().expect("reload");

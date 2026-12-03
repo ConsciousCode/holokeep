@@ -117,7 +117,10 @@ Auditing and trimming are one trickle. At each tick of its timer, a node audits
 the blocks that arrived since the previous tick, the blocks that are suspect,
 and the next page of a walk through everything it holds, from the least used up
 (see [[#Trimming]]). That page is weighed both ways: audited for a copy more,
-and trimmed for one fewer when a trim is due.
+and trimmed for one fewer when a trim is due. A trim takes first, up to half
+its batch, the blocks held here that a member newly took a copy of, which may
+have left the copy here spare. That queue is kept in memory and bounded, since
+what it loses only costs space until the walk comes round.
 A block is suspect once a copy of it elsewhere stops counting: a member let go
 of it, the member was forgotten, or the member has been away past its
 sighting's time. Suspects wait in the database, so a member that held many is

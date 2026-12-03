@@ -64,7 +64,17 @@ pause kept, the daemon's pressure timer and the audit's random sample
 gone, the walk's place kept in `audit_state`. Messages between members
 unchanged. A trim with nothing to ask finished inside `trim()` before
 the trickle had noted it, so its pause was lost; caught by the new
-test, fixed by noting the id first, as audits already did. On the way,
+test, fixed by noting the id first, as audits already did.
+
+**Then, the model.** Asked to unpack stored copy counts, the user saw
+keeps' `copies` as nonlocal policy at the root of it and proposed
+anchors as keeps (Perkeep's permanodes), copies stopping at the
+nearest anchor. Worked out together: an (anchor, block) membership
+kept up at commit costs only the changed path, since history only
+adds; anchors are live till tombed, so no mark-and-sweep (the user's
+correction: the root anchor is for convenience, tags are another way
+in). Written as `anchors-are-the-keeps` (proposed), superseding stored
+per-block values. New sightings now queue blocks for trim. On the way,
 the wiki's claim that Amino serves don't count toward trim's order
 was found stale and fixed.
 

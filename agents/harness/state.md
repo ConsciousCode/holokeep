@@ -32,7 +32,9 @@ git and in the watch.
     events ([[balance-by-local-events]]): suspects (SCHEMA 14), no walk
     while no keep states a count, a walk from the least used up by an
     indexed rank (SCHEMA 15), and audit and trim as one trickle over
-    that walk are done. Stored wanted copies wait for the refcounts.
+    that walk, and new sightings queued for trim, are done. Next, if
+the user takes it up: [[anchors-are-the-keeps]] (proposed), anchors
+replacing keeps, copies stopping at anchors, membership per anchor.
   - No commands for users: ender has a second (uid 2147484648) the user
     doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

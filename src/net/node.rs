@@ -1434,7 +1434,8 @@ impl Node {
 
     /// One tick of the trickle: audit what's arrived since the last, what's
     /// suspect, and the next page of the walk from the least used up, and
-    /// trim that page too if a trim's due, a whole batch then. The audit
+    /// trim that page too if a trim's due, a whole batch then, with what
+    /// members newly took copies of first (`Sightings::spare`). The audit
     /// is the id returned: none if one's still under way, or no member's
     /// connected to send copies to; what's arrived waits. See `Trickle`.
     pub fn trickle(&mut self, copies: usize) -> Result<Option<AuditId>> {
@@ -1451,15 +1452,20 @@ impl Node {
         if auditing && !trim_due {
             return Ok(None);
         }
-        let size = if trim_due { trim::BATCH } else { Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()) };
+        // What members newly took copies of first, up to half a batch
+        let spare = if trim_due { self.sightings.spare(trim::BATCH / 2) } else { Vec::new() };
+        let size = if trim_due { trim::BATCH.saturating_sub(spare.len()) } else { Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()) };
         let mut walk = self.sightings.walk()?;
         let page = self.catalog.least_used(&mut walk, size)?;
         self.sightings.set_walk(walk)?;
         if trim_due {
             self.measure()?;
+            let spare_bytes: HashSet<Vec<u8>> = spare.iter().map(Multihash::to_bytes).collect();
+            let mut trimming = spare;
+            trimming.extend(page.iter().filter(|key| !spare_bytes.contains(&key.to_bytes())).cloned());
             // Before it starts, since one with nothing to ask finishes at once
             self.trickle_trim.started = Some((self.next_trim, Instant::now()));
-            self.trim(copies, &page, true)?;
+            self.trim(copies, &trimming, true)?;
         }
         if auditing {
             return Ok(None);

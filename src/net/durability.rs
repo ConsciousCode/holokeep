@@ -269,6 +269,9 @@ pub struct Sightings {
     live: std::cell::RefCell<HashMap<PeerId, i64>>,
     /// Peers whose copies don't count, as they're no members: clients.
     uncounted: std::cell::RefCell<std::collections::HashSet<PeerId>>,
+    /// Blocks held here newly sighted elsewhere, by multihash, so perhaps
+    /// spare here now: for the trickle's next trim (`spare`).
+    spare: std::cell::RefCell<std::collections::BTreeSet<Vec<u8>>>,
 }
 
 impl Sightings {
@@ -298,7 +301,7 @@ impl Sightings {
                  value INTEGER NOT NULL
              );",
         )?;
-        Ok(Self { db, ttl: TTL, live: std::cell::RefCell::default(), uncounted: std::cell::RefCell::default() })
+        Ok(Self { db, ttl: TTL, live: std::cell::RefCell::default(), uncounted: std::cell::RefCell::default(), spare: std::cell::RefCell::default() })
     }
 
     /// Believe in sightings for this long instead.
@@ -348,10 +351,37 @@ impl Sightings {
             return Ok(());
         }
         let block = self.db.intern(key)?;
-        self.db.conn()
-            .prepare_cached("INSERT OR REPLACE INTO sightings (block, label, peer, risks, seen) VALUES (?1, ?2, ?3, ?4, ?5)")?
+        let conn = self.db.conn();
+        // A copy newly seen of a block held here may leave this one spare
+        let new_here = conn
+            .prepare_cached("SELECT NOT EXISTS (SELECT 1 FROM sightings WHERE block = ?1 AND label = ?2) AND EXISTS (SELECT 1 FROM blocks WHERE block = ?1)")?
+            .query_row(params![block, replica.label], |row| row.get::<_, bool>(0))?;
+        conn.prepare_cached("INSERT OR REPLACE INTO sightings (block, label, peer, risks, seen) VALUES (?1, ?2, ?3, ?4, ?5)")?
             .execute(params![block, replica.label, peer.to_string(), replica.risks.join("\n"), now()])?;
+        let mut spare = self.spare.borrow_mut();
+        if new_here && spare.len() < SPARE {
+            spare.insert(key.to_bytes());
+        }
         Ok(())
+    }
+
+    /// How many blocks wait in the queue `spare` takes from.
+    #[cfg(test)]
+    pub fn spare_waiting(&self) -> usize {
+        self.spare.borrow().len()
+    }
+
+    /// Up to `n` blocks held here that a member's newly taken a copy of,
+    /// so perhaps spare here now, taken from the queue. It's kept in
+    /// memory and bounded: what a restart or a flood loses, the walk
+    /// comes round to.
+    pub fn spare(&self, n: usize) -> Vec<Multihash> {
+        let mut spare = self.spare.borrow_mut();
+        let taken: Vec<Vec<u8>> = spare.iter().take(n).cloned().collect();
+        for bytes in &taken {
+            spare.remove(bytes);
+        }
+        taken.iter().filter_map(|bytes| decode(bytes).ok()).collect()
     }
 
     /// Forget every sighting of a block: this node no longer holds it.
@@ -1055,6 +1085,10 @@ pub const EXTERNAL: usize = 64;
 /// within a tick.
 const REVISITS: u32 = 1;
 
+/// The most blocks waiting to be trimmed for having been newly sighted
+/// elsewhere (`Sightings::spare`).
+const SPARE: usize = 1024;
+
 /// The most of what's arrived audited at once.
 pub const FRESH: usize = 256;
 
@@ -1373,6 +1407,29 @@ mod tests {
         assert!(sightings.of(key).expect("of").is_empty());
         assert_eq!(sightings.expire().expect("expire"), 1);
         assert_eq!(sightings.suspects(10).expect("suspects"), (vec![crate::store::owned(key).expect("key")], false), "away past its time, its copy's suspect");
+    }
+
+    #[test]
+    fn a_copy_newly_seen_of_whats_here_queues_it_for_trimming_once() {
+        let (db, _catalog, blocks) = catalog_of(2);
+        let keys: Vec<Multihash> = blocks.iter().map(|block| crate::store::owned(block.cid().multihash()).expect("key")).collect();
+        let elsewhere: Block = Block::hash(crate::cid::Cidv1Spec::default(), vec![0xff, 0x5a].into());
+        let sightings = Sightings::open(db).expect("open");
+        let (peer, client) = (PeerId::random(), PeerId::random());
+        sightings.uncount(std::collections::HashSet::from([client])).expect("uncount");
+        for key in &keys {
+            sightings.see(key.as_ref(), &peer, &replica(1, &[])).expect("see");
+        }
+        sightings.see(elsewhere.cid().multihash(), &peer, &replica(1, &[])).expect("see");
+        let bytes = |keys: &[Multihash]| keys.iter().map(Multihash::to_bytes).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(bytes(&sightings.spare(10)), bytes(&keys), "what's here, not what isn't");
+        assert!(sightings.spare(10).is_empty(), "taken");
+        let first = keys.first().expect("key");
+        sightings.see(first.as_ref(), &peer, &replica(1, &[])).expect("see");
+        sightings.see(first.as_ref(), &client, &replica(3, &[])).expect("see");
+        assert!(sightings.spare(10).is_empty(), "a sighting refreshed, or a client's copy, isn't news");
+        sightings.see(first.as_ref(), &peer, &replica(2, &[])).expect("see");
+        assert_eq!(bytes(&sightings.spare(1)), bytes(std::slice::from_ref(first)), "a copy on another volume is");
     }
 
     #[test]

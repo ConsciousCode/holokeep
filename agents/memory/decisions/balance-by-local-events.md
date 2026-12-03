@@ -4,7 +4,7 @@ description: "accepted, but for stored wanted copies: audits and trims driven by
 kind: decision
 date: 2026-12-02
 status: accepted
-links: [refcounts-over-dag-walks, copies-are-a-balance, ttl-is-intent, local-value-and-uses, fewer-moving-parts]
+links: [anchors-are-the-keeps, refcounts-over-dag-walks, copies-are-a-balance, ttl-is-intent, local-value-and-uses, fewer-moving-parts]
 from: 2026-12-01-trim-scans
 modified: 2026-12-02
 metadata:
@@ -54,7 +54,9 @@ on to step 3": the stored values below wait for the refcounts, since
 they need the same upkeep (liveness per user from signs, tombs and
 devices; anchor views per user; a row per user and block).
 
-**Step 2: wanted copies stored per block.** A block's wanted copies is
+**Step 2: wanted copies stored per block (superseded 2026-12-02 by
+[[anchors-are-the-keeps]]: copies stop at anchors, and membership is
+kept per anchor rather than a value per block).** A block's wanted copies is
 the most of its own keeps' and its parents' (anchors' parents being
 their history). A keep added pushes the value down, stopping where it
 changes nothing; a keep removed has each block below work its value out
@@ -82,5 +84,7 @@ protocol: adverts and trim intents are as before, so machines needn't
 update together. One protocol would still be fewer moving parts, if
 ever wanted.
 
-**Open.** Events that tip toward fewer copies (a member taking a copy)
-still wait for the walk to come round.
+**Sightings, toward fewer (done 2026-12-02).** A copy newly sighted
+elsewhere of a block held here queues it (in memory, bounded) for the
+next trim, which takes up to half its batch from the queue. Events from
+keeps and anchors changing wait for [[anchors-are-the-keeps]].

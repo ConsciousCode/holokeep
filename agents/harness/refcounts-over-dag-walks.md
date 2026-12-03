@@ -11,6 +11,7 @@ metadata:
     - fewer-moving-parts
     - collection
     - union-views-worked-out-whole
+    - anchors-are-the-keeps
   from: 2026-12-01-trim-scans
   modified: 2026-12-02T06:01:31.650Z
   type: feedback
@@ -39,6 +40,11 @@ whether audits could keep track of just the blocks they think are under
 replicated, updated as members come and go, and to look into trimming
 as a trickle. So the direction covers audits and trims too: work
 driven by local events, not sweeps or walks.
+
+**Taken further, 2026-12-02.** [[anchors-are-the-keeps]] (proposed):
+anchors replace keeps and are live till tombed, so the correction for
+anchors is that they're never collected by count at all, and blocks
+are counted by (anchor, block) membership kept up at commit.
 
 **How to apply.** Don't add new walks up the DAG to trim or collection;
 reach for a count kept as blocks come and go. "Eventually we may want to
