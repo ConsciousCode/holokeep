@@ -89,6 +89,15 @@ defined in their repo's `config.toml` and run as that user. A service running as
 and a node refuses one that isn't, just as sshd (the SSH server) refuses key files with
 loose permissions.
 
+A file's own mode only matters when others can reach it. A configuration or socket that
+others could write by its mode is still accepted when a directory above it is **closed**:
+owned by the user or root, with neither its group nor anyone else allowed to enter it, and
+every directory above that one owned by the user or root and writable by no one else
+(unless it's sticky, as `/tmp` is, where only an entry's owner can move it). A repo is
+made closed (mode 700), so its files are the user's whatever the umask makes them. A node
+whose repo others can enter says so when it starts, since keys and private blocks are in
+it too.
+
 ## The protocol
 
 The protocol is **9P2000.L**, the variant of 9P used by Linux's v9fs, QEMU's virtio-9p
@@ -108,7 +117,7 @@ Holokeep fills this in; it's never taken from the caller:
 
 A service can trust these values because only Holokeep can connect to its socket: the node
 refuses to use a socket that isn't owned by the service's user, or that's in a directory
-that others can write to.
+that others can write to and reach.
 
 ## Through the mount
 

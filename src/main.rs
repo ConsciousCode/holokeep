@@ -2002,7 +2002,7 @@ fn restore_volume(dir: &Path, path: &Path, node: Option<&str>, same_node: bool) 
     let block = holokeep::superblock::Superblock::read_from(&path, node)?;
     let passphrase = passphrase(false)?;
     let opened = block.open(passphrase.as_bytes())?;
-    std::fs::create_dir_all(dir)?;
+    holokeep::private::make_dir(dir)?;
     std::fs::write(dir.join(holokeep::config::FILE), &block.config)?;
     if same_node {
         opened.node.save(&dir.join(NODE_KEY))?;

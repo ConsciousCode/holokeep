@@ -2,7 +2,9 @@ A repo (a node's storage directory) is configured by the file `config.toml` insi
 `~/.holokeep/config.toml` by default; `hk config path` prints the location. The file
 holds the settings for the repo's nodes (the background processes started with
 `hk node run`) and the directories they mount. With these in the file, a system service
-can run `hk node run` without any flags. A repo without the file uses the defaults.
+can run `hk node run` without any flags. A repo without the file uses the defaults. A
+repo is made with mode 700, open to its owner alone; services in the file are only served
+if no one else can write it (see [[Servers#Services]]).
 
 ## How the file is read
 

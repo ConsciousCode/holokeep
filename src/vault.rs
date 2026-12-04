@@ -226,7 +226,7 @@ fn load_or_make_secret(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
             let mut secret = Zeroizing::new([0u8; 32]);
             getrandom::getrandom(secret.as_mut()).map_err(io::Error::other)?;
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
+                crate::private::make_dir(dir)?;
             }
             let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
             file.write_all(secret.as_ref())?;
@@ -425,7 +425,7 @@ pub fn recover(repo: &Path, owner: u32, sealed: &[Vec<u8>], passphrase: &[u8]) -
         .ok_or_else(|| invalid("nothing sealed opens with that passphrase"))?;
     let secret: [u8; 32] = secret.as_slice().try_into().map_err(|_| invalid("a vault sealed without its secret"))?;
     let root = parsed.iter().filter(|sealed| sealed.what().is_none()).find_map(|sealed| sealed.open(passphrase));
-    std::fs::create_dir_all(repo.join("accounts"))?;
+    crate::private::make_dir(&repo.join("accounts"))?;
     key.save(&key_path)?;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&secret_path)?;
     file.write_all(&secret)?;

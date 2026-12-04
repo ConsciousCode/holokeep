@@ -770,7 +770,7 @@ impl Catalog {
     /// other volumes are where they were last seen, and catch up with
     /// them.
     pub fn open_repo(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
+        crate::private::make_dir(dir)?;
         let path = dir.join("blocks.db");
         let db = Db::open(&path)?;
         let shards = ShardStore::open(db.clone(), &dir.join("shards"))?;

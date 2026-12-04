@@ -9,6 +9,8 @@
 //! socket, which must be theirs, in a directory no one else may write,
 //! so nobody can put another socket in its place. Connecting runs with
 //! this process's own credentials, and never on another user's behalf.
+//! A file or directory others could write is fine where they can't reach
+//! it, under a directory closed to them (see `crate::private`).
 //!
 //! The machine's shell is the one service the node serves itself, on a
 //! socket of the repo's (see `crate::shell`).
@@ -41,26 +43,30 @@ fn me() -> u32 {
 }
 
 /// Whether a file of configuration may say what runs as `me`: it's theirs
-/// and no one else may write it.
-pub fn config_fit(path: &Path, uid: u32, mode: u32, me: u32) -> Result<(), String> {
+/// and no one else may write it, by its mode or because it's `closed` to
+/// them (see `crate::private`).
+pub fn config_fit(path: &Path, uid: u32, mode: u32, me: u32, closed: bool) -> Result<(), String> {
     if uid != me {
         return Err(format!("{} is uid {uid}'s, not this user's ({me}): its services aren't served", path.display()));
     }
-    if mode & 0o022 != 0 {
-        return Err(format!("{} may be written by others (mode {:o}): its services aren't served", path.display(), mode & 0o7777));
+    if mode & 0o022 != 0 && !closed {
+        return Err(format!("{} may be written by others (mode {:o}, and its directory may be entered by them): its services aren't served", path.display(), mode & 0o7777));
     }
     Ok(())
 }
 
-/// Whether a socket may be connected to as `me`'s service: a socket, theirs,
-/// in a directory that's theirs or root's which no one else may write.
-pub fn socket_fit(path: &Path, socket: Option<(bool, u32)>, dir: (u32, u32), me: u32) -> Result<(), String> {
+/// Whether a socket may be connected to as `me`'s service.
+///
+/// It must be a socket, theirs, in a directory that's theirs or root's
+/// which no one else may write, by its mode or because it's `closed` to
+/// them (see `crate::private`).
+pub fn socket_fit(path: &Path, socket: Option<(bool, u32)>, dir: (u32, u32), me: u32, closed: bool) -> Result<(), String> {
     let (dir_uid, dir_mode) = dir;
     if dir_uid != me && dir_uid != 0 {
         return Err(format!("{} is in a directory of uid {dir_uid}'s", path.display()));
     }
-    if dir_mode & 0o022 != 0 {
-        return Err(format!("{} is in a directory others may write (mode {:o})", path.display(), dir_mode & 0o7777));
+    if dir_mode & 0o022 != 0 && !closed {
+        return Err(format!("{} is in a directory others may write (mode {:o}) and enter", path.display(), dir_mode & 0o7777));
     }
     match socket {
         None => Err(format!("{} isn't there", path.display())),
@@ -126,7 +132,7 @@ pub fn services(repo: &Path) -> Result<Vec<Service>, Error> {
     };
     let mut services = Config::load(repo)?.serve;
     if !services.is_empty() {
-        config_fit(&path, meta.uid(), meta.mode(), me()).map_err(Error::Unfit)?;
+        config_fit(&path, meta.uid(), meta.mode(), me(), crate::private::closed_to_others(repo)).map_err(Error::Unfit)?;
     }
     // The shell's served by the node itself, on the repo's socket for it
     for service in services.iter_mut().filter(|service| service.shell) {
@@ -153,7 +159,7 @@ pub fn connect_raw(service: &Service) -> Result<std::os::unix::net::UnixStream, 
     let dir_meta = std::fs::metadata(dir).map_err(|e| Error::Io(dir.to_path_buf(), e))?;
     // None there is a server not running, not one that's unfit
     let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::Io(path.clone(), e))?;
-    socket_fit(&path, Some((meta.file_type().is_socket(), meta.uid())), (dir_meta.uid(), dir_meta.mode()), me()).map_err(Error::Unfit)?;
+    socket_fit(&path, Some((meta.file_type().is_socket(), meta.uid())), (dir_meta.uid(), dir_meta.mode()), me(), crate::private::closed_to_others(dir)).map_err(Error::Unfit)?;
     std::os::unix::net::UnixStream::connect(&path).map_err(|e| Error::Io(path, e))
 }
 
@@ -164,24 +170,28 @@ mod tests {
     #[test]
     fn only_the_owners_config_says_what_runs_as_them() {
         let path = Path::new("config.toml");
-        assert!(config_fit(path, 1000, 0o100_644, 1000).is_ok());
-        assert!(config_fit(path, 1000, 0o100_600, 1000).is_ok());
-        assert!(config_fit(path, 1001, 0o100_644, 1000).is_err(), "another user's");
-        assert!(config_fit(path, 1000, 0o100_664, 1000).is_err(), "the group may write it");
-        assert!(config_fit(path, 1000, 0o100_646, 1000).is_err(), "anyone may write it");
-        assert!(config_fit(path, 1000, 0o100_644, 0).is_err(), "a user's config says nothing of what runs as root");
+        assert!(config_fit(path, 1000, 0o100_644, 1000, false).is_ok());
+        assert!(config_fit(path, 1000, 0o100_600, 1000, false).is_ok());
+        assert!(config_fit(path, 1001, 0o100_644, 1000, false).is_err(), "another user's");
+        assert!(config_fit(path, 1000, 0o100_664, 1000, false).is_err(), "the group may write it");
+        assert!(config_fit(path, 1000, 0o100_646, 1000, false).is_err(), "anyone may write it");
+        assert!(config_fit(path, 1000, 0o100_644, 0, false).is_err(), "a user's config says nothing of what runs as root");
+        assert!(config_fit(path, 1000, 0o100_664, 1000, true).is_ok(), "where no one else may reach it");
+        assert!(config_fit(path, 1001, 0o100_644, 1000, true).is_err(), "another user's, wherever it is");
     }
 
     #[test]
     fn only_the_owners_socket_where_no_one_else_may_put_one() {
         let path = Path::new("/run/user/1000/notes.9p");
-        assert!(socket_fit(path, Some((true, 1000)), (1000, 0o40_700), 1000).is_ok());
-        assert!(socket_fit(path, Some((true, 1000)), (0, 0o40_755), 1000).is_ok(), "in root's directory");
-        assert!(socket_fit(path, Some((true, 1001)), (1000, 0o40_700), 1000).is_err(), "another user's socket");
-        assert!(socket_fit(path, Some((true, 1000)), (0, 0o41_777), 1000).is_err(), "in /tmp, where anyone may put one");
-        assert!(socket_fit(path, Some((true, 1000)), (1001, 0o40_755), 1000).is_err(), "in another user's directory");
-        assert!(socket_fit(path, Some((false, 1000)), (1000, 0o40_700), 1000).is_err(), "not a socket");
-        assert!(socket_fit(path, None, (1000, 0o40_700), 1000).is_err(), "not there");
+        assert!(socket_fit(path, Some((true, 1000)), (1000, 0o40_700), 1000, false).is_ok());
+        assert!(socket_fit(path, Some((true, 1000)), (0, 0o40_755), 1000, false).is_ok(), "in root's directory");
+        assert!(socket_fit(path, Some((true, 1001)), (1000, 0o40_700), 1000, false).is_err(), "another user's socket");
+        assert!(socket_fit(path, Some((true, 1000)), (0, 0o41_777), 1000, false).is_err(), "in /tmp, where anyone may put one");
+        assert!(socket_fit(path, Some((true, 1000)), (1001, 0o40_755), 1000, false).is_err(), "in another user's directory");
+        assert!(socket_fit(path, Some((false, 1000)), (1000, 0o40_700), 1000, false).is_err(), "not a socket");
+        assert!(socket_fit(path, None, (1000, 0o40_700), 1000, false).is_err(), "not there");
+        assert!(socket_fit(path, Some((true, 1000)), (1000, 0o40_775), 1000, true).is_ok(), "where no one else may reach it");
+        assert!(socket_fit(path, Some((true, 1001)), (1000, 0o40_775), 1000, true).is_err(), "another user's socket, wherever it is");
     }
 
     #[test]
@@ -211,5 +221,9 @@ mod tests {
         // Configuration anyone could have written
         set_mode(&repo.join(config::FILE), 0o666);
         assert!(matches!(services(&repo), Err(Error::Unfit(_))));
+        // Both are fine where no one else may reach them
+        set_mode(scratch.path(), 0o700);
+        set_mode(&run, 0o777);
+        assert!(services(&repo).is_ok() && connect(&notes).is_ok());
     }
 }

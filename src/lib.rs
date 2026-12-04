@@ -38,6 +38,7 @@ pub mod health;
 pub mod mount;
 #[cfg(feature = "fuse")]
 pub mod mounts;
+pub mod private;
 pub mod model;
 pub mod ninep;
 pub mod runas;

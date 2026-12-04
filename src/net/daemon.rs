@@ -803,6 +803,9 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     let (relayed, mut relays_heard) = tokio::sync::mpsc::unbounded_channel();
     let relay = if place.is_main() { relay_socket(place)? } else { None };
     let shell = place.is_main() && serve_shells(place)?;
+    if place.is_main() && !crate::private::closed_to_others(&place.repo) {
+        eprintln!("{} may be entered by others: `chmod 700 {0}` keeps its keys and private blocks its owner's", place.repo.display());
+    }
     let mut relays = Relays::default();
     start(&mut node, place, &listen, alone)?;
     // What's served with persistence on is kept by the main mesh's node

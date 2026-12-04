@@ -94,7 +94,7 @@ pub fn node_key(dir: &Path) -> Result<Keypair> {
     match fs::read(&path) {
         Ok(bytes) => Keypair::from_protobuf_encoding(&bytes).map_err(|e| Error::Invalid(format!("{}: {e}", path.display()))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir)?;
+            crate::private::make_dir(dir)?;
             let key = Keypair::generate_ed25519();
             let bytes = key.to_protobuf_encoding().map_err(|e| Error::Invalid(e.to_string()))?;
             write_secret(&path, &bytes)?;
@@ -128,7 +128,7 @@ pub fn set_swarm_key(dir: &Path, key: PreSharedKey) -> Result<()> {
         Some(existing) if existing.fingerprint().to_string() == key.fingerprint().to_string() => Ok(()),
         Some(_) => Err(Error::Invalid("this node is already in another mesh by that name: join with --mesh and another name".into())),
         None => {
-            fs::create_dir_all(dir)?;
+            crate::private::make_dir(dir)?;
             write_secret(&dir.join(SWARM_KEY), format!("{key}\n").as_bytes())
         },
     }

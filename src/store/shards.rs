@@ -101,6 +101,8 @@ fn mtime(path: &Path) -> Result<i64> {
 impl ShardStore {
     /// Open a directory, making it a volume if it isn't one.
     pub fn open(db: Db, dir: &Path) -> Result<Self> {
+        // Its blocks may be private: a volume made here is its owner's
+        crate::private::make_dir(dir)?;
         fs::create_dir_all(dir.join(".temp"))?;
         let sharding = dir.join("SHARDING");
         if !sharding.exists() {
