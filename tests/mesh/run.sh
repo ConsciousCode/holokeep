@@ -582,6 +582,19 @@ scenario_accounts() {
     on keeper hk node invite "$two_peer" --mesh friends --protected --device "$vault" >/dev/null 2>&1 || fail "the keeper couldn't make a protected mesh"
     accounts=$(on keeper hk account ls)
     grep -q "^3221225472	a friend's vault, held here	.*	friends	0	" <<<"$accounts" || fail "the keeper doesn't list the friend's vault it holds: $accounts"
+    # Who each user acts as on one: its owner is root, which no account
+    # makes anyone, so nobody, till root's own config says; ezra, no user
+    # of one's host, nobody
+    local user ezra_user as
+    user=$(on one hk whoami | sed -n 's/^user	//p')
+    ezra_user=$(on ezra hk whoami | sed -n 's/^user	//p')
+    as=$(on one hk account as)
+    grep -q "^$user	nobody (65534)	nobody: root only by config.toml in a repo root owns$" <<<"$as" || fail "one's own user isn't nobody on it, its owner being root: $as"
+    grep -q "^$ezra_user	nobody (65534)	nobody: no account here" <<<"$as" || fail "ezra's user isn't nobody on one: $as"
+    sh_on one "cp ~/.holokeep/config.toml /tmp/config.toml && printf '[[user]]\nkey = \"$user\"\nas = \"root\"\n' >> ~/.holokeep/config.toml"
+    as=$(on one hk account as "$user")
+    sh_on one 'cp /tmp/config.toml ~/.holokeep/config.toml'
+    [ "$as" = "$user	root (0)	config.toml says" ] || fail "root's own config doesn't make one's user root on it: $as"
 }
 
 # Another user sharing the mesh's machines: one serves an account for them,

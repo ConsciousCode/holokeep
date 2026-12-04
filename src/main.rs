@@ -628,11 +628,16 @@ enum LostCommand {
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
     /// List the repo's accounts: the host's users it signs for, their
-    /// vaults, and friends' vaults it holds in protected meshes. For each,
-    /// its uid, what it is, the key the repo signs with for it, its user,
-    /// the meshes it's in, how many keeps of its count, and the space what
-    /// it holds takes here
+    /// vaults, accounts served for someone not on the host, and friends'
+    /// vaults it holds in protected meshes. For each, its uid, what it is,
+    /// the key the repo signs with for it, its user, the meshes it's in,
+    /// how many keeps of its count, and the space what it holds takes here
     Ls,
+    /// Say who a mesh user, by peer ID, acts as on this machine, and why:
+    /// its one account here as one of the host's users, or what
+    /// `config.toml`'s `[[user]]` entries say over that, or else nobody.
+    /// With no user, every user this machine knows of
+    As { user: Option<String> },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1480,8 +1485,8 @@ fn whoami(repo: Option<PathBuf>) -> anyhow::Result<()> {
 fn accounts(dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     let owner = std::fs::metadata(dir.join("blocks.db")).map(|meta| meta.uid()).with_context(|| format!("no repo at {}", dir.display()))?;
-    let names = host_users();
-    let name = |uid: u32| names.get(&uid).cloned().unwrap_or_else(|| format!("uid {uid}"));
+    let passwd = holokeep::runas::Passwd::host();
+    let name = |uid: u32| passwd.name(uid).map_or_else(|| format!("uid {uid}"), str::to_owned);
     let meshes = meshes_by_account(dir, owner)?;
     let mut repo = open_repo(Some(dir.to_path_buf()))?;
     let accounts = repo.claims().context("the repo has no claims")?.accounts()?;
@@ -1492,7 +1497,7 @@ fn accounts(dir: &Path) -> anyhow::Result<()> {
             _ if account.uid == owner => format!("{}, the repo's owner", name(account.uid)),
             Some(uid) => format!("{}'s vault", name(uid)),
             None if in_meshes.iter().any(|&(_, protected)| protected) => "a friend's vault, held here".to_owned(),
-            None => names.get(&account.uid).map_or_else(|| "served for someone not on this host".to_owned(), |name| format!("{name}, served")),
+            None => passwd.name(account.uid).map_or_else(|| "served for someone not on this host".to_owned(), |name| format!("{name}, served")),
         };
         let key = |key: Option<&Link>| key.map_or_else(|| "-".to_owned(), holokeep::keys::peer_id);
         let (keeps, used) = repo.viewing(account.uid, |repo| -> anyhow::Result<(usize, u64)> {
@@ -1504,14 +1509,35 @@ fn accounts(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The host's users' names, by uid, from `/etc/passwd`.
-fn host_users() -> std::collections::HashMap<u32, String> {
-    std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines().filter_map(|line| {
-        let mut fields = line.split(':');
-        let name = fields.next()?;
-        let uid = fields.nth(1)?.parse().ok()?;
-        Some((uid, name.to_owned()))
-    }).collect()
+/// What `hk account as` says: who a user acts as here, or each user this
+/// machine knows of, by its accounts and config.
+fn runs_as(dir: &Path, user: Option<&str>) -> anyhow::Result<()> {
+    use holokeep::runas::Why;
+    let repo = open_repo(Some(dir.to_path_buf()))?;
+    let passwd = holokeep::runas::Passwd::host();
+    let users: Vec<Link> = if let Some(user) = user {
+        vec![holokeep::keys::from_peer_id(user).context("not a key's peer ID")?]
+    } else {
+        let accounts = repo.claims().context("the repo has no claims")?.accounts()?;
+        let said = holokeep::config::Config::load(dir)?.user;
+        let mut users: Vec<Link> = accounts.into_iter().filter_map(|account| account.user.or(account.device)).chain(said.iter().filter_map(|entry| holokeep::keys::from_peer_id(&entry.key))).collect();
+        users.sort_by_key(holokeep::keys::peer_id);
+        users.dedup();
+        users
+    };
+    for user in users {
+        let runs = holokeep::runas::here(dir, &repo, &user)?;
+        let why = match runs.why {
+            Why::Said => "config.toml says".to_owned(),
+            Why::Account => "its account here".to_owned(),
+            Why::Unknown => "nobody: no account here as one of the host's users, nor config".to_owned(),
+            Why::Several(uids) => format!("nobody: accounts as several of the host's users ({}), so say which in config.toml", uids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
+            Why::Root => "nobody: root only by config.toml in a repo root owns".to_owned(),
+            Why::NoSuchUser(said) => format!("nobody: config.toml says {said:?}, no user of this host"),
+        };
+        out!("{}\t{} ({})\t{why}", holokeep::keys::peer_id(&user), passwd.name(runs.uid).unwrap_or("?"), runs.uid);
+    }
+    Ok(())
 }
 
 /// The meshes an account is in, and whether each is protected.
@@ -1732,6 +1758,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Overlay(command) => overlay(args.repo, command),
         Command::Whoami => whoami(args.repo),
         Command::Account(AccountCommand::Ls) => accounts(&repo_dir(args.repo)?),
+        Command::Account(AccountCommand::As { user }) => runs_as(&repo_dir(args.repo)?, user.as_deref()),
         Command::Protect(command) => protect(&repo_dir(args.repo)?, command),
         Command::Cap(command) => cap(args.repo, command),
         Command::Fs(command) => soup_fs(args.repo, command),

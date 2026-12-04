@@ -144,6 +144,22 @@ the node. The node manages these processes as follows:
 Running `hk mount` without a directory mounts on the configured `[[mount]]`, if there's
 exactly one.
 
+## Users
+
+Each `[[user]]` section says which of this machine's users a mesh user acts as here. It
+adds to, or overrides, what the repo's accounts say (see
+[[Keys and Users#Who a user is on each machine]]).
+
+| Key   | Type   | Meaning                                                                 |
+| ----- | ------ | ----------------------------------------------------------------------- |
+| `key` | string | The user's root key, as a peer ID (`hk whoami` prints it as `user`).    |
+| `as`  | string | One of this machine's users, by login name or uid.                      |
+
+A key may appear only once. An entry naming root (`as = "root"` or `"0"`) counts only in
+a repo that root owns, in the same way as `/root/.ssh/authorized_keys`; anywhere else, the
+user is nobody. An entry naming no user of the host also makes the user nobody, rather than
+falling back to its account.
+
 ## As a service
 
 `hk node run` stops cleanly on `SIGINT` or `SIGTERM`. `hk node service` prints a systemd

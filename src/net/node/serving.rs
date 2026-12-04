@@ -96,7 +96,10 @@ impl Node {
             refuse(self, channel, libc_errno::EACCES);
             return Ok(());
         }
-        let message = match rewritten(&request.message, user.as_ref(), &of, may_write) {
+        // Who they act as here, asked only of an attach, which says it
+        let catalog = &self.catalog;
+        let n_uname = || user.as_ref().and_then(|user| crate::runas::here(&repo, catalog, user).ok()).map_or_else(|| crate::runas::Passwd::host().nobody(), |runs| runs.uid);
+        let message = match rewritten(&request.message, user.as_ref(), &of, may_write, n_uname) {
             Ok(message) => message,
             Err(errno) => {
                 refuse(self, channel, errno);

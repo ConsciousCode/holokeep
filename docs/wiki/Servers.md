@@ -182,8 +182,10 @@ attributes) is answered with `EROFS` (read-only filesystem).
 - Only messages that decode as 9P2000.L filesystem requests are passed on; others get
   `EOPNOTSUPP`.
 - An attach is rewritten to state the truth: `uname` is the asking user's root key,
-  `n_uname` is none (they aren't a user of this machine), and `aname` is the anchor
-  itself, whichever view of it was asked about.
+  `n_uname` is the uid that user acts as on this machine (see
+  [[Keys and Users#Who a user is on each machine]]), nobody's unless the machine knows
+  them, and `aname` is the anchor itself, whichever view of it was asked about. Whatever
+  the asker put in the attach is ignored.
 - A session belongs to the user and anchor that it was first used for, as its attach was.
   A request in that session for a different one gets `EACCES`.
 - Each session has its own connection to the service, made as the node's own user. So
@@ -252,9 +254,11 @@ without authenticating as them, just as sshd doesn't. The rules are:
    grants on the anchor allow to read or write it.
 3. **Persistence** (implemented), as described above.
 4. **A shell**, offered as a service: sessions in the style of the clone files in Plan 9's
-   `/net`, only as the authenticated user, and only if their device has been granted a
-   shell on that machine. A root shell only if root's own configuration allows it, as with
-   `/root/.ssh/authorized_keys`.
+   `/net`, only as the uid the authenticated user acts as on that machine (see
+   [[Keys and Users#Who a user is on each machine]]), never as nobody, and only if their
+   device has been granted a shell on that machine. A root shell only if root's own
+   configuration allows it, as with `/root/.ssh/authorized_keys`. Who a user acts as on
+   each machine is implemented; the shell isn't yet.
 
 Source: `src/claim.rs`, `src/store/claims.rs`, `src/served.rs`,
 `src/served/persist.rs`,

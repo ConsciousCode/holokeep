@@ -160,6 +160,34 @@ Besides the host's users, a repo has internal accounts:
   uid, because `hk node invite --account` may give any uid to an account
   served for someone who isn't a user of the host.
 
+### Who a user is on each machine
+
+A mesh user, identified by its root key (or by its device key before it's in a mesh),
+acts on each machine as one of that machine's users. Each machine decides this for
+itself, so the same person can be `alice` on one machine and `al` on another:
+
+1. A `[[user]]` entry in the repo's `config.toml` (see
+   [[Configuration#Users]]) says which of the host's users it is.
+2. Otherwise, its account here, if it has exactly one whose uid is a user of the host
+   (listed in `/etc/passwd`). This is how the repo's owner is themselves on their own
+   machines, and how a host user who joined through `--shared` is themselves.
+3. Otherwise, it's **nobody** (passwd's `nobody`, or uid 65534 if there isn't one).
+   Nobody is also the result when:
+   - it has accounts under several of the host's users and no entry picks one, so an
+     ambiguity gives no access rather than a guess;
+   - it would be root, but no `[[user]]` entry in a repo root owns says so (root is
+     never had from an account);
+   - its only accounts are internal ones (vaults, friends' vaults, and accounts served
+     with made-up uids such as `--account 4000000001`). These have holokeep accounts for
+     their data, but they aren't users of the host.
+
+`hk account as <user>` says who a user acts as here and why. With no user, it lists
+every user the machine knows of from its accounts and its config. A served anchor's
+service is told this uid in each attach (see [[Servers#Who is allowed]]). A shell, once
+there is one, will need a real uid: nobody gets no shell, because nobody is shared by
+every unmapped user and by system services, which could then reach each other's
+processes.
+
 `hk account ls` lists every account, with:
 
 - its uid;
@@ -229,4 +257,4 @@ signed data that's shared (see [[Mesh#Users sharing a mesh]]). Which keys a
 claim counts under is still determined only by the users of the local
 accounts.
 
-Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`, `src/vault.rs` (`vault_of`, `FRIENDS`), `src/main.rs` (`accounts`).
+Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`, `src/vault.rs` (`vault_of`, `FRIENDS`), `src/runas.rs`, `src/main.rs` (`accounts`, `runs_as`).

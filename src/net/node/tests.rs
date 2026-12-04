@@ -2501,6 +2501,9 @@ async fn a_member_reaches_an_anchor_another_serves_as_that_node_says() {
     let scratch = crate::testutil::Scratch::new("node-served");
     let mut fs = crate::ninep::memfs::MemFs::new();
     fs.file("hello", b"hello from b");
+    // b signs with a key of its own, as a repo opened does, which is its
+    // owner's user till it's in a mesh, so who it is on b
+    b.catalog_mut().set_signer(crate::keys::Key::from_seed(&[7; 32])).expect("signer");
     let (anchor, shared) = serve_memfs(&mut b, &scratch, fs);
     let peer = b.peer_id();
 
@@ -2510,7 +2513,11 @@ async fn a_member_reaches_an_anchor_another_serves_as_that_node_says() {
     assert!(matches!(served_answer(&mut [&mut a, &mut b], 7).await, Rmsg::Attach { .. }));
     let attached = shared.lock().attached.clone();
     let first = attached.first().expect("attached");
-    assert_eq!((first.aname.clone(), first.n_uname), (anchor.to_string().into_bytes(), crate::ninep::NONUNAME));
+    // The uid the user acts as on b: its account there, as one of the
+    // host's users, or nobody, as root is never had from an account
+    let (uid, passwd) = (b.catalog().uid(), crate::runas::Passwd::host());
+    let acts_as = if uid != 0 && passwd.name(uid).is_some() { uid } else { passwd.nobody() };
+    assert_eq!((first.aname.clone(), first.n_uname), (anchor.to_string().into_bytes(), acts_as));
     assert_ne!(first.uname, b"root");
 
     // Then whatever it serves

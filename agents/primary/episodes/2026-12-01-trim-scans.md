@@ -144,6 +144,19 @@ account 4000000001 a friend's vault; they're told by their protected
 mesh now, and the new `accounts` scenario fails if they aren't
 (checked by breaking it).
 
+**Then, users to uids.** The user weighed users against tunnelling;
+users is the bigger (it's the model everything assumes, and identity
+formats signed into history can't be taken back), but the mapping of a
+mesh user to a local uid is the core both need, so it came first. The
+user's words: "nobody is a good default for no uid"; they picked
+accounts then config, nobody till config picks among several, and no
+shell as nobody ([[users-map-to-local-uids]]). `runas` is a pure
+function with a test per rule; served attaches carry its uid. The node
+test of a served attach first got nobody: its catalog had no account
+rows, as no test node signed; signing as a real repo does fixed it,
+where a made-up device key or a user made the serve claim stop
+counting. Breaking the serving node's uid back to none fails it.
+
 **Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned

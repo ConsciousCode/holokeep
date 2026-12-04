@@ -28,6 +28,10 @@
 //! [[serve]]           # a service anchors may be served from
 //! name = "notes"
 //! socket = "/run/user/1000/notes.9p"
+//!
+//! [[user]]            # who a mesh user acts as on this machine
+//! key = "12D3KooW…"   # its root key, by peer ID
+//! as = "alice"        # one of the host's users, by name or uid
 //! ```
 
 use std::collections::BTreeMap;
@@ -88,6 +92,31 @@ pub struct Config {
     /// The services this node serves anchors from (see `served`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub serve: Vec<Service>,
+    /// Who mesh users act as on this machine, over what its accounts say
+    /// (see `runas`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user: Vec<User>,
+}
+
+/// Who a mesh user acts as on this machine: one of the host's users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct User {
+    /// The user's root key, by peer ID.
+    pub key: String,
+    /// One of the host's users, by login name or uid.
+    #[serde(rename = "as")]
+    pub runs_as: String,
+}
+
+impl crate::runas::Said for User {
+    fn key(&self) -> Option<crate::model::Link> {
+        crate::keys::from_peer_id(&self.key)
+    }
+
+    fn runs_as(&self) -> &str {
+        &self.runs_as
+    }
 }
 
 /// A service anchors are served from: a socket speaking 9P2000.L, which
@@ -388,6 +417,18 @@ impl Config {
                 return Err(format!("[[serve]]: each service needs a name of its own, not {:?}", service.name));
             }
         }
+        let mut keys = std::collections::HashSet::new();
+        for user in &config.user {
+            let Some(key) = crate::keys::from_peer_id(&user.key) else {
+                return Err(format!("[[user]]: {:?} isn't a key's peer ID", user.key));
+            };
+            if !keys.insert(crate::cid::CidRef::to_bytes(&key)) {
+                return Err(format!("[[user]]: {} is said twice", user.key));
+            }
+            if user.runs_as.is_empty() {
+                return Err(format!("[[user]]: {} acts as no one: say `as`", user.key));
+            }
+        }
         Ok(config)
     }
 
@@ -421,6 +462,7 @@ impl Config {
             (self.volume.keys().all(|name| name == DEFAULT_VOLUME), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
             (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n"),
+            (self.user.is_empty(), "# [[user]]             # who a mesh user acts as here, over what accounts say; anyone else is nobody\n# key = \"12D3KooW...\" # its root key, by peer ID\n# as = \"alice\"        # one of this machine's users, by name or uid; root only in a repo root owns\n"),
         ];
         for (_, example) in examples.into_iter().filter(|(unsaid, _)| *unsaid) {
             out.push('\n');

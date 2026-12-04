@@ -15,8 +15,9 @@
 //! user it runs as. What's sent is decoded first, and only what 9P2000.L
 //! asks of a filesystem goes on; and who's asking is said by the serving
 //! node, never the asker: `Tattach`'s `uname` is the user's root key,
-//! `n_uname` none, as they're no user of this machine, and `aname` the
-//! anchor. An empty message ends a session.
+//! `n_uname` the uid they act as on this machine (see `runas`), nobody's
+//! unless it knows them, and `aname` the anchor. An empty message ends a
+//! session.
 
 use std::collections::HashMap;
 use std::io;
@@ -31,7 +32,7 @@ use serde_bytes::ByteBuf;
 
 use crate::model::Link;
 use crate::ninep::client::libc_errno;
-use crate::ninep::{self, MSIZE, NOFID, NONUNAME, NOTAG, Rmsg, Tmsg};
+use crate::ninep::{self, MSIZE, NOFID, NOTAG, Rmsg, Tmsg};
 
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/holokeep/serve/1.0.0");
 
@@ -91,7 +92,7 @@ pub const fn writes(request: &Tmsg) -> bool {
 /// Only what's decoded goes, what changes anything only if the asker may
 /// write, and an attach is as this node says, for the user, of the
 /// anchor.
-pub fn rewritten(message: &[u8], user: Option<&Link>, anchor: &Link, may_write: bool) -> Result<Vec<u8>, i32> {
+pub fn rewritten(message: &[u8], user: Option<&Link>, anchor: &Link, may_write: bool, n_uname: impl FnOnce() -> u32) -> Result<Vec<u8>, i32> {
     let (tag, request) = Tmsg::decode(message).map_err(|_| libc_errno::EOPNOTSUPP)?;
     if !may_write && writes(&request) {
         return Err(libc_errno::EROFS);
@@ -103,7 +104,7 @@ pub fn rewritten(message: &[u8], user: Option<&Link>, anchor: &Link, may_write: 
             afid: NOFID,
             uname: user.map(|user| user.to_string().into_bytes()).unwrap_or_default(),
             aname: anchor.to_string().into_bytes(),
-            n_uname: NONUNAME,
+            n_uname: n_uname(),
         },
         request => request,
     };
@@ -227,39 +228,40 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ninep::NONUNAME;
 
     #[test]
     fn whats_relayed_is_said_as_the_serving_node_says() {
         let anchor: Link = crate::claim::anchor().expect("anchor");
         let user: Link = crate::claim::anchor().expect("a CID");
         let attach = Tmsg::Attach { fid: 1, afid: 7, uname: b"root".to_vec(), aname: b"/etc".to_vec(), n_uname: 0 }.encode(3).expect("encode");
-        let (tag, said) = Tmsg::decode(&rewritten(&attach, Some(&user), &anchor, true).expect("rewritten")).expect("decode");
+        let (tag, said) = Tmsg::decode(&rewritten(&attach, Some(&user), &anchor, true, || 1001).expect("rewritten")).expect("decode");
         assert_eq!(tag, 3);
         assert_eq!(
             said,
-            Tmsg::Attach { fid: 1, afid: NOFID, uname: user.to_string().into_bytes(), aname: anchor.to_string().into_bytes(), n_uname: NONUNAME },
-            "no root, no other tree, no uid of this machine's"
+            Tmsg::Attach { fid: 1, afid: NOFID, uname: user.to_string().into_bytes(), aname: anchor.to_string().into_bytes(), n_uname: 1001 },
+            "no root, no other tree, and the uid they act as here"
         );
         let walk = Tmsg::Walk { fid: 1, newfid: 2, names: vec![b"a".to_vec()] }.encode(4).expect("encode");
-        assert_eq!(rewritten(&walk, Some(&user), &anchor, false).expect("rewritten"), walk, "the rest as it is");
+        assert_eq!(rewritten(&walk, Some(&user), &anchor, false, || NONUNAME).expect("rewritten"), walk, "the rest as it is");
         let version = Tmsg::Version { msize: 1, version: b"9P2000".to_vec() }.encode(NOTAG).expect("encode");
-        assert_eq!(rewritten(&version, None, &anchor, true), Err(libc_errno::EINVAL));
+        assert_eq!(rewritten(&version, None, &anchor, true, || NONUNAME), Err(libc_errno::EINVAL));
         // A message of a type it doesn't know, as an auth or a lock
         let mut unknown = Tmsg::Clunk { fid: 1 }.encode(5).expect("encode");
         if let Some(kind) = unknown.get_mut(4) {
             *kind = 102;
         }
-        assert_eq!(rewritten(&unknown, None, &anchor, true), Err(libc_errno::EOPNOTSUPP));
+        assert_eq!(rewritten(&unknown, None, &anchor, true, || NONUNAME), Err(libc_errno::EOPNOTSUPP));
         assert_eq!(tag_of(&error_for(&walk, 13)), 4);
         // Only a writer changes anything
         let write = Tmsg::Write { fid: 2, offset: 0, data: b"x".to_vec() }.encode(6).expect("encode");
-        assert_eq!(rewritten(&write, Some(&user), &anchor, false), Err(libc_errno::EROFS));
-        assert_eq!(rewritten(&write, Some(&user), &anchor, true).expect("rewritten"), write);
+        assert_eq!(rewritten(&write, Some(&user), &anchor, false, || NONUNAME), Err(libc_errno::EROFS));
+        assert_eq!(rewritten(&write, Some(&user), &anchor, true, || NONUNAME).expect("rewritten"), write);
         let reading = Tmsg::Lopen { fid: 2, flags: 0 }.encode(7).expect("encode");
-        assert!(rewritten(&reading, Some(&user), &anchor, false).is_ok());
+        assert!(rewritten(&reading, Some(&user), &anchor, false, || NONUNAME).is_ok());
         for flags in [1, 2, 0o1000] {
             let opening = Tmsg::Lopen { fid: 2, flags }.encode(7).expect("encode");
-            assert_eq!(rewritten(&opening, Some(&user), &anchor, false), Err(libc_errno::EROFS), "{flags:o}");
+            assert_eq!(rewritten(&opening, Some(&user), &anchor, false, || NONUNAME), Err(libc_errno::EROFS), "{flags:o}");
         }
     }
 }

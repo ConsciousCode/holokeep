@@ -40,6 +40,7 @@ pub mod mount;
 pub mod mounts;
 pub mod model;
 pub mod ninep;
+pub mod runas;
 pub mod running;
 pub mod served;
 pub mod store;
