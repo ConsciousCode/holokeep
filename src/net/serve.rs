@@ -154,10 +154,15 @@ impl Sessions {
 
     /// Open a session on a service for a user, of an anchor, connected to
     /// as this process's user, if it's fit to be.
+    ///
+    /// A service this node's config doesn't have, or isn't fit to say, is
+    /// refused as a connection is, so the asker can tell it from not being
+    /// let in; one that isn't running isn't connected. Why is in this
+    /// node's log.
     pub fn start(&mut self, peer: PeerId, session: u64, of: (Vec<u8>, Vec<u8>), repo: &Path, service: &str) -> Result<(), i32> {
         let service = crate::served::service(repo, service).map_err(|e| {
             eprintln!("serving {peer}: {e}");
-            libc_errno::EACCES
+            libc_errno::ECONNREFUSED
         })?;
         let mut stream = crate::served::connect_raw(&service).map_err(|e| {
             eprintln!("serving {peer}: {e}");

@@ -1079,8 +1079,9 @@ impl Relays {
                 let Some(relay) = self.open.get(&session) else {
                     return;
                 };
+                // Not connected to the serving node, so there's no way to it
                 if node.ask_served(&relay.peer, session, &relay.anchor, &relay.service, message.clone()).is_err() {
-                    let _ = relay.answers.send(super::serve::error_for(&message, crate::ninep::client::libc_errno::ENOTCONN));
+                    let _ = relay.answers.send(super::serve::error_for(&message, crate::ninep::client::libc_errno::EHOSTUNREACH));
                 }
             },
             Relayed::Closed(session) => {

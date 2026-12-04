@@ -56,9 +56,16 @@ impl Node {
                     Event::Served { session, message: answer }
                 }))
             },
-            // What it was is answered, so whoever asked isn't left waiting
-            request_response::Event::OutboundFailure { request_id, .. } => {
-                Ok(self.asking_served.remove(&request_id).map(|(session, message)| Event::Served { session, message: error_for(&message, libc_errno::ENOTCONN) }))
+            // What it was is answered, so whoever asked isn't left waiting,
+            // with why: no answer in time, a node too old to serve, or the
+            // way to it gone
+            request_response::Event::OutboundFailure { request_id, error, .. } => {
+                let errno = match error {
+                    request_response::OutboundFailure::Timeout => libc_errno::ETIMEDOUT,
+                    request_response::OutboundFailure::UnsupportedProtocols => libc_errno::EPROTONOSUPPORT,
+                    _ => libc_errno::EHOSTUNREACH,
+                };
+                Ok(self.asking_served.remove(&request_id).map(|(session, message)| Event::Served { session, message: error_for(&message, errno) }))
             },
             _ => Ok(None),
         }

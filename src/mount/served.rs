@@ -7,7 +7,9 @@
 //! cached, so what's seen is what the server says now. The mount speaks
 //! to the service itself, as the user it runs as: no one else's
 //! credentials are ever used to reach it. A connection that's gone is made
-//! again on the next request; meanwhile what's served fails `ENOTCONN`.
+//! again on the next request; meanwhile what's served fails `ENOTCONN`. A
+//! service this node doesn't have, or whose config isn't fit to say it,
+//! is refused, `ECONNREFUSED`, as a serving node refuses one.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -130,7 +132,7 @@ impl Servers {
         let client = connected.map_err(|e| {
             eprintln!("serving: {e}");
             match e {
-                crate::served::Error::Unfit(_) | crate::served::Error::Unknown(_) | crate::served::Error::Config(_) => Errno::EACCES,
+                crate::served::Error::Unfit(_) | crate::served::Error::Unknown(_) | crate::served::Error::Config(_) => Errno::ECONNREFUSED,
                 crate::served::Error::Io(..) => Errno::ENOTCONN,
             }
         })?;

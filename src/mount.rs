@@ -1696,8 +1696,8 @@ mod tests {
         // A service this node hasn't got
         Catalog::open_repo(&repo).expect("catalog").serve_anchor(&anchor, b"me", "absent", false).expect("serve");
         let top = ino(&soup, &format!("anchors/{anchor}")).expect("a directory, without asking").ino.0;
-        assert_eq!(soup.list(top).map(|_| ()), Err(Errno::EACCES));
-        assert_eq!(soup.attr(top).map(|_| ()), Err(Errno::EACCES));
+        assert_eq!(soup.list(top).map(|_| ()), Err(Errno::ECONNREFUSED));
+        assert_eq!(soup.attr(top).map(|_| ()), Err(Errno::ECONNREFUSED));
         assert!(shared.lock().attached.is_empty(), "nothing connected to for either");
     }
 

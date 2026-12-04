@@ -59,9 +59,12 @@ pub mod libc_errno {
     pub const EROFS: i32 = 30;
     pub const ENOTEMPTY: i32 = 39;
     pub const EPROTO: i32 = 71;
+    pub const EPROTONOSUPPORT: i32 = 93;
     pub const EOPNOTSUPP: i32 = 95;
     pub const ENOTCONN: i32 = 107;
     pub const ETIMEDOUT: i32 = 110;
+    pub const ECONNREFUSED: i32 = 111;
+    pub const EHOSTUNREACH: i32 = 113;
 }
 
 impl Client {

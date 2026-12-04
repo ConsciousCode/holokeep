@@ -201,18 +201,23 @@ scenario_served() {
 scenario_shell() {
     local anchor user two_peer args out code
     user=$(on one hk whoami | sed -n 's/^user	//p')
+    [ "$(sh_on two 'stat -c %a ~/.holokeep')" = 700 ] || fail "two's repo wasn't made its owner's alone"
     sh_on two 'groupadd crew && useradd -m -s /bin/sh -G crew dana'
-    sh_on two 'cp ~/.holokeep/config.toml /tmp/config.shell && printf "[[serve]]\nname = \"shell\"\nshell = true\n" >> ~/.holokeep/config.toml && chmod 644 ~/.holokeep/config.toml'
-    args=$(node_args two)
-    node_down two
-    # shellcheck disable=SC2086
-    node_up two $args
     anchor=$(on two hk anchor new)
     on two hk serve add "$anchor" shell >/dev/null
     two_peer=$(on two hk node id)
     wait_for "one to hear two serves its shell" sh_on one "hk serve show $anchor | grep -q '^node	$two_peer'"
+    ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one had a shell of two, whose config serves none"
+    grep -q "serves no \"shell\"" <<<"$out" || fail "one wasn't told two serves no shell: $out"
+    # Group-writable, but in a repo no one else may enter
+    sh_on two 'cp ~/.holokeep/config.toml /tmp/config.shell && printf "[[serve]]\nname = \"shell\"\nshell = true\n" >> ~/.holokeep/config.toml && chmod 664 ~/.holokeep/config.toml'
+    args=$(node_args two)
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args
+    wait_for "one to be refused a shell on two, as nobody" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'isn.t connected'"
     ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one's user had a shell on two as nobody"
-    grep -q "no shell there" <<<"$out" || fail "one's user wasn't refused a shell on two, as nobody: $out"
+    grep -q "gives you no shell" <<<"$out" || fail "one's user wasn't refused a shell on two, as nobody: $out"
     sh_on two "printf '[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"
     out=$(on one hk shell "$anchor" 'id -un; id -Gn; pwd; hostname') || fail "one couldn't run a command on two's shell"
     [ "$out" = "$(printf 'dana\ndana crew\n/home/dana\ntwo')" ] || fail "the command didn't run as dana on two: $out"
@@ -223,8 +228,13 @@ scenario_shell() {
     grep -q "/dev/pts/" <<<"$out" || fail "the shell on two had no terminal: $out"
     [ "$(listing one "/soup/anchors/$anchor")" = clone ] || fail "one's mount doesn't show two's shell, nor only its clone"
     [ "$(on two hk shell "$anchor" id -un)" = root ] || fail "root on two isn't root in its own shell"
-    on two hk serve rm "$anchor" >/dev/null
     sh_on two 'cp /tmp/config.shell ~/.holokeep/config.toml'
+    node_down two
+    ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one had a shell of two, which is down"
+    grep -q "isn't connected" <<<"$out" || fail "one wasn't told two isn't connected: $out"
+    # shellcheck disable=SC2086
+    node_up two $args
+    on two hk serve rm "$anchor" >/dev/null
 }
 
 # Taking turns at one file, each sees the other's edit, and writing something

@@ -183,7 +183,7 @@ itself waits only 10 s).
 
 The serving node answers with `EACCES` (access denied) unless all of the following hold:
 the anchor belongs to the node's own account; the anchor's `serve` claim names this node
-and the service; the service is in the node's configuration; and the asker is one of:
+and the service; and the asker is one of:
 
 - a machine hosting the anchor's owner (a machine belonging to that user, as for anything
   of theirs; see [[Sharing]]), which may do anything; or
@@ -209,6 +209,17 @@ attributes) is answered with `EROFS` (read-only filesystem).
   several users share one server, which tells them apart by `uname`.
 - A session ends when the asker says so, when the asker disconnects, or when the service
   hangs up. Any requests still waiting are answered with `ENOTCONN`.
+
+Other answers say what went wrong, so the asker can say it too, and the mount shows the
+same errors:
+
+| Error             | Meaning                                                                 |
+| ----------------- | ----------------------------------------------------------------------- |
+| `ECONNREFUSED`    | The serving node has no such service, or its configuration isn't fit to say what's served (see [[#Services]]); its log says which. |
+| `ENOTCONN`        | The service isn't running, or hung up.                                  |
+| `EHOSTUNREACH`    | The asker's node isn't connected to the serving node.                   |
+| `EPROTONOSUPPORT` | The serving node is too old to serve anchors.                           |
+| `ETIMEDOUT`       | No answer within 30 s.                                                  |
 
 A `serve` claim is shared with guests in the same way as an anchor's sets: a claim that
 counts in a view the guests may read reaches their machines, so their mounts also show
@@ -305,7 +316,9 @@ otherwise through this node's `serve.sock`. With no command, and a terminal on b
 and stdout, it asks for a terminal of the local one's type and size, puts the local one
 in raw mode while the shell runs, and passes size changes on (looked at every 250 ms).
 Given a command, it asks for no terminal, as ssh does. When its stdin ends it sends `^D`.
-It exits as the shell did: its exit code, or 128 plus the signal that killed it.
+It exits as the shell did: its exit code, or 128 plus the signal that killed it. When it
+gets no shell, it names the machine serving the anchor (by its device name) and says why,
+from the errors in [[#Who is allowed]].
 
 ## Privilege
 

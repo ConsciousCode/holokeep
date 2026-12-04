@@ -1821,23 +1821,48 @@ fn shell(dir: &Path, anchor: &Link, command: &[String]) -> anyhow::Result<()> {
     let repo = open_repo(Some(dir.to_path_buf()))?;
     let serving = repo.serving(anchor)?.with_context(|| format!("{anchor} isn't served: `hk serve add {anchor} <service>` on the machine to serve its shell"))?;
     let user = repo.user()?.or_else(|| repo.signer().map(holokeep::keys::Key::id));
-    drop(repo);
     let me = holokeep::net::mesh::node_key(dir)?.public().to_peer_id();
-    let client = if serving.node() == me.to_bytes().as_slice() {
-        holokeep::served::service(dir, serving.service()).and_then(|service| holokeep::served::connect(&service))
+    let node = multibase::Base::Base58Btc.encode(serving.node());
+    let here = serving.node() == me.to_bytes().as_slice();
+    let machine = if here { "this machine".to_owned() } else { machine_called(&repo, &node)? };
+    drop(repo);
+    let service = serving.service();
+    let client = if here {
+        holokeep::served::service(dir, service).and_then(|service| holokeep::served::connect(&service)).with_context(|| format!("this machine serves {anchor}, but not as {service:?}"))?
     } else {
-        holokeep::served::connect_relay(dir, anchor, serving.service(), &multibase::Base::Base58Btc.encode(serving.node()))
-    }
-    .context("reaching the shell")?;
+        holokeep::served::connect_relay(dir, anchor, service, &node).context("reaching this machine's node, which reaches the others")?
+    };
     let client = std::sync::Arc::new(client);
     let uname = user.map(|user| user.to_string()).unwrap_or_default();
-    let (root, _) = client
-        .attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw())
-        .context("no shell there: you act as nobody on that machine, or no one it can become, or its grants on the anchor don't let you write it")?;
+    let (root, _) = client.attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw()).map_err(|e| unshelled(e, &machine, anchor, service))?;
     let command = (!command.is_empty()).then(|| command.join(" "));
     let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
     let _ = SHELL_ENDED.set(ended);
     Ok(())
+}
+
+/// What a machine of the mesh is called, by its node's peer ID: the name
+/// its device certificate gives, else the peer ID.
+#[cfg(feature = "net")]
+fn machine_called(repo: &holokeep::store::Catalog, node: &str) -> anyhow::Result<String> {
+    let key = holokeep::keys::from_peer_id(node);
+    Ok(repo.device_names()?.into_iter().find(|(named, _)| Some(named) == key.as_ref()).map_or_else(|| node.to_owned(), |(_, name)| name))
+}
+
+/// Why a machine gave no shell, as its answer to the attach says.
+#[cfg(feature = "net")]
+fn unshelled(e: io::Error, machine: &str, anchor: &Link, service: &str) -> anyhow::Error {
+    use holokeep::ninep::client::libc_errno::{EACCES, ECONNREFUSED, EHOSTUNREACH, ENOTCONN, EPROTONOSUPPORT, ETIMEDOUT};
+    let why = match e.raw_os_error() {
+        Some(EACCES) => format!("{machine} gives you no shell: you act as nobody there, or as no one it can become, or grants on {anchor} don't let you write it"),
+        Some(ECONNREFUSED) => format!("{machine} serves no {service:?}: its config.toml has no `[[serve]]` of that name, or isn't fit to say what's served (its node's log says why)"),
+        Some(ENOTCONN) => format!("{machine}'s {service:?} isn't running"),
+        Some(EHOSTUNREACH) => format!("{machine} isn't connected to this machine (see `hk node peers`)"),
+        Some(EPROTONOSUPPORT) => format!("{machine}'s node is too old to serve anchors"),
+        Some(ETIMEDOUT) => format!("{machine} didn't answer in time"),
+        _ => format!("no shell from {machine}"),
+    };
+    anyhow::Error::new(e).context(why)
 }
 
 /// Have a running node take up changes to its mesh, saying if it has to
