@@ -29,7 +29,6 @@ fn needs(words: &[String]) -> (Vec<Link>, Vec<Link>) {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let parse = |words: &[&str]| words.iter().filter_map(|word| word.parse().ok()).collect::<Vec<Link>>();
     match words.as_slice() {
-        ["keep", "add", "--shallow", rest @ ..] => (Vec::new(), parse(rest)),
         ["keep", "add", rest @ ..] => (parse(rest), Vec::new()),
         ["anchor", "set", "--lazy", ..] => (Vec::new(), Vec::new()),
         ["anchor", "set", _, cid] => (parse(&[cid]), Vec::new()),

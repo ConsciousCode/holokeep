@@ -7,7 +7,7 @@ status: accepted
 supersedes: "step 2 of balance-by-local-events (wanted copies stored per block)"
 links: [refcounts-over-dag-walks, balance-by-local-events, anchors, history-is-a-reference, placement-units, fewer-moving-parts, collection]
 from: 2026-12-01-trim-scans
-modified: 2026-12-02
+modified: 2026-12-03
 metadata:
   type: project
 ---
@@ -123,11 +123,23 @@ claims either, you'd need CRDT magic."
    [[history-is-a-reference]], not this decision: the README said a
    watched path's old versions were collected after the grace period.
 
+**Keeps and anchors, as the user put it (2026-12-03).** "keeps act as a
+more explicit way to mark a file as kept than putting it under an anchor
+which is explicitly mutable … a keep has no set option so that's not its
+purpose. It would also help a lot with the massive increase in anchors."
+
+**Frontiers removed (2026-12-03).** A keep's `beyond` never bounded
+holding, only what had to be here to keep. The user: "I'm wary of
+`beyond` as a concept because it seems like the kind of thing you set 4
+years ago and forget about by the time you realize you needed a version
+from 2 years ago. It's not quite against the rule about only letting go
+of history explicitly, but it's also a footgun in that area. I would
+just remove it for now." So `beyond`, `hk keep add --shallow` and the
+`keep_beyond` table are gone (SCHEMA 17); a keep that carries one no
+longer parses, and a repo holding one is refused till it's let go of
+with an older build (ender had none).
+
 **Open.**
-- A keep's `beyond` frontier says where its reach stops, but neither the
-  old walk nor `kept_reach` honours it for holding: what's beyond and
-  here is held. It governs only what must be here to keep. Whether it
-  should bound holding is the user's call.
 - What holds an archived subtree once its anchors are elided: a keep.
 - Shared anchors and views, to be revisited: membership over the union
   of histories meanwhile.

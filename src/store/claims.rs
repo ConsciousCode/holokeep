@@ -497,15 +497,7 @@ const SCHEMA: &str =
              into_ INTEGER NOT NULL REFERENCES multihashes (id),
              into_prefix BLOB NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS group_claims_into ON group_claims (into_);
-         -- Where a keep's reach stops, if it does short of all its targets
-         -- link to.
-         CREATE TABLE IF NOT EXISTS keep_beyond (
-             claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
-             target INTEGER NOT NULL REFERENCES multihashes (id),
-             prefix BLOB NOT NULL,
-             PRIMARY KEY (claim, target, prefix)
-         ) WITHOUT ROWID;";
+         CREATE INDEX IF NOT EXISTS group_claims_into ON group_claims (into_);";
 
 /// One of a key's signs, as a chain has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -601,6 +593,15 @@ impl ClaimStore {
             Ok(state.lock().ok().and_then(|viewing| viewing.clone()))
         })?;
         db.conn().execute_batch(SCHEMA)?;
+        // From when a keep could stop short of what its targets link to, at
+        // a frontier, which this build no longer reads
+        if db.conn().prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'keep_beyond'")?.exists([])? {
+            let bounded: i64 = db.conn().query_row("SELECT count(DISTINCT claim) FROM keep_beyond", [], |row| row.get(0))?;
+            if bounded > 0 {
+                return Err(Error::Invalid { store: NAME, reason: format!("keeps that stop at a frontier ({bounded}), which this build no longer reads: `hk keep rm` them with the build that made them, then keep them again whole") });
+            }
+            db.conn().execute_batch("DROP TABLE keep_beyond")?;
+        }
         // From when a repo had one user, in a table, and authorized keys
         // weren't anyone's in particular
         let single: Option<Id> = if db.conn().prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'users'")?.exists([])? {
@@ -1131,18 +1132,11 @@ impl ClaimStore {
         self.tombstoned(claim.multihash())
     }
 
-    fn beyond(&self, id: Id) -> Result<Vec<Link>> {
-        let mut stmt = self.db.conn().prepare_cached(
-            "SELECT b.prefix, m.multihash FROM keep_beyond b JOIN multihashes m ON m.id = b.target WHERE b.claim = ?1",
-        )?;
-        links(stmt.query_map([id], pair)?)
-    }
-
     /// The claim in a row, by its type.
     fn claim(&self, id: Id, kind: &str) -> Result<Claim> {
         match kind {
             "group" => self.group(id).map(Claim::Group),
-            "keep" => Keep::bounded(self.targets(id)?, self.beyond(id)?)
+            "keep" => Keep::new(self.targets(id)?)
                 .map(|keep| Claim::Keep(keep.again(self.keep_n(id).unwrap_or_default()).with_copies(self.keep_copies(id).unwrap_or_default())))
                 .ok_or_else(|| Error::Invalid { store: NAME, reason: "a keep with no targets".into() }),
             "set" => self.set(id).map(Claim::Set),
@@ -1818,13 +1812,6 @@ impl ClaimStore {
         {
             conn.prepare_cached("INSERT INTO keep_copies (claim, copies) VALUES (?1, ?2)")?
                 .execute(params![row, i64::try_from(copies).unwrap_or(i64::MAX)])?;
-        }
-        if let Claim::Keep(keep) = claim {
-            let mut stmt = conn.prepare_cached("INSERT OR IGNORE INTO keep_beyond (claim, target, prefix) VALUES (?1, ?2, ?3)")?;
-            for beyond in keep.beyond() {
-                let (prefix, multihash) = split(beyond)?;
-                stmt.execute(params![row, self.db.intern(multihash.as_ref())?, prefix])?;
-            }
         }
         Ok(())
     }

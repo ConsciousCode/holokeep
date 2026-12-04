@@ -325,6 +325,10 @@ enum NodeCommand {
     /// How the running node is: connected members, blocks, and the
     /// trickle's pace
     Status,
+    /// This build's version, then the node and mounts running for the
+    /// repo, and whether each runs this same build, or one that's been
+    /// replaced since it started, as by an install, and wants restarting
+    Version,
     /// How far each connected member's clock is from this machine's, and
     /// the round trip it was measured over: advisory, as nothing's judged
     /// by it
@@ -625,10 +629,6 @@ enum KeepCommand {
     Add {
         #[arg(required = true)]
         cids: Vec<Link>,
-        /// Keep as much as can be had, stopping where blocks can't: the
-        /// keep's frontier, for DAGs too large to hold
-        #[arg(long)]
-        shallow: bool,
         /// How many failures it should take to lose what this is the
         /// nearest keep of, anchors under it that no keep of their own
         /// targets among them, rather than the copies the mesh runs with: 1
@@ -981,8 +981,8 @@ enum AnchorCommand {
         anchor: Link,
         cid: Link,
         /// Fetch none of it now: what isn't here is fetched as it's read,
-        /// through `hk mount`. Like `keep --shallow`, what a keep of the
-        /// anchor reaches may then not all be here
+        /// through `hk mount`, so what the anchor holds may then not all
+        /// be here
         #[arg(long)]
         lazy: bool,
     },
@@ -1203,6 +1203,33 @@ fn main() {
         }
         eprintln!("Error: {e:#}");
         std::process::exit(1);
+    }
+}
+
+/// What `hk node version` says: this build, then each node and mount
+/// running for the repo, and which build it runs.
+#[cfg(feature = "net")]
+fn running(repo: &Path) {
+    use holokeep::running::{Build, Role};
+    out!("this\t{}", VERSION.as_str());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let found = holokeep::running::for_repo(repo, home.as_deref());
+    if !found.iter().any(|running| running.role == Role::Node) {
+        out!("node\tnot running");
+    }
+    let now = holokeep::health::now();
+    for running in found {
+        let role = match &running.role {
+            Role::Node => "node".to_owned(),
+            Role::Mount(args) => format!("mount {}", args.join(" ")),
+        };
+        let started = running.started.map_or_else(|| "started when, unknown".to_owned(), |at| format!("started {}", holokeep::health::ago(at, now)));
+        let build = match &running.build {
+            Build::This => "this build".to_owned(),
+            Build::Replaced => "a build replaced since it started: restart it".to_owned(),
+            Build::Other(path) => format!("another build, {}", path.display()),
+        };
+        out!("{role}\tpid {}\t{started}\t{build}", running.pid);
     }
 }
 
@@ -1449,9 +1476,8 @@ fn tag_words(command: TagCommand) -> Vec<String> {
 fn keep_words(command: KeepCommand) -> Vec<String> {
     let cids = |cids: Vec<Link>| cids.into_iter().map(|cid| cid.to_string());
     match command {
-        KeepCommand::Add { cids: list, shallow, copies } => ["keep", "add"]
+        KeepCommand::Add { cids: list, copies } => ["keep", "add"]
             .into_iter()
-            .chain(shallow.then_some("--shallow"))
             .map(str::to_owned)
             .chain(copies.map(|copies| format!("--copies={copies}")))
             .chain(cids(list))
@@ -2444,6 +2470,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
             }
         },
         NodeCommand::Peers => peers(place)?,
+        NodeCommand::Version => running(dir),
         NodeCommand::Grant { command } => grant(place, command)?,
     }
     Ok(())
@@ -3075,21 +3102,21 @@ fn git_import(repo: Option<PathBuf>, git: &Path, no_keep: bool) -> anyhow::Resul
             Ok(())
         })?;
         // What's linked to but isn't anywhere here, as a submodule's
-        // commits: where the keeps' reach stops
-        let mut beyond = Vec::new();
+        // commits
+        let mut elsewhere = 0usize;
         for (bytes, link) in &linked {
             if !imported.contains(bytes) && repo.get_block(link)?.is_none() {
-                beyond.push(link.clone());
+                elsewhere = elsewhere.saturating_add(1);
             }
         }
         let mut kept: HashSet<Vec<u8>> = HashSet::new();
         for (name, link) in &refs {
             if !no_keep && kept.insert(link.to_bytes()) {
-                repo.keep_short_of(link, &beyond)?;
+                repo.keep(link)?;
             }
             out!("{link} {name}");
         }
-        eprintln!("imported {count} objects{}", if beyond.is_empty() { String::new() } else { format!(", {} linked to from elsewhere", beyond.len()) });
+        eprintln!("imported {count} objects{}", if elsewhere == 0 { String::new() } else { format!(", {elsewhere} linked to from elsewhere") });
         // What came whole, as loose objects do, kept as deltas on the
         // version after it
         let deltas = repo.git_deltas()?;
@@ -3919,40 +3946,28 @@ fn tag_cid(name: &str) -> anyhow::Result<Link> {
 /// Make sure all of each DAG is here, fetching what isn't if the node's
 /// running: a keep is only added by a node holding everything it links
 /// to, so its copy outlives anything collecting it elsewhere meanwhile.
-/// Returns each DAG's frontier: what's still missing, if `shallow`.
-fn hold_all(dir: Option<&PathBuf>, repo: &Catalog, cids: &[Link], shallow: bool) -> anyhow::Result<Vec<Vec<Link>>> {
-    let mut frontiers = Vec::new();
+fn hold_all(dir: Option<&PathBuf>, repo: &Catalog, cids: &[Link]) -> anyhow::Result<()> {
     for cid in cids {
         if repo.missing_under(cid)?.is_empty() {
-            frontiers.push(Vec::new());
             continue;
         }
         fetch_first(dir, cid)?;
         let missing = repo.missing_under(cid)?;
         anyhow::ensure!(!missing.contains(cid), "{cid} isn't here or on any connected member");
-        // What's lost isn't to be waited for: it's as far as it can be kept
-        if !shallow && missing.iter().all(|block| repo.lost_at(block).is_ok_and(|at| at.is_some())) {
-            eprintln!("keeping {cid} short of {} blocks reported lost", missing.len());
-            frontiers.push(missing);
-            continue;
-        }
-        if shallow {
-            if !missing.is_empty() {
-                eprintln!("keeping {cid} short of {} blocks which couldn't be had", missing.len());
-            }
-            frontiers.push(missing);
+        // What's lost isn't to be waited for: it's kept as it is
+        if missing.iter().all(|block| repo.lost_at(block).is_ok_and(|at| at.is_some())) {
+            eprintln!("keeping {cid}, but {} blocks of it are reported lost", missing.len());
             continue;
         }
         if let Some(first) = missing.first() {
             anyhow::bail!(
                 "{} blocks under {cid} aren't here or on any connected member, {first} among them; a keep needs all of what it keeps{}",
                 missing.len(),
-                if cfg!(feature = "net") { " (is `hk node run` running? or keep it --shallow)" } else { " (or keep it --shallow)" },
+                if cfg!(feature = "net") { " (is `hk node run` running?)" } else { "" },
             );
         }
-        frontiers.push(Vec::new());
     }
-    Ok(frontiers)
+    Ok(())
 }
 
 fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> anyhow::Result<()> {
@@ -3986,7 +4001,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
         AnchorCommand::Set { anchor, cid, lazy } => {
             anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
             if !lazy {
-                hold_all(dir, &repo, std::slice::from_ref(&cid), false)?;
+                hold_all(dir, &repo, std::slice::from_ref(&cid))?;
             }
             let set = repo.batch(|repo| repo.set_anchor(&anchor, &cid))?;
             out!("{set}");
@@ -4291,11 +4306,11 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
 fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        KeepCommand::Add { cids, shallow, copies } => {
-            let frontiers = hold_all(dir, &repo, &cids, shallow)?;
+        KeepCommand::Add { cids, copies } => {
+            hold_all(dir, &repo, &cids)?;
             repo.batch(|repo| {
-                for (cid, beyond) in cids.iter().zip(&frontiers) {
-                    writeln!(out, "{}", repo.keep_as(cid, beyond, copies)?)?;
+                for cid in &cids {
+                    writeln!(out, "{}", repo.keep_as(cid, copies)?)?;
                 }
                 anyhow::Ok(())
             })?;

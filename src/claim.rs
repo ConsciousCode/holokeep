@@ -55,17 +55,12 @@ pub struct Tomb {
     target: Vec<Link>,
 }
 
-/// "Keep the targets, and what they link to", short of what's `beyond`.
-///
-/// `beyond` is the frontier where its reach stops, for DAGs too large to
-/// hold, left out when empty. What's added is kept unless said otherwise;
-/// what nothing kept links to is, in time, collectable.
+/// "Keep the targets, and all they link to." What's added is kept unless
+/// said otherwise; what nothing holds is, in time, collectable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keep {
     /// Sorted by CID bytes and distinct.
     target: Vec<Link>,
-    /// Sorted by CID bytes and distinct.
-    beyond: Vec<Link>,
     /// Which time the targets are kept, from 0, left out when 0: keeping
     /// them again once a keep's been tombed takes a new claim, since a
     /// tomb is forever.
@@ -284,13 +279,8 @@ impl Group {
 impl Keep {
     /// A keep of the targets, if there are any.
     pub fn new(target: impl IntoIterator<Item = Link>) -> Option<Self> {
-        Self::bounded(target, [])
-    }
-
-    /// A keep of the targets short of a frontier, if there are any.
-    pub fn bounded(target: impl IntoIterator<Item = Link>, beyond: impl IntoIterator<Item = Link>) -> Option<Self> {
         let target = set(target);
-        (!target.is_empty()).then_some(Self { target, beyond: set(beyond), n: 0, copies: None })
+        (!target.is_empty()).then_some(Self { target, n: 0, copies: None })
     }
 
     /// The same keep, but the `n`th time.
@@ -313,9 +303,6 @@ impl Keep {
     pub const fn copies(&self) -> Option<u64> { self.copies }
 
     pub fn target(&self) -> &[Link] { &self.target }
-
-    /// Where the keep's reach stops: what's linked to but not kept.
-    pub fn beyond(&self) -> &[Link] { &self.beyond }
 }
 
 impl Set {
@@ -715,9 +702,6 @@ impl Claim {
             Self::Group(group) => ("group", BTreeMap::from([("into".to_owned(), Ipld::Link(group.into.clone()))])),
             Self::Keep(keep) => {
                 let mut map = BTreeMap::new();
-                if !keep.beyond.is_empty() {
-                    map.insert("beyond".to_owned(), links(&keep.beyond));
-                }
                 if keep.n > 0 {
                     map.insert("n".to_owned(), Ipld::Integer(keep.n.into()));
                 }
@@ -812,11 +796,9 @@ impl Claim {
     }
 
     /// Whether the claim is dissolved: one target, and small enough to be
-    /// its own CID. A keep with a frontier never is, so a dissolved keep
-    /// is always of all of its target.
+    /// its own CID.
     pub fn dissolves(&self) -> bool {
-        let bounded = matches!(self, Self::Keep(keep) if !keep.beyond.is_empty());
-        !bounded && !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
+        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
     }
 
     /// The claim as a dag-cbor block: an identity block if it dissolves,
@@ -857,11 +839,6 @@ impl Claim {
                 Self::Group(Group::new(target.clone(), into)?)
             },
             "keep" => {
-                let beyond = match map.remove("beyond") {
-                    Some(Ipld::List(beyond)) if !beyond.is_empty() => link_list(beyond)?,
-                    Some(_) => return None,
-                    None => Vec::new(),
-                };
                 let n = match map.remove("n") {
                     Some(Ipld::Integer(n)) => u64::try_from(n).ok().filter(|&n| n > 0)?,
                     Some(_) => return None,
@@ -872,7 +849,7 @@ impl Claim {
                     Some(_) => return None,
                     None => None,
                 };
-                Self::Keep(Keep::bounded(target.clone(), beyond)?.again(n).with_copies(copies))
+                Self::Keep(Keep::new(target.clone())?.again(n).with_copies(copies))
             },
             "set" => {
                 let (Ipld::Link(value), Ipld::Integer(at)) = (map.remove("value")?, map.remove("at")?) else {
@@ -1322,23 +1299,16 @@ mod tests {
     }
 
     #[test]
-    fn frontiers_bound_keeps_and_never_dissolve() {
-        let keep = Keep::bounded([cid(b"a")], [cid(b"z"), cid(b"y"), cid(b"z")]).expect("keep");
-        assert_eq!(keep.beyond().len(), 2, "a set");
-        let bounded = Claim::Keep(keep);
-        assert!(!bounded.dissolves(), "a dissolved keep is of everything");
-        assert_eq!(bounded.cid().hashcode(), 0x12);
-        assert_eq!(Claim::parse(bounded.block().data()), Some(bounded));
-        // No frontier is no field, so it's the same claim as an unbounded keep
-        assert_eq!(Claim::Keep(Keep::bounded([cid(b"a")], []).expect("keep")).cid(), Claim::Keep(Keep::new([cid(b"a")]).expect("keep")).cid());
-        // An empty frontier isn't canonical
-        let empty = dagcbor::to_vec(&Ipld::Map(BTreeMap::from([
-            ("beyond".to_owned(), Ipld::List(Vec::new())),
+    fn a_keep_with_a_frontier_is_no_claim() {
+        // As older builds made, stopping short of what's `beyond`: a keep
+        // holds all its target links to, so this one says what no keep can
+        let bounded = dagcbor::to_vec(&Ipld::Map(BTreeMap::from([
+            ("beyond".to_owned(), Ipld::List(vec![Ipld::Link(cid(b"z"))])),
             ("claim".to_owned(), Ipld::String("keep".into())),
             ("target".to_owned(), Ipld::List(vec![Ipld::Link(cid(b"a"))])),
         ])))
         .expect("encode");
-        assert_eq!(Claim::parse(&empty), None);
+        assert_eq!(Claim::parse(&bounded), None);
     }
 
     #[test]

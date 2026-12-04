@@ -14,6 +14,14 @@ part in the mesh. It runs the mesh networking on a single thread, which also
 holds the catalog's database (the node's index). Other `hk` commands ask the
 daemon, over a Unix socket in the repo, for anything that needs the network.
 
+An install puts a new `hk` where the old one was, but a daemon or mount
+started before it goes on running the old one. `hk node version` prints this
+build's version, then lists the daemon and each mount running for the repo,
+saying whether it runs this same build, another build (with its path), or a
+build that has been replaced since it started and so needs restarting. It
+finds them in `/proc` rather than asking them, so it works even for a daemon
+too old to answer.
+
 ## Transport
 
 Members communicate using libp2p (a peer-to-peer networking library) over
@@ -679,4 +687,4 @@ that delay:
 **Clients.** A member that a client connects to can forget that client
 immediately, whether or not it's connected, and no longer accepts it.
 
-Source: `src/net/node.rs`, `src/net/clock.rs`, `src/net/clients.rs`, `src/net/thin.rs`, `src/net/node/asks.rs`, `src/net/hosts.rs`, `src/net/grants.rs`, `src/net/mesh.rs`, `src/net/blocks.rs`, `src/net/structure.rs`, `src/net/daemon.rs`.
+Source: `src/net/node.rs`, `src/net/clock.rs`, `src/net/clients.rs`, `src/net/thin.rs`, `src/net/node/asks.rs`, `src/net/hosts.rs`, `src/net/grants.rs`, `src/net/mesh.rs`, `src/net/blocks.rs`, `src/net/structure.rs`, `src/net/daemon.rs`, `src/running.rs`.

@@ -53,9 +53,9 @@ Each object is checked against its name. The command then keeps whatever each re
 names (refs in `refs/` and `packed-refs`, and `HEAD`), with one keep per distinct
 object, and prints each ref's CID and name. With `--no-keep`, nothing is kept.
 
-Some objects may be linked to but not present, such as a submodule's commits. Each
-keep lists these in its `beyond` field (see [[Claims#Encoding]]), so that the keep
-doesn't wait for them.
+Some objects may be linked to but not present, such as a submodule's commits. The
+import doesn't wait for them; it says how many there were, and the keeps hold them
+too, should they ever arrive.
 
 ## Storage
 

@@ -473,9 +473,10 @@ Checklist:
   - [x] Superblocks: each volume carries, per node, its key and the mesh's sealed with the passphrase, the sealed root, the config, its volumes and members; `hk volume seal`, and `hk volume restore` as a fresh node or `--same-node` (the mesh suite's `superblock`: the keep and the file come back, and the same node is in the mesh again)
   - [x] Advertising what's let go of, so sightings of members connected since needn't expire
   - [x] How long a member may be away before its copies are made again elsewhere, as how long sightings last (`ttl` in `config.toml`; `hk node status` says it, checked in the mesh tests)
+  - [x] Which build the daemon and mounts run: `hk node version` says, of each, whether it's this build, another, or one replaced since it started, as by an install, so wanting a restart (found in `/proc`, so even an old daemon is; checked in the mesh tests by replacing a mount's binary under it)
   - [x] Trimming leaves of kept files: a file goes whole, or is split into blocks of its own once any leaf goes
   - [x] Holding what's kept: a keep is only added by a node holding all of what it keeps, fetching what isn't here first (`hk keep add`), so a keep added while what it keeps is being collected keeps a copy alive, and the trickle replicates it. Slippage then needs no timeout to be safe, only to be prompt
-  - [x] Frontiers: a keep's `beyond`, where its reach stops, for DAGs too large to hold (`hk keep add --shallow` keeps what can be had, with what couldn't as the frontier, rather than failing)
+  - [x] No frontiers: a keep holds all its targets link to, so nothing set years ago stops it holding a version later wanted; `beyond` and `hk keep add --shallow` are gone, and a repo with a keep that stopped at a frontier is refused till it's let go of (`a_repo_whose_keeps_stopped_at_frontiers_is_refused_till_theyre_let_go`)
   - [x] Collecting garbage: what nothing keeps, judged by backrefs, condemned and let go of after a week once every member's said it doesn't keep them (`hk node collect`; `hk node run --no-collect` to turn it off)
   - [x] Collecting top down: roots first, then what they leave unreferenced as of when they were condemned, structure too, in batches
   - [ ] Following frontiers exactly when answering for keeps, rather than counting what's beyond them as kept
@@ -598,7 +599,6 @@ $hk tag add <name> <cid>...         # tag blocks, with a Group claim
 $hk tag ls <cid>                    # a block's tags
 $hk tag find <name>                 # the blocks with a tag
 $hk keep add|rm <cid>...            # keep blocks and what they link to, or stop
-$hk keep add --shallow <cid>...     # keep as much as can be had, short of what can't
 $hk anchor new                      # an empty identity to hang claims on
 $hk anchor set <anchor> <cid>       # say what an anchor is now
 $hk anchor rm <anchor>              # let go of it: tomb its sets, and what only it holds goes
@@ -638,6 +638,7 @@ $hk node run [--listen <addr>] [--copies n]  # run in the mesh (default /ip4/0.0
                                     # trickling copies to members until it takes n failures to lose each
 $hk node peers                      # members, and which are connected
 $hk node status                     # connected members, blocks, the trickle's pace, free space
+$hk node version                    # whether the daemon and mounts run this build, or want restarting
 $hk node trim                       # let go now of every copy here the mesh can spare
 $hk node collect                    # condemn what nothing keeps, and let go of what's due
 $hk node audit [--copies n]         # have the running node audit every block now

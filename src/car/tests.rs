@@ -203,7 +203,7 @@ fn whats_said_of_a_dag_goes_with_it() {
     here.tag(&root, &tag).expect("tag");
     here.tag(&root, &other).expect("tag");
     here.untag(&root, &other).expect("untag");
-    here.keep_as(&root, &[], Some(1)).expect("keep");
+    here.keep_as(&root, Some(1)).expect("keep");
     let (plain, (car, exported)) = (export_bytes(&here, &root), export_claims(&here, &root, false));
     assert!(exported.claims > 0);
     assert!(car.starts_with(&plain), "the DAG as it always is, then the claims");

@@ -117,8 +117,22 @@ before this session: the README said a watched path's old versions are
 collected after the grace period, though nothing forgets history but
 `hk anchor forget`.
 
-**Open.** Whether a keep's `beyond` frontier should bound what it holds
-(neither the old walk nor the reach honours it). `shared_with_acting` and
+**Then, frontiers and versions.** The user, of keeps against anchors:
+"a keep has no set option so that's not its purpose", and of `beyond`:
+"the kind of thing you set 4 years ago and forget about … I would just
+remove it for now". So frontiers went: the field, `--shallow`, the
+`keep_beyond` table (SCHEMA 17, fixture 2026-12-03-no-frontiers), a repo
+still holding one refused till it's let go of (ender had none). The user
+had restarted, but `/proc/<pid>/exe` showed both processes on a deleted
+binary (the phase 3 install came after their 14:46 restart), which
+became `hk node version`: it finds this repo's node and mounts in `/proc`,
+so even an old daemon is found, and says whether each runs this build,
+another, or one replaced since it started; a `write_read` step checks it
+by replacing a second mount's binary under it. The logo episode swept
+into c0febd2 was untracked with `git rm --cached`, left on disk for its
+own session.
+
+**Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
 overlays in `work/`) wasn't looked into. Many short connections from

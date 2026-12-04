@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-01
+modified: 2026-12-03
 metadata:
   type: project
 ---
@@ -37,7 +37,8 @@ git and in the watch.
     [[anchors-are-the-keeps]], accepted: phase 1 (anchors held till
     tombed, `hk anchor rm`) and phase 2 (what each holder holds kept as
     rows, `kept_reach`/`kept_edges`, SCHEMA 16) and phase 3 (the docs
-    and help say anchors hold, keeps are the fixed form) done. `shared_with_acting` and
+    and help say anchors hold, keeps are the fixed form) done; keep
+    frontiers (`beyond`, `--shallow`) removed, SCHEMA 17. `shared_with_acting` and
     `reached_by_guest` still walk up the DAG.
   - `a_new_repo_keeps_half_the_room_on_its_filesystem_as_its_config_says`
     failed once (2026-12-02) and passed on rerun: a trespasser to hunt,
@@ -50,6 +51,8 @@ git and in the watch.
     the disk (the user's daemon). Which of its two asserts failed, and
     the numbers, weren't kept: next time, loop it alone and under the
     full suite and log free, stored and capacity at each step.
+  - `hk node version` says whether the node and mounts run this build
+    (2026-12-03): use it before assuming a restart took.
   - No commands for users: ender has a second (uid 2147484648) the user
     doesn't remember making; to add once the trim work's done.
   - Placement units ([[placement-units]]).

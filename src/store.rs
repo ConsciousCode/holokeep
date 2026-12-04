@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 16;
+pub const SCHEMA: i64 = 17;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -3208,28 +3208,22 @@ impl Catalog {
     /// Keep a block, and what it links to, with a claim of its own so it
     /// can be let go of alone. Returns the claim's CID.
     pub fn keep(&self, target: &Link) -> Result<Link> {
-        self.keep_short_of(target, &[])
+        self.keep_as(target, None)
     }
 
     /// Keep a block and what it links to, asking for `copies` failures to
     /// lose what this is the nearest keep of, rather than what the mesh
     /// runs with. Returns the keep's CID.
     pub fn keep_copies(&self, target: &Link, copies: usize) -> Result<Link> {
-        self.keep_as(target, &[], Some(u64::try_from(copies).unwrap_or(u64::MAX)))
+        self.keep_as(target, Some(u64::try_from(copies).unwrap_or(u64::MAX)))
     }
 
-    /// Keep a block and what it links to, short of a frontier: links the
-    /// keep's reach stops at. Returns the keep's CID.
-    pub fn keep_short_of(&self, target: &Link, beyond: &[Link]) -> Result<Link> {
-        self.keep_as(target, beyond, None)
-    }
-
-    /// Keep a block and what it links to, short of a frontier, asking for
-    /// `copies` failures to lose what this is the nearest keep of, if it
-    /// says. Returns the keep's CID.
-    pub fn keep_as(&self, target: &Link, beyond: &[Link], copies: Option<u64>) -> Result<Link> {
+    /// Keep a block and what it links to, asking for `copies` failures to
+    /// lose what this is the nearest keep of, if it says. Returns the
+    /// keep's CID.
+    pub fn keep_as(&self, target: &Link, copies: Option<u64>) -> Result<Link> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
-        let keep = crate::claim::Keep::bounded([target.clone()], beyond.iter().cloned()).ok_or(Error::NoClaims)?.with_copies(copies);
+        let keep = crate::claim::Keep::new([target.clone()]).ok_or(Error::NoClaims)?.with_copies(copies);
         // A tomb is forever, so keeping again once a keep's been tombed takes
         // the next time that hasn't been
         let mut n = 0u64;
@@ -3435,8 +3429,7 @@ impl Catalog {
     /// What isn't here of the DAG under a root: each block linked to,
     /// the root included, which isn't held or can't be read (a raw block,
     /// which links nothing, if it isn't placed: it's not read). What's
-    /// missing isn't walked into, so it's only the edge of what's here;
-    /// nor is what a keep walked through has beyond its frontier.
+    /// missing isn't walked into, so it's only the edge of what's here.
     ///
     /// A node only keeps what it holds all of: whatever else is
     /// collecting what a keep links to, the keeper's copy survives, and
@@ -3454,8 +3447,7 @@ impl Catalog {
 
     /// Visit each block of the DAG under a root once, the root included,
     /// as `missing_under` walks it: following anchors to what they are now
-    /// and keeps to what they target, short of their frontiers, and not
-    /// into what isn't here. Each comes with its size, if it's known (a
+    /// and keeps to what they target, and not into what isn't here. Each comes with its size, if it's known (a
     /// raw block's, as a link to it says), and whether it's here.
     pub fn walk_under(&self, root: &Link, visit: &mut Visit<'_>) -> Result<()> {
         let mut seen = std::collections::BTreeSet::new();
@@ -3491,7 +3483,6 @@ impl Catalog {
             if cid.codec() == crate::cid::DAG_CBOR_CODEC
                 && let Some(Claim::Keep(keep)) = Claim::parse(&data)
             {
-                seen.extend(keep.beyond().iter().map(Link::to_bytes));
                 queue.extend(keep.target().iter().cloned());
                 continue;
             }

@@ -323,7 +323,7 @@ from looking for anything.
   every time they're run. If the block isn't found, the error says that it's been
   reported lost.
 - **Keeping.** If the only blocks a DAG is missing are lost ones,
-  `hk keep add` keeps the DAG without them, as `--shallow` would, and says so.
+  `hk keep add` keeps the DAG anyway, and says so.
   A root that is itself lost can't be kept.
 - **Recovering.** A lost claim reaches members the same way any claim does:
   members that hold what it's about ask for the claim, others don't hear of it,

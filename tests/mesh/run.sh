@@ -145,6 +145,18 @@ scenario_write_read() {
     wait_for "one to measure two's clock" sh_on one "hk node clocks | grep -q '^$two_peer'"
     sh_on one 'hk node status' | grep -q '^clock	' || fail "one's status doesn't say how far its clock is"
     sh_on one 'hk node status' | grep -q '^ttl	7d$' || fail "one's status doesn't say how long sightings last"
+    # Each node and mount says whether it runs the build installed now:
+    # a mount whose binary is replaced under it, as by an install, wants
+    # restarting
+    sh_on one 'hk node version' | grep -q '^node	pid [0-9]*	started .*	this build$' || fail "one's node doesn't say it runs this build"
+    sh_on one 'mkdir -p /tmp/old /soup2 && cp /usr/local/bin/hk /tmp/old/hk'
+    podman exec -d "$run-one" sh -c 'exec /tmp/old/hk mount /soup2 >>/tmp/mount2.log 2>&1'
+    wait_for "one's second mount" sh_on one 'grep -q " /soup2 fuse" /proc/mounts'
+    sh_on one 'hk node version' | grep -q '^mount /soup2	.*	another build, /tmp/old/hk$' || fail "one doesn't say its second mount runs another build"
+    sh_on one 'cp /tmp/old/hk /tmp/old/hk.new && mv /tmp/old/hk.new /tmp/old/hk'
+    sh_on one 'hk node version' | grep -q '^mount /soup2	.*	a build replaced since it started: restart it$' || fail "one doesn't say its second mount's build was replaced"
+    sh_on one 'hk node version' | grep -q '^mount /soup	.*	this build$' || fail "one's first mount isn't this build"
+    sh_on one 'fusermount3 -u /soup2'
 }
 
 # An anchor two serves from a 9P server is read and written through one's

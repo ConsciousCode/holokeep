@@ -54,22 +54,16 @@ fn respond(catalog: &mut Catalog, words: &[&str]) -> Result<Vec<String>, String>
             out.push(format!("user\t{}", user.map_or_else(|| "-".to_owned(), crate::keys::peer_id)));
         },
         ["keep", "add", rest @ ..] => {
-            let (shallow, rest) = match rest {
-                ["--shallow", rest @ ..] => (true, rest),
-                rest => (false, rest),
-            };
             let cids = cids(rest)?;
-            let mut frontiers = Vec::new();
             for cid in &cids {
                 let missing = catalog.missing_under(cid).map_err(failed)?;
-                if missing.contains(cid) || (!shallow && !missing.is_empty()) {
-                    return Err(format!("{} blocks under {cid} aren't here; a keep needs all of what it keeps (or keep it --shallow)", missing.len()));
+                if !missing.is_empty() {
+                    return Err(format!("{} blocks under {cid} aren't here; a keep needs all of what it keeps", missing.len()));
                 }
-                frontiers.push(missing);
             }
             catalog.batch(|catalog| {
-                for (cid, beyond) in cids.iter().zip(&frontiers) {
-                    out.push(catalog.keep_short_of(cid, beyond)?.to_string());
+                for cid in &cids {
+                    out.push(catalog.keep(cid)?.to_string());
                 }
                 Ok::<_, Error>(())
             }).map_err(failed)?;
