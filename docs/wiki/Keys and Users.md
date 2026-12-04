@@ -146,6 +146,30 @@ administrator) may ask for anything. Others may fetch, keep and tag as their
 own accounts. What a host user fetches is fetched for that user's account, if
 the mesh serves it.
 
+Besides the host's users, a repo has internal accounts:
+
+- **A vault** for each host user (see [[Protected Meshes]]). It's made the
+  first time it's needed. A running node needs it straight away, to keep
+  published capabilities current, so any account whose node has run has one,
+  even if it has protected nothing. Its uid is the user's uid with the
+  top bit set (`0x8000_0000 | uid`), so uid 1000's vault is 2147484648. It
+  has a key and a secret in `accounts/`; the secret is also what
+  [[Capabilities]] are derived from.
+- **A friend's vault**, held here in a protected mesh, from 3221225472
+  (`0xC000_0000`) up. It's recognised by its mesh being protected, not by its
+  uid, because `hk node invite --account` may give any uid to an account
+  served for someone who isn't a user of the host.
+
+`hk account ls` lists every account, with:
+
+- its uid;
+- what it is;
+- the key the repo signs with for it;
+- its user;
+- the meshes it's in;
+- how many keeps count for it;
+- how much space what it holds takes here.
+
 ## Restoring a user
 
 `hk device restore` makes a repo a device of a user when there's no other
@@ -205,4 +229,4 @@ signed data that's shared (see [[Mesh#Users sharing a mesh]]). Which keys a
 claim counts under is still determined only by the users of the local
 accounts.
 
-Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`.
+Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`, `src/vault.rs` (`vault_of`, `FRIENDS`), `src/main.rs` (`accounts`).

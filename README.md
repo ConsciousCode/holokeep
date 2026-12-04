@@ -520,6 +520,7 @@ Checklist:
   - [x] No user until a mesh; the root sealed with a passphrase, in the mesh, so any node can invite or revoke
   - [x] Signatures by the batch, chained per device, so revoking cuts at a signature rather than a time and backdating is out (`hk device log`)
   - [x] Several users to a catalog, with the daemon acting for the host's users (`hk node run --shared`, `hk whoami`)
+  - [x] Listing a repo's accounts: the host's users, their vaults, accounts served for someone not on the host, and friends' vaults held in protected meshes, told by their mesh, with each one's keys, meshes, keeps and space (`hk account ls`, checked in the mesh tests' `accounts`, which fails if a friend's vault is told by its uid)
   - [x] A node in several meshes, each its own swarm, members and daemon, for one of the host's accounts (`--mesh`, `--account`, `hk node meshes`)
   - [x] Users sharing a mesh: one daemon serving several accounts, machines saying which users they host, proved by device keys, and each user's blocks only on the machines hosting them (`--account` on the main mesh, `/holokeep/hosts/1.0.0`)
   - [x] Each account's blocks its own: what it put here or keeps, served, audited and noticed only to its mesh
@@ -629,6 +630,7 @@ $hk protect add <cid>               # encrypt a DAG into this account's vault, w
 $hk protect restore <manifest>      # fetch, decrypt and keep a protected DAG
 $hk node meshes                     # the meshes this node is in, and whose each is (any node command takes --mesh)
 $hk whoami                          # the account this acts for: uid, device key, user
+$hk account ls                      # every account here: what it is, keys, meshes, keeps, space
 $hk device list                     # the user's root key, and each device, certified or revoked, and if forked
 $hk device log <peer-id>            # a device's chain of signs: CID, the one before, when, how many claims
 $hk device revoke <peer-id> [--until <sign-cid>|<secs>]  # revoke a device, with the passphrase; what it

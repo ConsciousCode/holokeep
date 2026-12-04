@@ -132,6 +132,18 @@ by replacing a second mount's binary under it. The logo episode swept
 into c0febd2 was untracked with `git rm --cached`, left on disk for its
 own session.
 
+**Then, users.** Ender's "second user" (uid 2147484648) was
+`vault_of(1000)`: the owner's own vault, made by the daemon's
+`keep_published` on 2026-11-21, with no keeps and nothing signed. The
+"live keep" an earlier summary gave it was inferred, never checked:
+log before you guess. The user picked `hk account ls` over account
+removal or mesh-user commands: every account, what it is, its keys,
+meshes, keeps and space. First cut told friends' vaults by uid ≥
+`FRIENDS`, which would have called the `shared` scenario's served
+account 4000000001 a friend's vault; they're told by their protected
+mesh now, and the new `accounts` scenario fails if they aren't
+(checked by breaking it).
+
 **Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned

@@ -74,6 +74,16 @@ pub const fn is_vault(uid: u32) -> bool {
     uid & 0xC000_0000 == 0x8000_0000
 }
 
+/// Whose vault an account is, if it's one: the uid it's the vault of.
+pub const fn vault_owner(uid: u32) -> Option<u32> {
+    if is_vault(uid) { Some(uid & 0x3FFF_FFFF) } else { None }
+}
+
+/// Where the internal accounts for friends' vaults, held here in
+/// protected meshes, start, unless one's already taken: a friend's vault
+/// is told by its mesh, since `--account` may name any uid.
+pub const FRIENDS: u32 = 0xC000_0000;
+
 /// One of the host's accounts' vault: its account, key and secret.
 pub struct Vault {
     uid: u32,
@@ -560,6 +570,15 @@ pub fn list(catalog: &mut Catalog, repo: &Path) -> Result<Vec<(Link, Link)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_vault_is_told_by_its_uid() {
+        assert_eq!(vault_owner(vault_of(1000)), Some(1000));
+        assert_eq!(vault_owner(2_147_484_648), Some(1000), "ender's, once taken for a second user");
+        assert_eq!(vault_owner(1000), None);
+        assert_eq!(vault_owner(FRIENDS), None, "a friend's vault isn't one of the host's users'");
+        assert_eq!(vault_owner(4_000_000_001), None, "nor is an account served for someone");
+    }
+
     use super::*;
     use crate::store::BlockIndex as _;
     use crate::testutil::Scratch;

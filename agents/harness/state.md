@@ -53,6 +53,10 @@ git and in the watch.
     full suite and log free, stored and capacity at each step.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
-  - No commands for users: ender has a second (uid 2147484648) the user
-    doesn't remember making; to add once the trim work's done.
+  - `hk account ls` lists a repo's accounts (2026-12-03). Ender's
+    "second user", uid 2147484648, is the owner's own vault
+    (`0x8000_0000 | 1000`, made 2026-11-21, as every daemon's
+    `keep_published` opens it): no keeps, nothing signed, so nothing
+    protected yet. The "live keep" said of it before was an
+    inference from `visible_to_others`'s cost, never checked.
   - Placement units ([[placement-units]]).

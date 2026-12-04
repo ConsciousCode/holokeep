@@ -123,6 +123,9 @@ enum Command {
     /// has, or anchors/<anchor>/…
     #[command(subcommand)]
     Fs(FsCommand),
+    /// The repo's accounts
+    #[command(subcommand)]
+    Account(AccountCommand),
     /// Print the account this acts for: the host's uid, the key the repo
     /// signs with for it, and its user, if it's in a mesh. In a repo
     /// another user owns, `hk keep` and `hk tag` act for an account of
@@ -619,6 +622,16 @@ enum LostCommand {
     },
     /// List what's reported lost and isn't here, and as of when, in seconds
     /// since the epoch. Whatever's turned up since isn't listed
+    Ls,
+}
+
+#[derive(Subcommand, Debug)]
+enum AccountCommand {
+    /// List the repo's accounts: the host's users it signs for, their
+    /// vaults, and friends' vaults it holds in protected meshes. For each,
+    /// its uid, what it is, the key the repo signs with for it, its user,
+    /// the meshes it's in, how many keeps of its count, and the space what
+    /// it holds takes here
     Ls,
 }
 
@@ -1463,6 +1476,74 @@ fn whoami(repo: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `hk account ls` says: a line for each of the repo's accounts.
+fn accounts(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let owner = std::fs::metadata(dir.join("blocks.db")).map(|meta| meta.uid()).with_context(|| format!("no repo at {}", dir.display()))?;
+    let names = host_users();
+    let name = |uid: u32| names.get(&uid).cloned().unwrap_or_else(|| format!("uid {uid}"));
+    let meshes = meshes_by_account(dir, owner)?;
+    let mut repo = open_repo(Some(dir.to_path_buf()))?;
+    let accounts = repo.claims().context("the repo has no claims")?.accounts()?;
+    out!("uid\twhat\tdevice\tuser\tmeshes\tkeeps\tused");
+    for account in accounts {
+        let in_meshes = meshes.get(&account.uid).map_or(&[][..], Vec::as_slice);
+        let what = match holokeep::vault::vault_owner(account.uid) {
+            _ if account.uid == owner => format!("{}, the repo's owner", name(account.uid)),
+            Some(uid) => format!("{}'s vault", name(uid)),
+            None if in_meshes.iter().any(|&(_, protected)| protected) => "a friend's vault, held here".to_owned(),
+            None => names.get(&account.uid).map_or_else(|| "served for someone not on this host".to_owned(), |name| format!("{name}, served")),
+        };
+        let key = |key: Option<&Link>| key.map_or_else(|| "-".to_owned(), holokeep::keys::peer_id);
+        let (keeps, used) = repo.viewing(account.uid, |repo| -> anyhow::Result<(usize, u64)> {
+            Ok((repo.claims().map(holokeep::store::ClaimStore::keeps).transpose()?.map_or(0, |keeps| keeps.len()), repo.used()?))
+        })??;
+        let meshes = if in_meshes.is_empty() { "-".to_owned() } else { in_meshes.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",") };
+        out!("{}\t{what}\t{}\t{}\t{meshes}\t{keeps}\t{}", account.uid, key(account.device.as_ref()), key(account.user.as_ref()), holokeep::health::bytes(used));
+    }
+    Ok(())
+}
+
+/// The host's users' names, by uid, from `/etc/passwd`.
+fn host_users() -> std::collections::HashMap<u32, String> {
+    std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines().filter_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let uid = fields.nth(1)?.parse().ok()?;
+        Some((uid, name.to_owned()))
+    }).collect()
+}
+
+/// The meshes an account is in, and whether each is protected.
+type InMeshes = std::collections::HashMap<u32, Vec<(String, bool)>>;
+
+/// The meshes each account is in, by uid: the main one is the owner's,
+/// and serves any others it's said to; each other mesh is one account's,
+/// a protected one a friend's vault's.
+#[cfg(feature = "net")]
+fn meshes_by_account(dir: &Path, owner: u32) -> anyhow::Result<InMeshes> {
+    use holokeep::net::{daemon, mesh};
+    let mut meshes = InMeshes::new();
+    let members = daemon::members(&mesh::Place::main(dir))?;
+    if mesh::swarm_key(dir)?.is_some() {
+        meshes.entry(owner).or_default().push((mesh::MAIN.to_owned(), false));
+        for uid in members.others()? {
+            meshes.entry(uid).or_default().push((mesh::MAIN.to_owned(), false));
+        }
+    }
+    for (name, uid) in members.meshes()? {
+        let protected = daemon::members(&mesh::Place::new(dir, &name))?.protected()?.is_some();
+        meshes.entry(uid).or_default().push((name, protected));
+    }
+    Ok(meshes)
+}
+
+#[cfg(not(feature = "net"))]
+#[allow(clippy::unnecessary_wraps, reason = "as the build with meshes, which can fail to read them")]
+fn meshes_by_account(_: &Path, _: u32) -> anyhow::Result<InMeshes> {
+    Ok(InMeshes::new())
+}
+
 fn tag_words(command: TagCommand) -> Vec<String> {
     let cids = |cids: Vec<Link>| cids.into_iter().map(|cid| cid.to_string());
     match command {
@@ -1650,6 +1731,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Watch(command) => watch(args.repo, command),
         Command::Overlay(command) => overlay(args.repo, command),
         Command::Whoami => whoami(args.repo),
+        Command::Account(AccountCommand::Ls) => accounts(&repo_dir(args.repo)?),
         Command::Protect(command) => protect(&repo_dir(args.repo)?, command),
         Command::Cap(command) => cap(args.repo, command),
         Command::Fs(command) => soup_fs(args.repo, command),
@@ -2216,7 +2298,7 @@ fn invite_friend(place: &holokeep::net::mesh::Place, peer: &str, vault: &str, qu
     let members = daemon::members(place)?;
     if members.account()?.is_none() {
         // The next internal account for a friend
-        let next = members.meshes()?.iter().map(|&(_, uid)| uid).filter(|&uid| uid >= FRIENDS).max().map_or(FRIENDS, |uid| uid.saturating_add(1));
+        let next = members.meshes()?.iter().map(|&(_, uid)| uid).filter(|&uid| uid >= holokeep::vault::FRIENDS).max().map_or(holokeep::vault::FRIENDS, |uid| uid.saturating_add(1));
         members.set_account(next)?;
         members.set_protected(quota)?;
         let repo = Catalog::open_repo(dir)?;
@@ -2252,10 +2334,6 @@ fn invite_friend(place: &holokeep::net::mesh::Place, peer: &str, vault: &str, qu
     out!("{}", mesh::Ticket { swarm_key: Some(swarm_key), client: false, inviter: me, members: list, user: None, protected: true, sealed, held, grants: None }.encode());
     Ok(())
 }
-
-/// Where the internal accounts for friends' vaults start.
-#[cfg(feature = "net")]
-const FRIENDS: u32 = 0xC000_0000;
 
 /// The account a mesh is for, by uid: the main one's owner's, unless
 /// it's said, and a new one's whoever's said, or the owner's, recorded.

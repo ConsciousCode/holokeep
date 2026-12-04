@@ -568,6 +568,22 @@ scenario_fork_merge() {
         || fail "no conflict beside page.md: $(listing one /soup/wiki | tr '\n' ' ')"
 }
 
+# The repo's accounts listed: one's own, the account it serves for ezra,
+# who isn't a user of its host, and on a machine of its own, a friend's
+# vault held in a protected mesh, told by its mesh and not its uid
+scenario_accounts() {
+    local accounts vault two_peer
+    accounts=$(on one hk account ls)
+    grep -q "^0	root, the repo's owner	.*	main	[0-9]*	" <<<"$accounts" || fail "one doesn't list its own account in the main mesh: $accounts"
+    grep -q "^4000000001	served for someone not on this host	.*	main	[0-9]*	" <<<"$accounts" || fail "one doesn't list ezra's account, served in the main mesh: $accounts"
+    machine keeper
+    two_peer=$(on two hk node id)
+    vault=$(on two hk protect id)
+    on keeper hk node invite "$two_peer" --mesh friends --protected --device "$vault" >/dev/null 2>&1 || fail "the keeper couldn't make a protected mesh"
+    accounts=$(on keeper hk account ls)
+    grep -q "^3221225472	a friend's vault, held here	.*	friends	0	" <<<"$accounts" || fail "the keeper doesn't list the friend's vault it holds: $accounts"
+}
+
 # Another user sharing the mesh's machines: one serves an account for them,
 # made as it invites their machine, which hosts only them; their copies go
 # to one, and neither user's blocks reach the other's machines
@@ -1116,7 +1132,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"
