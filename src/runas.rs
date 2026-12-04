@@ -24,7 +24,19 @@ use crate::store::{Account, Catalog};
 #[derive(Debug, Clone, Default)]
 pub struct Passwd {
     by_name: HashMap<String, u32>,
-    by_uid: HashMap<u32, String>,
+    by_uid: HashMap<u32, Login>,
+}
+
+/// What a login as one of the host's users takes, from passwd and group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+    pub shell: String,
+    /// The groups it's in besides its own, as `/etc/group` says.
+    pub groups: Vec<u32>,
 }
 
 /// The uid nobody has when passwd doesn't say.
@@ -40,17 +52,45 @@ impl Passwd {
     pub fn parse(text: &str) -> Self {
         let mut passwd = Self::default();
         for line in text.lines() {
-            let mut fields = line.split(':');
-            let (Some(name), Some(uid)) = (fields.next(), fields.nth(1).and_then(|uid| uid.parse::<u32>().ok())) else { continue };
+            let fields: Vec<&str> = line.split(':').collect();
+            let (Some(&name), Some(uid), Some(gid)) = (fields.first(), fields.get(2).and_then(|uid| uid.parse::<u32>().ok()), fields.get(3).and_then(|gid| gid.parse::<u32>().ok())) else { continue };
+            let field = |i: usize| fields.get(i).copied().unwrap_or_default().to_owned();
             passwd.by_name.entry(name.to_owned()).or_insert(uid);
-            passwd.by_uid.entry(uid).or_insert_with(|| name.to_owned());
+            passwd.by_uid.entry(uid).or_insert_with(|| Login { name: name.to_owned(), uid, gid, home: field(5), shell: field(6), groups: Vec::new() });
         }
         passwd
     }
 
+    /// The host's users and the groups they're in, as `/etc/passwd` and
+    /// `/etc/group` say.
+    pub fn with_groups() -> Self {
+        let mut passwd = Self::host();
+        passwd.grouped(&std::fs::read_to_string("/etc/group").unwrap_or_default());
+        passwd
+    }
+
+    /// Note the groups a group file's lines put each user in.
+    pub fn grouped(&mut self, text: &str) {
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            let (Some(gid), Some(members)) = (fields.get(2).and_then(|gid| gid.parse::<u32>().ok()), fields.get(3)) else { continue };
+            for member in members.split(',').filter(|member| !member.is_empty()) {
+                let login = self.by_name.get(member).and_then(|uid| self.by_uid.get_mut(uid));
+                if let Some(login) = login.filter(|login| login.gid != gid && !login.groups.contains(&gid)) {
+                    login.groups.push(gid);
+                }
+            }
+        }
+    }
+
     /// A user's name, if the host has one by that uid.
     pub fn name(&self, uid: u32) -> Option<&str> {
-        self.by_uid.get(&uid).map(String::as_str)
+        self.by_uid.get(&uid).map(|login| login.name.as_str())
+    }
+
+    /// What a login as the host's user by that uid takes, if it has one.
+    pub fn login(&self, uid: u32) -> Option<&Login> {
+        self.by_uid.get(&uid)
     }
 
     /// The uid nobody is here.
@@ -221,5 +261,15 @@ mod tests {
         assert_eq!(Passwd::parse("nobody:x:99:99::/:/sbin/nologin\n").nobody(), 99);
         assert_eq!(Passwd::parse("").nobody(), NOBODY);
         assert_eq!(Passwd::parse(PASSWD).name(1001), Some("bob"));
+    }
+
+    #[test]
+    fn a_login_is_had_of_passwd_and_group() {
+        let mut passwd = Passwd::parse(PASSWD);
+        passwd.grouped("sudo:x:27:alice\nalice:x:1000:alice\nshared:x:500:bob,alice,nobody-here\n");
+        let alice = passwd.login(1000).cloned();
+        assert_eq!(alice, Some(Login { name: "alice".into(), uid: 1000, gid: 1000, home: "/home/alice".into(), shell: "/bin/sh".into(), groups: vec![27, 500] }), "its own group not twice");
+        assert_eq!(passwd.login(1001).map(|bob| bob.groups.clone()), Some(vec![500]));
+        assert_eq!(passwd.login(4242), None);
     }
 }

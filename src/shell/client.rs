@@ -1,0 +1,145 @@
+//! Using a served shell from here, as `hk shell` does: a session opened
+//! by its `clone`, what's typed sent to its `data`, what it says written
+//! out, and how it ended said back.
+//!
+//! With no command and a terminal here, the shell gets a terminal too, of
+//! this one's type and size, kept in step when this one's resized, and
+//! this one's raw while it runs, so every key reaches it as typed. Given a
+//! command, it gets no terminal, as with ssh, so what it says comes back
+//! as it said it.
+
+use std::io::{self, IsTerminal as _, Read as _};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::ninep::client::Client;
+use crate::ninep::client::libc_errno::ETIMEDOUT;
+
+const EAGAIN: i32 = 11;
+/// How often the window's looked at for a change of size.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// A session opened: its `ctl`, `data` and `status`, open.
+struct Opened {
+    ctl: u32,
+    data: u32,
+    status: u32,
+}
+
+fn open(client: &Client, root: u32, names: &[&[u8]], flags: u32) -> io::Result<u32> {
+    let (fid, _) = client.walk(root, names)?;
+    client.lopen(fid, flags)?;
+    Ok(fid)
+}
+
+fn opened(client: &Client, root: u32) -> io::Result<Opened> {
+    let ctl = open(client, root, &[b"clone"], 2)?;
+    let n = String::from_utf8_lossy(&client.read(ctl, 0, 64)?).trim().to_owned();
+    Ok(Opened { ctl, data: open(client, root, &[n.as_bytes(), b"data"], 2)?, status: open(client, root, &[n.as_bytes(), b"status"], 0)? })
+}
+
+/// This terminal raw till it's dropped, then as it was.
+struct Raw(rustix::termios::Termios);
+
+impl Raw {
+    fn new() -> io::Result<Self> {
+        let was = rustix::termios::tcgetattr(io::stdin())?;
+        let mut raw = was.clone();
+        raw.make_raw();
+        rustix::termios::tcsetattr(io::stdin(), rustix::termios::OptionalActions::Now, &raw)?;
+        Ok(Self(was))
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let _ = rustix::termios::tcsetattr(io::stdin(), rustix::termios::OptionalActions::Now, &self.0);
+    }
+}
+
+/// This terminal's rows and columns.
+fn size() -> Option<(u16, u16)> {
+    rustix::termios::tcgetwinsize(io::stdout()).ok().map(|size| (size.ws_row, size.ws_col))
+}
+
+/// Run a shell, or a command, on a served shell attached at `root`, what
+/// it says written to `out`, returning its exit code, or 128 and the
+/// signal that killed it.
+pub fn run(client: &Arc<Client>, root: u32, command: Option<&str>, out: &mut impl io::Write) -> io::Result<i32> {
+    let session = opened(client, root)?;
+    let terminal = command.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let mut asked = Vec::new();
+    if terminal {
+        asked.push(format!("term {}", std::env::var("TERM").unwrap_or_else(|_| "dumb".into())));
+        asked.extend(size().map(|(rows, cols)| format!("size {rows} {cols}")));
+    }
+    asked.push(command.map_or_else(|| "start".to_owned(), |command| format!("start {command}")));
+    let asked = asked.join("\n");
+    client.write(session.ctl, 0, asked.as_bytes())?;
+    let raw = if terminal { Some(Raw::new()?) } else { None };
+    typed(Arc::clone(client), session.data);
+    if terminal {
+        resized(Arc::clone(client), session.ctl);
+    }
+    let said = said(client, session.data, out);
+    drop(raw);
+    said?;
+    let status = String::from_utf8_lossy(&client.read(session.status, 0, 64)?).trim().to_owned();
+    Ok(match status.split_once(' ') {
+        Some(("exited", code)) => code.parse().unwrap_or(1),
+        Some(("killed", signal)) => signal.parse::<i32>().map_or(1, |signal| signal.saturating_add(128)),
+        _ => 1,
+    })
+}
+
+/// Write out what the shell says till it's said all it will.
+fn said(client: &Client, data: u32, out: &mut impl io::Write) -> io::Result<()> {
+    loop {
+        match client.read(data, 0, 1 << 16) {
+            Ok(read) if read.is_empty() => return Ok(()),
+            Ok(read) => {
+                out.write_all(&read)?;
+                out.flush()?;
+            },
+            Err(e) if matches!(e.raw_os_error(), Some(EAGAIN | ETIMEDOUT)) => {},
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Send what's typed here to the shell, and at its end, an end of input.
+fn typed(client: Arc<Client>, data: u32) {
+    let spawned = std::thread::Builder::new().name("shell-typed".into()).spawn(move || {
+        let mut buf = vec![0; 4096];
+        let mut stdin = io::stdin();
+        while let Ok(read) = stdin.read(&mut buf) {
+            let Some(typed) = buf.get(..read).filter(|typed| !typed.is_empty()) else { break };
+            if client.write(data, 0, typed).is_err() {
+                return;
+            }
+        }
+        // ^D, an end of input to a terminal as it's set
+        let _ = client.write(data, 0, &[4]);
+    });
+    if spawned.is_err() {
+        eprintln!("shell: no thread to send what's typed");
+    }
+}
+
+/// Tell the shell when this terminal's window changes size.
+fn resized(client: Arc<Client>, ctl: u32) {
+    let spawned = std::thread::Builder::new().name("shell-resized".into()).spawn(move || {
+        let mut was = size();
+        while !client.closed() {
+            std::thread::sleep(LOOK);
+            let now = size();
+            if let Some((rows, cols)) = now.filter(|_| now != was) {
+                let _ = client.write(ctl, 0, format!("size {rows} {cols}\n").as_bytes());
+            }
+            was = now;
+        }
+    });
+    if spawned.is_err() {
+        eprintln!("shell: no thread to follow the window's size");
+    }
+}

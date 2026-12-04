@@ -9,6 +9,9 @@
 //! socket, which must be theirs, in a directory no one else may write,
 //! so nobody can put another socket in its place. Connecting runs with
 //! this process's own credentials, and never on another user's behalf.
+//!
+//! The machine's shell is the one service the node serves itself, on a
+//! socket of the repo's (see `crate::shell`).
 
 use std::io;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
@@ -68,15 +71,26 @@ pub fn socket_fit(path: &Path, socket: Option<(bool, u32)>, dir: (u32, u32), me:
 }
 
 /// Where a mount reaches anchors other nodes serve, through the repo's
-/// running node.
+/// running node (see `repo_socket`).
+pub fn relay_socket(repo: &Path) -> Option<PathBuf> {
+    repo_socket(repo, "serve")
+}
+
+/// Where the repo's running node serves the machine's shell (see
+/// `repo_socket`).
+pub fn shell_socket(repo: &Path) -> Option<PathBuf> {
+    repo_socket(repo, "shell")
+}
+
+/// A socket of the repo's running node's, by what it's for.
 ///
 /// In the repo, unless the path's too long for a socket, then in the
 /// user's runtime directory, named for the repo; never anywhere others may
 /// write, where another socket could be put first.
-pub fn relay_socket(repo: &Path) -> Option<PathBuf> {
+fn repo_socket(repo: &Path, what: &str) -> Option<PathBuf> {
     use sha2::Digest as _;
     use std::fmt::Write as _;
-    let path = repo.join("serve.sock");
+    let path = repo.join(format!("{what}.sock"));
     if path.as_os_str().len() < 100 {
         return Some(path);
     }
@@ -86,7 +100,7 @@ pub fn relay_socket(repo: &Path) -> Option<PathBuf> {
         let _ = write!(name, "{byte:02x}");
         name
     });
-    Some(runtime.join(format!("hk-{name}-serve.sock")))
+    Some(runtime.join(format!("hk-{name}-{what}.sock")))
 }
 
 /// Connect to the repo's node, to reach an anchor another node serves, if
@@ -110,9 +124,13 @@ pub fn services(repo: &Path) -> Result<Vec<Service>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(Error::Io(path, e)),
     };
-    let services = Config::load(repo)?.serve;
+    let mut services = Config::load(repo)?.serve;
     if !services.is_empty() {
         config_fit(&path, meta.uid(), meta.mode(), me()).map_err(Error::Unfit)?;
+    }
+    // The shell's served by the node itself, on the repo's socket for it
+    for service in services.iter_mut().filter(|service| service.shell) {
+        service.socket = shell_socket(repo);
     }
     Ok(services)
 }

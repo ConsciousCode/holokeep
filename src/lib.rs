@@ -43,6 +43,7 @@ pub mod ninep;
 pub mod runas;
 pub mod running;
 pub mod served;
+pub mod shell;
 pub mod store;
 #[cfg(feature = "net")]
 pub mod net;

@@ -157,6 +157,19 @@ rows, as no test node signed; signing as a real repo does fixed it,
 where a made-up device key or a user made the serve claim stop
 counting. Breaking the serving node's uid back to none fails it.
 
+**Then, the shell** (2026-12-04). The user, on the mapping: "mapping to
+local users makes it feel more real - maybe because remote shell was a
+killer app I thought of very early on". They picked a shell served by
+the node itself and anchor grants as who may open one
+([[shell-served-by-the-node]]). Plan 9 clone sessions on a pty, setsid
+and the controlling tty, groups then gid then uid, then chdir as them;
+`hk shell <anchor> [command]` with raw mode and resizes. The mesh
+`shell` scenario first passed against a mutant letting nobody in:
+nobody's `nologin` failed `true` anyway, so the check passed for the
+wrong reason; it now looks for the refusal, and the mutant fails it.
+The user also asked to commit the logo drafts after all, "to ensure it
+doesn't get lost".
+
 **Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned

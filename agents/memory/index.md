@@ -59,6 +59,7 @@ become. Add a line to the right index for each new note.
 - [balance-by-local-events](decisions/balance-by-local-events.md): accepted: audits and trims by local events, one trickle over one walk
 - [anchors-are-the-keeps](decisions/anchors-are-the-keeps.md): accepted, all done: anchors held till tombed beside keeps, what each holder holds kept as rows, copies by the nearest keep through holders
 - [users-map-to-local-uids](decisions/users-map-to-local-uids.md): accepted, done: a mesh user is its account here or a `[[user]]` entry, else nobody; ambiguity and unsaid root are nobody; no shell as nobody
+- [shell-served-by-the-node](decisions/shell-served-by-the-node.md): accepted, done: the shell is a service the node serves itself; whoever may write its anchor, as their mapped uid, never nobody
 
 ## Lessons
 

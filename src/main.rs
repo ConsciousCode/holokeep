@@ -167,6 +167,16 @@ enum Command {
     #[cfg(feature = "net")]
     #[command(subcommand)]
     Serve(ServeCommand),
+    /// Open a shell on the machine an anchor's served from as its shell,
+    /// as whoever you act as there (`hk account as` there says); or run a
+    /// command there
+    #[cfg(feature = "net")]
+    Shell {
+        anchor: Link,
+        /// A command to run there, in place of a login shell
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Mount the soup as a filesystem until interrupted: the root anchor's
     /// names, beside cid/<cid>, anchors/<anchor> and tags/<tag>/<cid>.
     /// What's written to an anchor is committed, setting it, once it's
@@ -1222,6 +1232,9 @@ fn main() {
         eprintln!("Error: {e:#}");
         std::process::exit(1);
     }
+    if let Some(&ended) = SHELL_ENDED.get() {
+        std::process::exit(ended);
+    }
 }
 
 /// What `hk node version` says: this build, then each node and mount
@@ -1793,7 +1806,38 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Node(NodeArgs { mesh, command }) => node(&holokeep::net::mesh::Place::new(&repo_dir(args.repo)?, &mesh), command),
         #[cfg(feature = "net")]
         Command::Serve(command) => serve(&repo_dir(args.repo)?, command),
+        #[cfg(feature = "net")]
+        Command::Shell { anchor, command } => shell(&repo_dir(args.repo)?, &anchor, &command),
     }
+}
+
+/// How the shell `hk shell` ran ended, for hk to end as.
+static SHELL_ENDED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+
+/// Run a shell, or a command, on the machine serving an anchor as its
+/// shell: through this node's, unless it's this one.
+#[cfg(feature = "net")]
+fn shell(dir: &Path, anchor: &Link, command: &[String]) -> anyhow::Result<()> {
+    let repo = open_repo(Some(dir.to_path_buf()))?;
+    let serving = repo.serving(anchor)?.with_context(|| format!("{anchor} isn't served: `hk serve add {anchor} <service>` on the machine to serve its shell"))?;
+    let user = repo.user()?.or_else(|| repo.signer().map(holokeep::keys::Key::id));
+    drop(repo);
+    let me = holokeep::net::mesh::node_key(dir)?.public().to_peer_id();
+    let client = if serving.node() == me.to_bytes().as_slice() {
+        holokeep::served::service(dir, serving.service()).and_then(|service| holokeep::served::connect(&service))
+    } else {
+        holokeep::served::connect_relay(dir, anchor, serving.service(), &multibase::Base::Base58Btc.encode(serving.node()))
+    }
+    .context("reaching the shell")?;
+    let client = std::sync::Arc::new(client);
+    let uname = user.map(|user| user.to_string()).unwrap_or_default();
+    let (root, _) = client
+        .attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw())
+        .context("no shell there: you act as nobody on that machine, or no one it can become, or its grants on the anchor don't let you write it")?;
+    let command = (!command.is_empty()).then(|| command.join(" "));
+    let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
+    let _ = SHELL_ENDED.set(ended);
+    Ok(())
 }
 
 /// Have a running node take up changes to its mesh, saying if it has to

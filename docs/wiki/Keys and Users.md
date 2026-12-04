@@ -183,10 +183,10 @@ itself, so the same person can be `alice` on one machine and `al` on another:
 
 `hk account as <user>` says who a user acts as here and why. With no user, it lists
 every user the machine knows of from its accounts and its config. A served anchor's
-service is told this uid in each attach (see [[Servers#Who is allowed]]). A shell, once
-there is one, will need a real uid: nobody gets no shell, because nobody is shared by
-every unmapped user and by system services, which could then reach each other's
-processes.
+service is told this uid in each attach (see [[Servers#Who is allowed]]), and the
+machine's shell runs as it (see [[Servers#The shell]]). Nobody gets no shell, because
+nobody is shared by every unmapped user and by system services, which could then reach
+each other's processes.
 
 `hk account ls` lists every account, with:
 

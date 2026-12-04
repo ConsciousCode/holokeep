@@ -29,6 +29,10 @@
 //! name = "notes"
 //! socket = "/run/user/1000/notes.9p"
 //!
+//! [[serve]]           # this machine's shell, served by the node itself
+//! name = "shell"
+//! shell = true
+//!
 //! [[user]]            # who a mesh user acts as on this machine
 //! key = "12D3KooW…"   # its root key, by peer ID
 //! as = "alice"        # one of the host's users, by name or uid
@@ -119,20 +123,26 @@ impl crate::runas::Said for User {
     }
 }
 
-/// A service anchors are served from: a socket speaking 9P2000.L, which
-/// serve claims name by `name`. It runs as whoever owns this file.
+/// A service anchors are served from, which serve claims name by `name`:
+/// a socket speaking 9P2000.L, run as whoever owns this file, or the
+/// machine's shell, which the node serves itself (see `shell`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Service {
     pub name: String,
     /// Where: `~/` is the home directory.
-    pub socket: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<PathBuf>,
+    /// Whether it's the machine's shell, in place of a socket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
 }
 
 impl Service {
-    /// Where its socket is, with `~/` the home directory.
+    /// Where its socket is, with `~/` the home directory: the shell's is
+    /// the repo's (see `served::services`).
     pub fn socket(&self) -> PathBuf {
-        home(&self.socket)
+        self.socket.as_deref().map(home).unwrap_or_default()
     }
 }
 
@@ -416,6 +426,9 @@ impl Config {
             if service.name.is_empty() || !names.insert(service.name.as_str()) {
                 return Err(format!("[[serve]]: each service needs a name of its own, not {:?}", service.name));
             }
+            if service.socket.is_some() == service.shell {
+                return Err(format!("[[serve]]: {} is either a socket or the shell (`shell = true`), and one of them", service.name));
+            }
         }
         let mut keys = std::collections::HashSet::new();
         for user in &config.user {
@@ -461,7 +474,7 @@ impl Config {
             (!self.volume.contains_key(DEFAULT_VOLUME), "# [volume.default]     # the repo's own database and shards, beside this\n# capacity = \"50%\"    # the most to keep on it: a size, or a share of the room on its filesystem; unsaid, it takes no copies\n"),
             (self.volume.keys().all(|name| name == DEFAULT_VOLUME), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
-            (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n"),
+            (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n# or, for this machine's shell: shell = true\n"),
             (self.user.is_empty(), "# [[user]]             # who a mesh user acts as here, over what accounts say; anyone else is nobody\n# key = \"12D3KooW...\" # its root key, by peer ID\n# as = \"alice\"        # one of this machine's users, by name or uid; root only in a repo root owns\n"),
         ];
         for (_, example) in examples.into_iter().filter(|(unsaid, _)| *unsaid) {
@@ -778,5 +791,14 @@ mod tests {
         assert!(!Config::write_default(dir.path()).expect("again"), "a file there is left as it is");
         let config = Config::load(dir.path()).expect("load");
         assert_eq!(config.volume.get(DEFAULT_VOLUME).and_then(|volume| volume.capacity), Some(Capacity::Share(0.5)));
+    }
+
+    #[test]
+    fn a_service_is_a_socket_or_the_shell_and_not_both() {
+        let config = Config::parse("[[serve]]\nname = \"shell\"\nshell = true\n\n[[serve]]\nname = \"notes\"\nsocket = \"/run/notes.9p\"\n").expect("parse");
+        assert_eq!(config.serve.iter().map(|service| service.shell).collect::<Vec<_>>(), [true, false]);
+        assert!(Config::parse("[[serve]]\nname = \"x\"\nshell = true\nsocket = \"/run/x.9p\"\n").is_err(), "both");
+        assert!(Config::parse("[[serve]]\nname = \"x\"\n").is_err(), "neither");
+        assert!(config.show(&[]).is_ok_and(|shown| shown.contains("shell = true") && !shown.contains("shell = false")));
     }
 }

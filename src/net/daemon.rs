@@ -802,6 +802,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     // Mounts reach anchors other nodes serve through the main mesh's node
     let (relayed, mut relays_heard) = tokio::sync::mpsc::unbounded_channel();
     let relay = if place.is_main() { relay_socket(place)? } else { None };
+    let shell = place.is_main() && serve_shells(place)?;
     let mut relays = Relays::default();
     start(&mut node, place, &listen, alone)?;
     // What's served with persistence on is kept by the main mesh's node
@@ -940,7 +941,29 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     {
         let _ = std::fs::remove_file(path);
     }
+    if shell && let Some(path) = crate::served::shell_socket(&place.repo) {
+        let _ = std::fs::remove_file(path);
+    }
     result
+}
+
+/// Serve the machine's shell, if the config says to: whether it's served.
+fn serve_shells(place: &Place) -> Result<bool> {
+    // A config unfit to say what's served serves nothing, shells included
+    let services = crate::served::services(&place.repo).unwrap_or_else(|e| {
+        eprintln!("serving nothing: {e}");
+        Vec::new()
+    });
+    if !services.iter().any(|service| service.shell) {
+        return Ok(false);
+    }
+    let Some(path) = crate::served::shell_socket(&place.repo) else {
+        eprintln!("no runtime directory: the shell can't be served");
+        return Ok(false);
+    };
+    let shells = crate::shell::Shells::new(crate::runas::Passwd::with_groups(), rustix::process::geteuid().as_raw());
+    crate::shell::listen(std::sync::Arc::new(shells), crate::shell::bind(&path)?);
+    Ok(true)
 }
 
 /// Listen where mounts reach anchors other nodes serve, if there's

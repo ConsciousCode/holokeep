@@ -194,6 +194,39 @@ scenario_served() {
     on two hk serve rm "$anchor" >/dev/null
 }
 
+# Two serves its shell. One's user is root there, which no account makes
+# anyone, so nobody, and gets no shell, till two's config says it's dana:
+# then a command runs as dana, in her groups and home, and ends as it did,
+# and a terminal on one gets one there. On two itself, root is root
+scenario_shell() {
+    local anchor user two_peer args out code
+    user=$(on one hk whoami | sed -n 's/^user	//p')
+    sh_on two 'groupadd crew && useradd -m -s /bin/sh -G crew dana'
+    sh_on two 'cp ~/.holokeep/config.toml /tmp/config.shell && printf "[[serve]]\nname = \"shell\"\nshell = true\n" >> ~/.holokeep/config.toml && chmod 644 ~/.holokeep/config.toml'
+    args=$(node_args two)
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args
+    anchor=$(on two hk anchor new)
+    on two hk serve add "$anchor" shell >/dev/null
+    two_peer=$(on two hk node id)
+    wait_for "one to hear two serves its shell" sh_on one "hk serve show $anchor | grep -q '^node	$two_peer'"
+    ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one's user had a shell on two as nobody"
+    grep -q "no shell there" <<<"$out" || fail "one's user wasn't refused a shell on two, as nobody: $out"
+    sh_on two "printf '[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"
+    out=$(on one hk shell "$anchor" 'id -un; id -Gn; pwd; hostname') || fail "one couldn't run a command on two's shell"
+    [ "$out" = "$(printf 'dana\ndana crew\n/home/dana\ntwo')" ] || fail "the command didn't run as dana on two: $out"
+    code=0
+    on one hk shell "$anchor" 'exit 5' || code=$?
+    [ "$code" = 5 ] || fail "hk shell ended $code, not as the command did (5)"
+    out=$(sh_on one "printf 'tty; exit\n' | timeout 20 script -qec 'hk shell $anchor' /dev/null") || fail "one couldn't use two's shell from a terminal"
+    grep -q "/dev/pts/" <<<"$out" || fail "the shell on two had no terminal: $out"
+    [ "$(listing one "/soup/anchors/$anchor")" = clone ] || fail "one's mount doesn't show two's shell, nor only its clone"
+    [ "$(on two hk shell "$anchor" id -un)" = root ] || fail "root on two isn't root in its own shell"
+    on two hk serve rm "$anchor" >/dev/null
+    sh_on two 'cp /tmp/config.shell ~/.holokeep/config.toml'
+}
+
 # Taking turns at one file, each sees the other's edit, and writing something
 # else after doesn't undo it, nor bring back what the other removed
 scenario_edits() {
@@ -1145,7 +1178,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

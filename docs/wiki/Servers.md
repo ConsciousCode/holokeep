@@ -1,13 +1,13 @@
-**Partly implemented.** The first three slices (stages of the plan) exist:
+**Implemented**, in the four slices (stages of the plan) described under [[#Slices]]:
 
 - `serve` claims;
 - `[[serve]]` services in the configuration;
 - the mount reaching an anchor served by its own node, or, through that node, by another
-  machine, belonging either to the same user or, as grants permit, to another user; and
-- persistence.
+  machine, belonging either to the same user or, as grants permit, to another user;
+- persistence; and
+- the machine's shell, served by the node itself (see [[#The shell]]).
 
-See [[#Slices]] for what's still to come. This page describes the full plan, and says
-where something isn't built yet.
+This page also says where something isn't built yet.
 
 ## Served anchors
 
@@ -73,6 +73,14 @@ Services are listed in the serving node's `config.toml`:
 [[serve]]
 name = "notes"                        # what serve claims name
 socket = "/run/user/1000/notes.9p"    # a Unix socket speaking 9P2000.L
+```
+
+Or, for the machine's shell, which the node serves itself (see [[#The shell]]):
+
+```toml
+[[serve]]
+name = "shell"
+shell = true                          # in place of a socket
 ```
 
 A service runs as the owner of the configuration that defines it. A user's services are
@@ -225,6 +233,71 @@ The saved sets are ordinary history: `hk fs log`, replication, trimming and ever
 treat them like any other sets. The mount still shows the live server, never the last saved
 set. Not yet implemented: showing the last set while the server can't be reached.
 
+## The shell
+
+A `[[serve]]` service with `shell = true` is the machine's shell. The node serves it
+itself, on a socket of the repo's (`shell.sock`, placed as `serve.sock` is), so there's no
+other process to run. Its anchor is served like any other (`hk serve add <anchor>
+shell`). `hk shell <anchor>` opens a shell there, and `hk shell <anchor> <command>` runs a
+command there instead.
+
+### Who gets one
+
+- Whoever may write the anchor may ask, as for any served anchor (see [[#Who is allowed]]):
+  the anchor owner's own machines, and other users whom grants on the anchor allow to
+  write it.
+- The shell runs as the uid the asker acts as on the serving machine (see
+  [[Keys and Users#Who a user is on each machine]]), which the attach's `n_uname` states.
+  **Nobody gets no shell**, and neither does a uid that isn't a user of the host. Nobody is
+  shared by every unmapped user and by system services, whose shells could then reach each
+  other's processes.
+- A node running as root becomes the user before the shell starts: their groups from
+  `/etc/group`, then their gid, then their uid, in the order that leaves no way back. It
+  then changes to their home directory, as them. A node running as anyone else gives
+  shells only as its own user, since it can't become anyone else, and refuses everyone
+  else.
+- A root shell comes only from a `[[user]]` entry in a repo root owns, as root is never had
+  from an account.
+- The shell gets a clean environment: `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, and
+  `TERM` if a terminal was asked for. It's the user's login shell from `/etc/passwd`, as a
+  login shell unless it's running a command. Not yet implemented: PAM sessions (limits,
+  logind), which sshd sets up.
+
+### The files
+
+Sessions are in the style of the clone files in Plan 9's `/net`:
+
+| File       | What it does                                                                     |
+| ---------- | -------------------------------------------------------------------------------- |
+| `clone`    | Opening it starts a session, and the opened file is then that session's `ctl`.   |
+| `<n>/ctl`  | Reading it gives the session's number. Written lines: `term <TERM>`, `size <rows> <cols>`, `start` or `start <command>`, `hangup`. |
+| `<n>/data` | Reading it gives what the shell writes; writing to it types at the shell.        |
+| `<n>/status` | `not started`, `running`, `exited <code>` or `killed <signal>`.                |
+
+- A read of `data` waits up to 5 s for output, then answers `EAGAIN` (try again), so that
+  neither the mount's 10 s timeout nor the mesh's 30 s cuts it off. It returns nothing (the
+  end) once the shell has exited and all its output has been read.
+- At most 1 MiB of output waits unread. Beyond that the shell waits too, as it would on a
+  slow terminal.
+- A session lasts while its `ctl` is open. Closing it, which happens when the connection
+  ends, hangs up the shell's session with `SIGHUP`.
+- A connection belongs to one user, and each user sees only their own sessions.
+- Everything is `QTTMP`, so a shell anchor with persistence on keeps nothing.
+
+`start` gives the shell a terminal of its own, which leads a new session with the terminal
+as its controlling terminal, so job control and `^C` work. With no `term` said, the
+terminal neither echoes nor turns newlines into `\r\n`, so a command's output comes back
+as it was written.
+
+### `hk shell`
+
+`hk shell` reaches the anchor as the mount does: directly if this node serves it, or
+otherwise through this node's `serve.sock`. With no command, and a terminal on both stdin
+and stdout, it asks for a terminal of the local one's type and size, puts the local one
+in raw mode while the shell runs, and passes size changes on (looked at every 250 ms).
+Given a command, it asks for no terminal, as ssh does. When its stdin ends it sends `^D`.
+It exits as the shell did: its exit code, or 128 plus the signal that killed it.
+
 ## Privilege
 
 A node only forwards requests. It never acts on a caller's behalf using privileges of its
@@ -241,7 +314,8 @@ without authenticating as them, just as sshd doesn't. The rules are:
    user's service sockets are connected to using that user's credentials, either by the
    user's own mount or by a helper process that has switched to that user. A root daemon
    never connects on their behalf, since that would bypass the socket's permissions.
-5. **Nothing is enabled by default**: no services, no persistence, no shell.
+5. **Nothing is enabled by default**: no services, no persistence, no shell. The node
+   serves a shell only if its own configuration says `shell = true`.
 
 ## Slices
 
@@ -253,14 +327,14 @@ without authenticating as them, just as sshd doesn't. The rules are:
    [[#Across the mesh]]). It works for the user's own machines, and for other users whom
    grants on the anchor allow to read or write it.
 3. **Persistence** (implemented), as described above.
-4. **A shell**, offered as a service: sessions in the style of the clone files in Plan 9's
-   `/net`, only as the uid the authenticated user acts as on that machine (see
-   [[Keys and Users#Who a user is on each machine]]), never as nobody, and only if their
-   device has been granted a shell on that machine. A root shell only if root's own
-   configuration allows it, as with `/root/.ssh/authorized_keys`. Who a user acts as on
-   each machine is implemented; the shell isn't yet.
+4. **A shell** (implemented), served by the node itself as described in [[#The shell]]:
+   only as the uid the authenticated user acts as on that machine (see
+   [[Keys and Users#Who a user is on each machine]]), never as nobody, and only for those
+   who may write its anchor. A root shell only if root's own configuration allows it, as
+   with `/root/.ssh/authorized_keys`.
 
 Source: `src/claim.rs`, `src/store/claims.rs`, `src/served.rs`,
 `src/served/persist.rs`,
 `src/ninep.rs`, `src/ninep/client.rs`, `src/mount/served.rs`,
-`src/net/serve.rs`, `src/net/node/serving.rs`, `src/net/daemon.rs`.
+`src/net/serve.rs`, `src/net/node/serving.rs`, `src/net/daemon.rs`, `src/shell.rs`,
+`src/shell/pty.rs`, `src/shell/client.rs`, `src/runas.rs`.

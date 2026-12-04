@@ -446,7 +446,7 @@ Checklist:
     - [x] Persisting what's served as sets, but for what's `QTTMP` (`hk serve add --persist`)
     - [ ] A persisted anchor showing its last set while its server can't be reached
     - [ ] A node serving accounts other than its own
-    - [ ] A shell, as a service
+    - [x] The machine's shell, served by the node itself (`shell = true`): Plan 9 style clone sessions on a terminal, as the uid the asker acts as there, never nobody, for whoever may write its anchor, root only by root's own config (`hk shell <anchor> [command]`, unit tests in `shell`, and the mesh tests' `shell`: nobody refused, a command as a mapped user in her groups and home, its exit code, a terminal, and root on its own machine)
 - [ ] P2P private mesh
   - [x] Joining: swarm key, members, tickets, mDNS, identify (`hk node id/invite/join/run/peers`)
   - [x] Fetching DAGs from other nodes (`hk dag fetch`, and `cat`/`get`/`dag export` through a running node)
@@ -606,6 +606,7 @@ $hk anchor rm <anchor>              # let go of it: tomb its sets, and what only
 $hk anchor show <anchor>            # what it is, and its history
 $hk fs log <path>                   # each version of what's at a path, as the mount shows it
 $hk serve add <anchor> <service>    # answer an anchor live from this node's [[serve]] service
+$hk shell <anchor> [command]        # a shell on the machine serving an anchor as its shell, as you there
 $hk anchor root                     # this account's root anchor, the top of hk mount
 $hk keep ls                         # what's kept
 $hk tag rm <name> <cid>...          # untag blocks, with tombs

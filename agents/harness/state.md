@@ -55,10 +55,12 @@ git and in the watch.
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],
     2026-12-03): account, then `[[user]]` in config, else nobody;
-    `hk account as`; served anchors' attaches carry the uid. Next for
-    users: the shell (Servers' slice 4) on top of it; DIDs, ACL
-    inheritance and global permissions wait on what shells and shared
-    anchors show is wanted.
+    `hk account as`; served anchors' attaches carry the uid.
+  - The machine's shell ([[shell-served-by-the-node]], 2026-12-04):
+    `[[serve]] shell = true`, served by the node; `hk shell <anchor>
+    [command]`. Not yet: PAM sessions, a per-device shell grant, tunnels.
+    DIDs, ACL inheritance and global permissions wait on what shells and
+    shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's
     "second user", uid 2147484648, is the owner's own vault
     (`0x8000_0000 | 1000`, made 2026-11-21, as every daemon's
