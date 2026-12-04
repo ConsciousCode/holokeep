@@ -136,6 +136,13 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
             let anchor = named_cid(name).filter(crate::claim::is_anchor).ok_or_else(|| user(format!("{}: not an anchor", String::from_utf8_lossy(name))))?;
             (Some(anchor.clone()), catalog.anchor_value(&anchor)?, names.get(2..).unwrap_or_default())
         },
+        Some(b"machines") => {
+            let name = names.get(1).ok_or_else(|| user("machines/ itself isn't of an anchor: name a machine"))?;
+            let name = String::from_utf8_lossy(name);
+            let key = crate::machine::named(catalog, &name)?.ok_or_else(|| user(format!("{name}: no machine of that name or peer ID")))?;
+            let anchor = crate::machine::anchor(&key, "")?;
+            (Some(anchor.clone()), catalog.anchor_value(&anchor)?, names.get(2..).unwrap_or_default())
+        },
         Some(b"cid") => {
             let name = names.get(1).ok_or_else(|| user("cid/ itself is nothing: name a CID under it"))?;
             let cid = named_cid(name).ok_or_else(|| user(format!("{}: not a CID", String::from_utf8_lossy(name))))?;

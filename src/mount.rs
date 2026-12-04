@@ -103,6 +103,9 @@ enum Inode {
     Cids,
     Anchors,
     Tags,
+    /// Each machine that keeps a machine anchor, by name (see
+    /// `crate::machine`).
+    Machines,
     Tag(Link),
     /// A block: a file, the same inode wherever it's reached, or a
     /// directory, one for each place it's reached.
@@ -121,7 +124,7 @@ enum Inode {
 const ROOT: u64 = 1;
 
 /// The top level, by inode number.
-const TOP: [(&str, u64); 3] = [("cid", 2), ("anchors", 3), ("tags", 4)];
+const TOP: [(&str, u64); 4] = [("cid", 2), ("anchors", 3), ("tags", 4), ("machines", 5)];
 
 /// Inode numbers, handed out as things are looked up and kept for the
 /// mount's life: a file's CID is the same inode wherever it's reached.
@@ -132,7 +135,7 @@ struct Inodes {
 
 impl Inodes {
     fn new() -> Self {
-        Self { all: vec![Inode::Root, Inode::Cids, Inode::Anchors, Inode::Tags], by_key: HashMap::new() }
+        Self { all: vec![Inode::Root, Inode::Cids, Inode::Anchors, Inode::Tags, Inode::Machines], by_key: HashMap::new() }
     }
 
     fn get(&self, ino: u64) -> Option<Inode> {
@@ -209,7 +212,7 @@ impl Inodes {
     /// above it, or where the anchor's mounted. The top's is itself.
     fn parent(&mut self, ino: u64) -> u64 {
         match self.get(ino) {
-            None | Some(Inode::Root | Inode::Cids | Inode::Anchors | Inode::Tags) => ROOT,
+            None | Some(Inode::Root | Inode::Cids | Inode::Anchors | Inode::Tags | Inode::Machines) => ROOT,
             Some(Inode::Tag(_)) => 4,
             Some(Inode::Loose(_)) => 3,
             Some(Inode::Node(_, via)) => via.map_or(2, |(dir, _)| dir),
@@ -240,7 +243,7 @@ impl Inodes {
             Inode::Served(anchor, service, rel, via) => {
                 [b"s".as_slice(), &anchor.to_bytes(), &Self::via_key(via), service.as_bytes(), &[0], rel.as_os_str().as_bytes()].concat()
             },
-            Inode::Root | Inode::Cids | Inode::Anchors | Inode::Tags => Vec::new(),
+            Inode::Root | Inode::Cids | Inode::Anchors | Inode::Tags | Inode::Machines => Vec::new(),
         }
     }
 
@@ -259,6 +262,7 @@ impl Inodes {
             Inode::Cids => return 2,
             Inode::Anchors => return 3,
             Inode::Tags => return 4,
+            Inode::Machines => return 5,
         };
         if let Some(&ino) = self.by_key.get(&key) {
             return ino;
@@ -1029,6 +1033,15 @@ impl Soup {
                 _ if self.loose_path(name.as_bytes()).is_some_and(|path| path.exists()) => Inode::Loose(name.as_bytes().to_vec()),
                 _ => return Err(Errno::ENOENT),
             },
+            // A machine that keeps no machine anchor isn't there
+            Inode::Machines => match name.to_str().map(|name| crate::machine::named(&catalog, name)).transpose().map_err(store_errno)?.flatten() {
+                Some(key) => {
+                    let machine = crate::machine::anchor(&key, "").map_err(|e| errno(&e))?;
+                    Self::anchor_root(&catalog, &machine)?.ok_or(Errno::ENOENT)?;
+                    Inode::Path(machine, PathBuf::new(), Some((5, name.as_bytes().to_vec())))
+                },
+                None => return Err(Errno::ENOENT),
+            },
             Inode::Loose(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
             Inode::Path(anchor, rel, via) => {
@@ -1113,6 +1126,10 @@ impl Soup {
                 }
                 found.extend(self.loose().into_iter().map(|name| (name.clone(), Inode::Loose(name))));
                 with_kinds(found)?
+            },
+            Inode::Machines => {
+                let machines = crate::machine::anchors(&catalog).map_err(store_errno)?;
+                with_kinds(machines.into_iter().map(|(name, machine)| (name.clone().into_bytes(), Inode::Path(machine, PathBuf::new(), Some((5, name.into_bytes()))))).collect())?
             },
             Inode::Tags => {
                 let tags = catalog.claims().map(crate::store::ClaimStore::all_tags).transpose().map_err(store_errno)?.unwrap_or_default();
@@ -1627,6 +1644,25 @@ mod tests {
     }
 
     #[test]
+    fn machines_that_keep_an_anchor_are_shown_by_name() {
+        let scratch = Scratch::new("mount-machines");
+        let repo = scratch.path().join("repo");
+        let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        let [theseus, miny] = [(); 2].map(|()| crate::keys::Key::generate().expect("key").id());
+        catalog.name_device(&theseus, "theseus").expect("name");
+        catalog.name_device(&miny, "miny").expect("name");
+        crate::machine::keep_shell(&mut catalog, &theseus).expect("keep");
+        drop(catalog);
+        let soup = Soup::new(Box::new(move || Catalog::open_repo(&repo)), None);
+        assert_eq!(names(&soup, "machines"), ["theseus"], "miny keeps none");
+        assert_eq!(ino(&soup, "machines/theseus").expect("there").kind, FileType::Directory);
+        assert_eq!(names(&soup, "machines/theseus"), ["shell"]);
+        assert!(ino(&soup, "machines/miny").is_err() && ino(&soup, "machines/nobody").is_err());
+        let there = ino(&soup, "machines/theseus").expect("there").ino.0;
+        assert_eq!(soup.inodes().parent(there), 5, "its .. is machines/");
+    }
+
+    #[test]
     fn a_served_anchor_is_its_servers_tree_as_it_is_now() {
         let scratch = Scratch::new("mount-served");
         let mut fs = crate::ninep::memfs::MemFs::new();
@@ -1742,7 +1778,7 @@ mod tests {
         assert_eq!(read(&soup, &format!("cid/{whole}")), vec![7u8; 300_000], "read through its layout");
         assert_eq!(ino(&soup, &format!("cid/{whole}")).expect("whole").size, 300_000);
 
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines"]);
         assert!(names(&soup, "cid").is_empty());
         let by_cid = format!("cid/{root}");
         assert_eq!(names(&soup, &by_cid), ["hello", "link", "sub"]);
@@ -3007,7 +3043,7 @@ mod tests {
         let (soup, anchor, repo) = writable(&scratch);
         let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
         let root = Catalog::open_repo(&repo).expect("catalog").root_anchor().expect("root").expect("root");
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags"], "naming nothing yet");
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines"], "naming nothing yet");
         assert_eq!(ino(&soup, "").expect("top").perm, 0o755);
 
         // A directory made at the top is a new anchor, mounted where it's
@@ -3023,7 +3059,7 @@ mod tests {
         assert!(crate::claim::is_anchor(&made));
         assert_eq!(link.size, u64::try_from(target.len()).expect("len"), "as long as it's shown");
         assert_ne!(ino(&soup, &format!("anchors/{made}")).expect("anchor").ino, wiki.ino, "a directory of its own in each place");
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "wiki"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", "wiki"]);
         assert!(names(&soup, "wiki").is_empty(), "an empty directory");
         for taken in ["wiki", "cid"] {
             assert_eq!(soup.mkdir(ROOT, OsStr::new(taken)).err(), Some(Errno::EEXIST), "{taken}");
@@ -3056,7 +3092,7 @@ mod tests {
         let made_link = soup.symlink(ROOT, OsStr::new("again"), Path::new(&format!("/mnt/soup/anchors/{anchor}"))).expect("symlink");
         assert_eq!(made_link.kind, FileType::Symlink, "a symlink, as symlink must make");
         soup.commit();
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "again", "docs", "first", "host", "notes", "page"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", "again", "docs", "first", "host", "notes", "page"]);
         assert_eq!(read(&soup, "notes"), b"todo");
         assert_eq!(names(&soup, "again"), ["a", "big", "dir"], "a link made to an anchor mounts it");
         // Kept as to the anchor wherever the soup's mounted next
@@ -3073,7 +3109,7 @@ mod tests {
 
         // Removing a mount point unmounts it, the anchor as it was
         soup.rmdir(ROOT, OsStr::new("docs")).expect("rmdir");
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "again", "first", "host", "notes", "page"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", "again", "first", "host", "notes", "page"]);
         assert_eq!(read(&soup, &format!("anchors/{made}/page.md")), b"# Data soup");
     }
 

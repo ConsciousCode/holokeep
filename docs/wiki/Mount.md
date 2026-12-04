@@ -10,6 +10,7 @@ The mounted filesystem contains:
 cid/<cid>/…         whatever is at a CID; looked up by name, never listed
 anchors/<anchor>/…  what each anchor is now, writable
 tags/<tag>/<cid>/…  what's tagged so
+machines/<name>/…   each machine's machine anchor, as its shell
 ```
 
 (An *anchor* is a permanent identity whose value changes; a *CID* is the name of a
@@ -24,8 +25,15 @@ them.
 ## The top
 
 The top directory of the mount shows the account's root anchor (see
-[[Anchors and Names]]), alongside the directories `cid`, `anchors` and `tags`. Those
-three hide any entries of the root with the same names. You write to the top
+[[Anchors and Names]]), alongside the directories `cid`, `anchors`, `tags` and
+`machines`. Those four hide any entries of the root with the same names.
+
+`machines/` lists each machine of the user's that keeps a machine anchor (see
+[[Servers#Machine anchors]]), by its device name, or by its peer ID where two share a
+name or the name won't do as a file's. Each is that anchor's directory, as
+`anchors/<anchor>` is. It's a view, like Linux's `/proc`: nothing in the soup names it,
+and the paths through it aren't part of any protocol, only of the mount and of
+`hk fs` and `hk shell`, which take the same paths. You write to the top
 directory as to any anchor, with one difference: **`mkdir` at the top creates a new
 anchor** (an empty directory) and names it with a mount point. The same happens for a
 `mkdir` anywhere that the [[Rules]] say to *detach* what's created (give it an anchor
@@ -285,7 +293,8 @@ whose directory names it, which is where the mount would write it.
 - `hk fs stat <path>…` reports the anchor containing the item and its location within
   it (`at`), its CID and kind, the anchor that a mount point names and that anchor's
   current value, and the item's tags. It reads what's been committed, so changes the
-  mount hasn't committed yet don't appear. It also accepts `cid/<cid>/…` and
+  mount hasn't committed yet don't appear. It also accepts `machines/<name>/…`, as
+  `anchors/<anchor>/…` of that machine's anchor, and `cid/<cid>/…` and
   `tags/<tag>/<cid>/…`, which belong to no anchor until a path passes through a mount
   point, so only then does it report one. `--copies` adds how safe the data there is, as
   reported by `hk dag health` (see [[Replication and Retention#Checking]]), and `--ask`
@@ -326,4 +335,4 @@ The mount treats changes made by these commands like any set made elsewhere (see
 for an anchor, it shows the anchor as newly set. If it does have uncommitted changes, it
 commits them as a fork of the new set, which merging then resolves.
 
-Source: `src/mount.rs`, `src/mount/write.rs`, `src/store/overlay.rs`, `src/store.rs` (`preserve_in_place`), `src/fs.rs`.
+Source: `src/mount.rs`, `src/mount/write.rs`, `src/store/overlay.rs`, `src/store.rs` (`preserve_in_place`), `src/fs.rs`, `src/machine.rs`.

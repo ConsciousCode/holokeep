@@ -221,6 +221,11 @@ scenario_shell() {
     sh_on two "printf '[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"
     out=$(on one hk shell "$anchor" 'id -un; id -Gn; pwd; hostname') || fail "one couldn't run a command on two's shell"
     [ "$out" = "$(printf 'dana\ndana crew\n/home/dana\ntwo')" ] || fail "the command didn't run as dana on two: $out"
+    # Two keeps a shell of its own, named in its machine anchor
+    wait_for "one to reach two's shell by two's name" sh_on one "hk shell two true"
+    [ "$(on one hk shell two id -un)" = dana ] || fail "two's own shell isn't dana's to one's user"
+    [ "$(on one hk shell /soup/machines/two/shell hostname)" = two ] || fail "one couldn't reach two's shell by its path"
+    listing one /soup/machines | grep -qx two || fail "one's mount doesn't show two in machines/"
     code=0
     on one hk shell "$anchor" 'exit 5' || code=$?
     [ "$code" = 5 ] || fail "hk shell ended $code, not as the command did (5)"

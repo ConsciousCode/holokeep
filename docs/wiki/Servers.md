@@ -257,9 +257,29 @@ set. Not yet implemented: showing the last set while the server can't be reached
 
 A `[[serve]]` service with `shell = true` is the machine's shell. The node serves it
 itself, on a socket of the repo's (`shell.sock`, placed as `serve.sock` is), so there's no
-other process to run. Its anchor is served like any other (`hk serve add <anchor>
-shell`). `hk shell <anchor>` opens a shell there, and `hk shell <anchor> <command>` runs a
-command there instead.
+other process to run, and keeps an anchor for it (see [[#Machine anchors]]). Any other
+anchor can be served as the shell too (`hk serve add <anchor> shell`).
+
+`hk shell <machine>` opens a shell on a machine, by the name `machines/` gives it or its
+peer ID, and `hk shell <machine> <command>` runs a command there instead. In place of a
+machine it takes the shell's anchor, or a path of the soup mounting it, as
+`~/soup/machines/theseus/shell` (`machines/theseus` is what `hk shell theseus` opens).
+
+### Machine anchors
+
+A machine that serves its shell keeps a **machine anchor**: a directory naming what the
+machine serves of its own, each as a mount point of its anchor. So far that's `shell`,
+the anchor the node serves as its shell. Both anchors are derived from the machine's
+device key, as a user's root anchor is derived from theirs (the nonce is the first 16
+bytes of SHA-256 of `holokeep machine anchor\0`, the key's CID, `\0` and the entry's
+name, empty for the machine anchor). So anyone who knows the machine can work them out,
+no claim needs to say which they are, and each machine has exactly one of each. The node
+sets them when it starts serving its shell, and says nothing that's already said: the
+machine anchor's `shell` entry, and the shell anchor's `serve` claim naming this node.
+Turning the shell off leaves both; the node refuses the service (`ECONNREFUSED`).
+
+Not yet implemented: reaching another user's machines by name (as a guest), and
+more entries in the machine anchor, such as tunnels.
 
 ### Who gets one
 
@@ -317,8 +337,8 @@ and stdout, it asks for a terminal of the local one's type and size, puts the lo
 in raw mode while the shell runs, and passes size changes on (looked at every 250 ms).
 Given a command, it asks for no terminal, as ssh does. When its stdin ends it sends `^D`.
 It exits as the shell did: its exit code, or 128 plus the signal that killed it. When it
-gets no shell, it names the machine serving the anchor (by its device name) and says why,
-from the errors in [[#Who is allowed]].
+gets no shell, it names the machine serving the anchor (as `machines/` does) and says
+why, from the errors in [[#Who is allowed]].
 
 ## Privilege
 
@@ -359,4 +379,4 @@ Source: `src/claim.rs`, `src/store/claims.rs`, `src/served.rs`,
 `src/served/persist.rs`,
 `src/ninep.rs`, `src/ninep/client.rs`, `src/mount/served.rs`,
 `src/net/serve.rs`, `src/net/node/serving.rs`, `src/net/daemon.rs`, `src/shell.rs`,
-`src/shell/pty.rs`, `src/shell/client.rs`, `src/runas.rs`.
+`src/shell/pty.rs`, `src/shell/client.rs`, `src/runas.rs`, `src/machine.rs`, `src/private.rs`.

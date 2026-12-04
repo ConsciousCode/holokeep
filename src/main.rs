@@ -167,12 +167,15 @@ enum Command {
     #[cfg(feature = "net")]
     #[command(subcommand)]
     Serve(ServeCommand),
-    /// Open a shell on the machine an anchor's served from as its shell,
-    /// as whoever you act as there (`hk account as` there says); or run a
-    /// command there
+    /// Open a shell on a machine, as whoever you act as there (`hk account
+    /// as` there says); or run a command there. The machine's named as the
+    /// mount's machines/ names it, or by its peer ID, for its shell,
+    /// machines/<name>/shell; or give the shell's anchor, or a path of the
+    /// soup that mounts it
     #[cfg(feature = "net")]
     Shell {
-        anchor: Link,
+        /// A machine, the shell's anchor, or a path of the soup mounting it
+        target: String,
         /// A command to run there, in place of a login shell
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -1807,7 +1810,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         #[cfg(feature = "net")]
         Command::Serve(command) => serve(&repo_dir(args.repo)?, command),
         #[cfg(feature = "net")]
-        Command::Shell { anchor, command } => shell(&repo_dir(args.repo)?, &anchor, &command),
+        Command::Shell { target, command } => shell(&repo_dir(args.repo)?, &target, &command),
     }
 }
 
@@ -1817,8 +1820,9 @@ static SHELL_ENDED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 /// Run a shell, or a command, on the machine serving an anchor as its
 /// shell: through this node's, unless it's this one.
 #[cfg(feature = "net")]
-fn shell(dir: &Path, anchor: &Link, command: &[String]) -> anyhow::Result<()> {
+fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
     let repo = open_repo(Some(dir.to_path_buf()))?;
+    let anchor = &shell_anchor(&repo, target)?;
     let serving = repo.serving(anchor)?.with_context(|| format!("{anchor} isn't served: `hk serve add {anchor} <service>` on the machine to serve its shell"))?;
     let user = repo.user()?.or_else(|| repo.signer().map(holokeep::keys::Key::id));
     let me = holokeep::net::mesh::node_key(dir)?.public().to_peer_id();
@@ -1841,12 +1845,34 @@ fn shell(dir: &Path, anchor: &Link, command: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a machine of the mesh is called, by its node's peer ID: the name
-/// its device certificate gives, else the peer ID.
+/// What a machine of the mesh is called, by its node's peer ID: as the
+/// mount's machines/ calls it, else its peer ID.
 #[cfg(feature = "net")]
-fn machine_called(repo: &holokeep::store::Catalog, node: &str) -> anyhow::Result<String> {
+fn machine_called(repo: &Catalog, node: &str) -> anyhow::Result<String> {
     let key = holokeep::keys::from_peer_id(node);
-    Ok(repo.device_names()?.into_iter().find(|(named, _)| Some(named) == key.as_ref()).map_or_else(|| node.to_owned(), |(_, name)| name))
+    Ok(holokeep::machine::known(repo)?.into_iter().find(|(_, named)| Some(named) == key.as_ref()).map_or_else(|| node.to_owned(), |(name, _)| name))
+}
+
+/// The shell's anchor `hk shell` is given: an anchor, a path of the soup
+/// that mounts one (or is one, as `anchors/<anchor>`), or a machine, by
+/// name or peer ID, whose shell is `machines/<name>/shell`.
+#[cfg(feature = "net")]
+fn shell_anchor(repo: &Catalog, target: &str) -> anyhow::Result<Link> {
+    if let Some(anchor) = target.parse::<Link>().ok().filter(holokeep::claim::is_anchor) {
+        return Ok(anchor);
+    }
+    let path = if target.contains('/') {
+        holokeep::fs::soup_path(Path::new(target))
+    } else {
+        anyhow::ensure!(holokeep::machine::named(repo, target)?.is_some(), "{target}: no machine of that name or peer ID, nor an anchor (the mount's machines/ lists those with shells)");
+        Path::new("machines").join(target).join(holokeep::machine::SHELL)
+    };
+    let found = holokeep::fs::find(repo, &path).with_context(|| format!("no shell at {}", path.display()))?;
+    match found.at.as_ref().map(|at| holokeep::fs::mount_point(repo, at)).transpose()?.flatten() {
+        Some(anchor) => Ok(anchor),
+        None if found.rel.as_os_str().is_empty() => found.anchor.with_context(|| format!("{}: not an anchor", path.display())),
+        None => anyhow::bail!("{}: not a mount point of an anchor", path.display()),
+    }
 }
 
 /// Why a machine gave no shell, as its answer to the attach says.
