@@ -479,7 +479,6 @@ Checklist:
   - [x] No frontiers: a keep holds all its targets link to, so nothing set years ago stops it holding a version later wanted; `beyond` and `hk keep add --shallow` are gone, and a repo with a keep that stopped at a frontier is refused till it's let go of (`a_repo_whose_keeps_stopped_at_frontiers_is_refused_till_theyre_let_go`)
   - [x] Collecting garbage: what nothing keeps, judged by backrefs, condemned and let go of after a week once every member's said it doesn't keep them (`hk node collect`; `hk node run --no-collect` to turn it off)
   - [x] Collecting top down: roots first, then what they leave unreferenced as of when they were condemned, structure too, in batches
-  - [ ] Following frontiers exactly when answering for keeps, rather than counting what's beyond them as kept
   - [x] Noticing files imported in place which have gone or changed: watched while the node runs, sampled by the trickle, swept in the background at startup; members are told, and make up the copies
   - [x] Anchors: empty identities (identity CIDs of 16 random bytes) which are whatever their latest `Set` claim says; a kept anchor references only what it is now, so what it was is collected after the grace period (`hk anchor new/set/show`)
   - [x] Files imported in place as mounts on anchors, kept through them, and imported again as they change; the path is known only to the node with the file (`hk watch add`)
