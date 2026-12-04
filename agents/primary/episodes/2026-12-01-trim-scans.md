@@ -5,7 +5,7 @@ kind: episode
 date: 2026-12-01
 session: b6ebcb71-b473-4354-9509-33398b151b0d
 written: at the end of the session
-links: [union-views-worked-out-whole, refcounts-over-dag-walks]
+links: [union-views-worked-out-whole, refcounts-over-dag-walks, shell-served-by-the-node, machine-anchors]
 modified: 2026-12-01
 metadata:
   type: project
@@ -170,8 +170,30 @@ wrong reason; it now looks for the refusal, and the mutant fails it.
 The user also asked to commit the logo drafts after all, "to ensure it
 doesn't get lost".
 
+**Then, the first try** (2026-12-04). The user's first `hk shell` was
+refused with "you act as nobody…", which was wrong on every count: the
+anchor's serve claim named theseus, still on the old build ("I copied
+the binary over and then forgot to restart the service"), and ender's
+config was mode 664 (umask 002), so ender served nothing, said only in
+its log. Their `chmod -R` of `~/.holokeep` then took every directory's
+search bit, and ender's node restarted 196 times on "Permission denied"
+reading config.toml; the mount, with nothing behind it, said "no such
+file", which read as the anchor collected. I put the bits back on ender
+(`chmod -R u+X`, then `go-rwx`: node.key and swarm.key had been
+world-readable); theseus wants the same. Three commits followed, in the
+order the user agreed ("Yes that sounds perfect"): repos made closed
+(700) and a file's mode minding only where others reach it
+(`src/private.rs`); each relay failure its own errno, so `hk shell` names
+the machine and the one reason; and machine anchors, `machines/`, and
+`hk shell <machine>` ([[machine-anchors]]), the user having refused a
+reverse lookup as "a new kind of operation… with unclear semantics" and
+asked whether `machines/` should be protocol (it's a view, like `/proc`).
+
 **Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
 overlays in `work/`) wasn't looked into. Many short connections from
-192.168.1.2 to port 4011 that never show as members.
+192.168.1.2 to port 4011 that never show as members. Theseus needs its
+repo's search bits back and a restart; a guest reaching another user's
+machine by name, and dropping the shell entry when `shell = true` goes,
+aren't done.

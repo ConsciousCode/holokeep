@@ -57,8 +57,13 @@ git and in the watch.
     2026-12-03): account, then `[[user]]` in config, else nobody;
     `hk account as`; served anchors' attaches carry the uid.
   - The machine's shell ([[shell-served-by-the-node]], 2026-12-04):
-    `[[serve]] shell = true`, served by the node; `hk shell <anchor>
-    [command]`. Not yet: PAM sessions, a per-device shell grant, tunnels.
+    `[[serve]] shell = true`, served by the node; `hk shell <machine |
+    anchor | path> [command]`, the machine's shell found through its
+    machine anchor ([[machine-anchors]]), shown in the mount's
+    `machines/`. Refusals name the machine and the reason. Repos are made
+    700; a file's mode only matters if nothing above it is closed
+    (`src/private.rs`). Not yet: PAM sessions, a per-device shell grant,
+    tunnels, guests' machines by name.
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's
