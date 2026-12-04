@@ -802,7 +802,10 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     // Mounts reach anchors other nodes serve through the main mesh's node
     let (relayed, mut relays_heard) = tokio::sync::mpsc::unbounded_channel();
     let relay = if place.is_main() { relay_socket(place)? } else { None };
-    let shell = place.is_main() && serve_shells(place, &mut node)?;
+    let shell = place.is_main() && serve_shells(place)?;
+    // Its anchors are kept once the database isn't busy, as it may be
+    // while everything starts
+    let mut machine_kept = !shell;
     if place.is_main() && !crate::private::closed_to_others(&place.repo) {
         eprintln!("{} may be entered by others: `chmod 700 {0}` keeps its keys and private blocks its owner's", place.repo.display());
     }
@@ -869,6 +872,9 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 }
             },
             _ = redial.tick() => {
+                if !machine_kept {
+                    machine_kept = keep_machine(&mut node);
+                }
                 unless_busy(node.dial_members(), "dialing members")?;
                 unless_busy(node.announce_written(), "noticing members of what's written")?;
             },
@@ -950,10 +956,8 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     result
 }
 
-/// Serve the machine's shell, if the config says to, and keep its anchor
-/// and the machine anchor naming it (see `crate::machine`): whether it's
-/// served.
-fn serve_shells(place: &Place, node: &mut Node) -> Result<bool> {
+/// Serve the machine's shell, if the config says to: whether it's served.
+fn serve_shells(place: &Place) -> Result<bool> {
     // A config unfit to say what's served serves nothing, shells included
     let services = crate::served::services(&place.repo).unwrap_or_else(|e| {
         eprintln!("serving nothing: {e}");
@@ -966,15 +970,25 @@ fn serve_shells(place: &Place, node: &mut Node) -> Result<bool> {
         eprintln!("no runtime directory: the shell can't be served");
         return Ok(false);
     };
-    let key = crate::keys::from_peer_id(&node.peer_id().to_string()).ok_or_else(|| Error::Invalid("this node's key isn't an ed25519 key's".into()))?;
-    // Without them it's reached by anchors made for it, as before
-    match crate::machine::keep_shell(node.catalog_mut(), &key) {
-        Ok(shell) => eprintln!("serving this machine's shell, {shell}"),
-        Err(e) => eprintln!("serving this machine's shell, but its anchor isn't kept: {e}"),
-    }
     let shells = crate::shell::Shells::new(crate::runas::Passwd::with_groups(), rustix::process::geteuid().as_raw());
     crate::shell::listen(std::sync::Arc::new(shells), crate::shell::bind(&path)?);
     Ok(true)
+}
+
+/// Keep this machine's shell anchor and the machine anchor naming it (see
+/// `crate::machine`): whether that's done with, kept or failed for good.
+/// Without them the shell's reached by anchors made for it.
+fn keep_machine(node: &mut Node) -> bool {
+    let Some(key) = crate::keys::from_peer_id(&node.peer_id().to_string()) else {
+        eprintln!("this machine's anchor isn't kept: its key isn't an ed25519 key's");
+        return true;
+    };
+    match crate::machine::keep_shell(node.catalog_mut(), &key) {
+        Ok(shell) => eprintln!("serving this machine's shell, {shell}"),
+        Err(e) if e.is_busy() => return false,
+        Err(e) => eprintln!("serving this machine's shell, but its anchor isn't kept: {e}"),
+    }
+    true
 }
 
 /// Listen where mounts reach anchors other nodes serve, if there's

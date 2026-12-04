@@ -34,6 +34,10 @@ snapshot of the one in the soup) says how each piece works.
     PATH); for anything touching Amino.
   - `scripts/kubo-compare.sh`: for anything touching the importer.
   - `cargo install --path .` after each commit.
+- **Raise the minor version** in `Cargo.toml` (`0.2.0` → `0.3.0`) in each
+  commit that changes what `hk` does, so `hk node version` tells builds
+  apart on every machine. Commits of only docs, the wiki or `agents/`
+  leave it.
 - **Never run `cargo fmt`.** The repo isn't rustfmt-formatted: lines are
   long on purpose, and fmt rewrites every file. It was run once by
   mistake and undone.
