@@ -17,7 +17,6 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 
 - [ ] Copy the new `target/release/hk` to miny and theseus and restart their daemons
 - [ ] Decide whether machines should take new `hk` builds from the soup (a signed anchor each opts into), instead of copying over ssh
-- [ ] Run `hk watch add agents` in the repo, once the daemon runs the new build
 - [ ] Run `hk volume seal` on any machine with volumes besides the default one, so they get superblocks
 - [ ] Delete the old memory folder, `~/.claude/projects/-home-consciouscode-Desktop-coding-holokeep/memory/` (nothing reads it now)
 - [ ] Decide on `autoDreamEnabled`: let background consolidation edit `agents/harness/` (visible in git diffs), or set it to false
