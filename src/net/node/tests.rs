@@ -1779,6 +1779,32 @@ fn found(nodes: &mut [&mut Node], root: &crate::keys::Key) -> Link {
     genesis
 }
 
+/// A member that joined before its mesh had grants takes them up from
+/// the first member to name them, if its own user founded them, and not
+/// if anyone else did.
+#[tokio::test]
+async fn a_member_from_before_grants_takes_up_those_its_user_founded() {
+    let (mut a, mut b, mut c) = Box::pin(three()).await;
+    let root = one_user(&mut [&mut a, &mut b, &mut c]);
+    // A stranger's first grant, named by a, is no mesh of c's
+    let stranger = crate::keys::Key::generate().expect("key");
+    let theirs = a.catalog().found_grants(&stranger).expect("found");
+    a.members().set_genesis(&theirs).expect("genesis");
+    a.reload().expect("reload");
+    let taken = |n: &[&mut Node]| n[2].members().genesis().expect("genesis").is_some();
+    assert!(!within(Duration::from_secs(3), &mut [&mut a, &mut b, &mut c], taken).await, "c took a stranger's grants");
+
+    // Its own user's, named by b, it takes up
+    let genesis = b.catalog().found_grants(&root).expect("found");
+    let machines: Vec<Link> = [&a, &b, &c].iter().map(|node| key_of(node)).collect();
+    b.catalog().grant(&genesis, &machines, &[MACHINE.to_owned()], &[]).expect("grant");
+    b.members().set_genesis(&genesis).expect("genesis");
+    b.reload().expect("reload");
+    let kc = key_of(&c);
+    assert!(until(&mut [&mut a, &mut b, &mut c], |n| says(n[2], &kc, MACHINE)).await);
+    assert_eq!(c.members().genesis().expect("genesis"), Some(genesis));
+}
+
 #[tokio::test]
 async fn grants_say_which_machines_are_let_in() {
     let (mut a, mut b, mut c) = Box::pin(three()).await;

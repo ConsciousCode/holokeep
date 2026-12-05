@@ -423,6 +423,10 @@ pub struct Node {
     /// The mesh's first grant and its grants, worked out, once it has
     /// them: who's in it is what they say.
     granted: Option<(Link, crate::grants::State)>,
+    /// A first grant a member named, to this node, which joined before
+    /// its mesh had grants: taken as its mesh's once it's here and this
+    /// node's user founded it (see `took_grants`).
+    offered: Option<Link>,
     /// The claims shared with each guest a member hosts that it's been
     /// noticed of and answered, by (member, guest's key CID's bytes): what's
     /// noticed again is only what's new, until the grants change.
@@ -592,7 +596,7 @@ impl Node {
             condemned, presence,
             changed: Vec::new(),
             condemning: HashMap::new(),
-            granted: None,
+            granted: None, offered: None,
             guests_noticed: HashMap::new(),
             guest_notices: HashMap::new(),
             guest_pushes: HashSet::new(),
@@ -975,9 +979,13 @@ impl Node {
         let evidence = self.grant_evidence()?;
         let have = match (&self.granted, self.members.genesis()?) {
             (Some((genesis, _)), _) => Have::new(genesis, evidence.into_iter().map(|(cid, _)| cid)),
-            // Its first grant known, as a ticket says, but not yet here
+            // Its first grant known, as a ticket says, or a member named
+            // it, but not yet here
             (None, Some(genesis)) => Have::new(&genesis, []),
-            (None, None) => return Ok(()),
+            (None, None) => match &self.offered {
+                Some(genesis) => Have::new(genesis, []),
+                None => return Ok(()),
+            },
         };
         self.swarm.behaviour_mut().grants.send_request(&peer, have);
         Ok(())
@@ -992,12 +1000,40 @@ impl Node {
         for claim in sent.claims() {
             self.catalog.put_block(&claim.block(), crate::cid::CidVersion::V1)?;
         }
+        self.take_offered()?;
         if self.refresh_grants()? {
             self.reload_allowed()?;
             for peer in self.connected() {
                 self.ask_grants(peer)?;
             }
             unless_busy(self.announce(), "noticing guests of what's shared with them")?;
+        }
+        Ok(())
+    }
+
+    /// Take the first grant a member offered as this mesh's, if it has
+    /// none, the grant's here, and this node's own user founded it: only
+    /// their root key could have, so no member can put this node in a mesh
+    /// of anyone else's.
+    fn take_offered(&mut self) -> Result<()> {
+        let Some(genesis) = self.offered.clone() else {
+            return Ok(());
+        };
+        if self.members.genesis()?.is_some() {
+            self.offered = None;
+            return Ok(());
+        }
+        let user = self.catalog.user()?;
+        match self.catalog.grant_state(&genesis)? {
+            Some(state) if Some(state.founder()) == user.as_ref() => {
+                eprintln!("this mesh has grants, founded by its user: who's in it is what they say from now on");
+                self.members.set_genesis(&genesis)?;
+                self.offered = None;
+            },
+            // Someone else's: another member may offer this mesh's own
+            Some(_) => self.offered = None,
+            // Not all here yet
+            None => {},
         }
         Ok(())
     }
@@ -1015,6 +1051,12 @@ impl Node {
                         let behind = theirs.iter().any(|cid| !ours.contains(cid));
                         let missing = mine.into_iter().filter(|(cid, _)| !theirs.contains(&cid.to_bytes())).collect();
                         (Sent::new(missing), behind)
+                    },
+                    // Joined before the mesh had grants: ask for them
+                    // under the first the member names, to see who founded it
+                    None if known.is_none() && self.offered.is_none() => {
+                        self.offered = request.mesh();
+                        (Sent::default(), self.offered.is_some())
                     },
                     _ => (Sent::default(), false),
                 };

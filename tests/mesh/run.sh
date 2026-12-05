@@ -511,6 +511,9 @@ scenario_revoke() {
     on one hk device revoke "$peer" --until "$sign" </dev/null >/dev/null
     on one hk device list | grep "$peer" | grep "revoked" >/dev/null || fail "it isn't revoked"
     on one hk keep ls | grep "$block" >/dev/null || fail "what was trusted isn't kept"
+    # And it's no machine of the mesh's now: shut out
+    ! on one hk node grant ls | grep "$peer" | grep -q /mesh/machine || fail "a revoked device is still a machine of the mesh"
+    wait_for "leaving to be shut out" sh_on one "! hk node peers | grep -q '$peer'"
 }
 
 # Every device gone, a new machine with a backup and the passphrase is the user
@@ -568,14 +571,14 @@ scenario_forget() {
     machine ghost
     invite one ghost
     local ghost
-    ghost=$(on one hk node peers | grep -- "	-	" | cut -f1 | head -1)
+    ghost=$(on one hk node peers | awk -F '\t' '$2 == "-" { print $1; exit }')
     [ -n "$ghost" ] || fail "no member away"
     # Members tell each other of members as they connect
     reconnect_two() {
         cut_off two
-        wait_for "two to be gone" sh_on one "hk node peers | grep -v $ghost | grep -q -- '	-	'"
+        wait_for "two to be gone" sh_on one "hk node peers | grep -v $ghost | cut -f2 | grep -qx -- -"
         put_back two
-        wait_for "two to be back" sh_on one "! hk node peers | grep -v $ghost | grep -q -- '	-	'"
+        wait_for "two to be back" sh_on one "! hk node peers | grep -v $ghost | cut -f2 | grep -qx -- -"
     }
     reconnect_two
     wait_for "two to hear of the ghost" sh_on two "hk node peers | grep -q $ghost"

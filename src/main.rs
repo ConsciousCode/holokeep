@@ -3180,7 +3180,38 @@ fn revoke_device(dir: &Path, repo: &Catalog, peer: &str, until: &[String], dry_r
     let mut repo = Catalog::open_repo(dir)?;
     let resigned = repo.batch(|repo| repo.revoke_trusting(&root, &device, &trusted))?;
     out!("revoked {peer}; signed {resigned} of its claims again");
+    #[cfg(feature = "net")]
+    shut_out(dir, &repo, &device)?;
     Ok(())
+}
+
+/// Take away what makes a revoked device one of the mesh's, a machine or
+/// a client, if its grants say it is: it was given that by a grant that
+/// still counts, whoever signed it, so revoking alone leaves it let in.
+#[cfg(feature = "net")]
+fn shut_out(dir: &Path, repo: &Catalog, device: &Link) -> anyhow::Result<()> {
+    use holokeep::grants::{CLIENT, MACHINE};
+    let place = holokeep::net::mesh::Place::main(dir);
+    let Some(genesis) = holokeep::net::daemon::members(&place)?.genesis()? else {
+        return Ok(());
+    };
+    let Some(state) = repo.grant_state(&genesis)? else {
+        return Ok(());
+    };
+    let held: Vec<String> = [MACHINE, CLIENT].into_iter().filter(|command| state.holds(device, command)).map(str::to_owned).collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    match repo.grant(&genesis, std::slice::from_ref(device), &[], &held) {
+        Ok(_) => {
+            eprintln!("took {} away from it, so the mesh lets it in no more", held.join(" and "));
+            reload(&place)
+        },
+        Err(e) => {
+            eprintln!("warning: it's still let in, holding {}: {e}", held.join(" and "));
+            Ok(())
+        },
+    }
 }
 
 /// A duration, in seconds: a number and a unit, `s`, `m`, `h`, `d` or `w`.

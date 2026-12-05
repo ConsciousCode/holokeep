@@ -324,6 +324,9 @@ Grants are exchanged between machines over the protocol
 So a revocation, or a re-signing, spreads in the same way as a new grant. Only
 claims that arrive under their own correct CIDs are stored. A machine belonging to
 another mesh, or one without grants, answers with nothing. A machine that knows the
-first grant but has no grants yet asks for them.
+first grant but has no grants yet asks for them. A machine that joined before its mesh had grants, so
+that no ticket told it the first grant, asks for the grants under the first one a
+member names. It takes that grant as its mesh's only if its own user founded it, which
+only their root key could do, so no member can put it in someone else's mesh.
 
 Source: `src/claim.rs`, `src/grants.rs`, `src/store.rs`, `src/store/claims.rs`, `src/net/grants.rs`, `src/net/node.rs`, `src/net/mesh.rs`, `src/main.rs`, `src/mount.rs`.

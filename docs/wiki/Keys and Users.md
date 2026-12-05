@@ -76,6 +76,10 @@ before it was lost still stands, and nothing it said afterwards does.
 - The claims that keep the user's sealed root and root anchor (the user's
   top-level directory) are re-signed in any case, since losing either would
   be harmful.
+- In a mesh with grants, the revoked device's `/mesh/machine` and
+  `/mesh/client`, if it holds them, are taken away by a new grant, since the
+  grant that gave them still counts whoever signed it. So the mesh no longer
+  lets it in (see [[Grants]]).
 
 ## The sealed root
 

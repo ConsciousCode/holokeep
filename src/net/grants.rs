@@ -12,7 +12,10 @@
 //!
 //! Grants are few, so they're named in full each time, not by heads.
 //! A machine of an older build doesn't speak this, and a machine of
-//! another mesh, or none with grants, is answered with nothing.
+//! another mesh, or none with grants, is answered with nothing. A machine
+//! that joined before its mesh had grants learns them from the first
+//! member to name them, asking for them under that first grant, and takes
+//! it as its mesh's only if its own user's root key founded it.
 
 use libp2p::StreamProtocol;
 use serde::{Deserialize, Serialize};
@@ -42,6 +45,11 @@ pub struct Sent {
 impl Have {
     pub fn new(genesis: &Link, have: impl IntoIterator<Item = Link>) -> Self {
         Self { mesh: ByteBuf::from(genesis.to_bytes()), have: have.into_iter().map(|cid| ByteBuf::from(cid.to_bytes())).collect() }
+    }
+
+    /// The mesh's first grant it's under, if that's a CID.
+    pub fn mesh(&self) -> Option<Link> {
+        Link::decode(&self.mesh).ok()
     }
 
     /// Whether it's of this mesh.
