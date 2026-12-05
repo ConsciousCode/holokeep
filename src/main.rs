@@ -180,6 +180,20 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Reach a port of a machine's own (localhost there) from a port here,
+    /// till interrupted, as `ssh -L` does: each connection to 127.0.0.1
+    /// here is one there. The machine's named as for `hk shell`, for its
+    /// tunnels, machines/<name>/tunnel
+    #[cfg(feature = "net")]
+    Tunnel {
+        /// A machine, the tunnels' anchor, or a path of the soup mounting it
+        target: String,
+        /// The port there
+        port: u16,
+        /// The port here [default: the same]
+        #[arg(long)]
+        here: Option<u16>,
+    },
     /// Mount the soup as a filesystem until interrupted: the root anchor's
     /// names, beside cid/<cid>, anchors/<anchor> and tags/<tag>/<cid>.
     /// What's written to an anchor is committed, setting it, once it's
@@ -1831,6 +1845,8 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Serve(command) => serve(&repo_dir(args.repo)?, command),
         #[cfg(feature = "net")]
         Command::Shell { target, command } => shell(&repo_dir(args.repo)?, &target, &command),
+        #[cfg(feature = "net")]
+        Command::Tunnel { target, port, here } => tunnel(&repo_dir(args.repo)?, &target, port, here),
     }
 }
 
@@ -1841,9 +1857,32 @@ static SHELL_ENDED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 /// shell: through this node's, unless it's this one.
 #[cfg(feature = "net")]
 fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
+    let (client, root) = attach_own(dir, target, holokeep::machine::SHELL)?;
+    let command = (!command.is_empty()).then(|| command.join(" "));
+    let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
+    let _ = SHELL_ENDED.set(ended);
+    Ok(())
+}
+
+/// Carry connections to a port here to a port of a machine's own, through
+/// its tunnels, till interrupted.
+#[cfg(feature = "net")]
+fn tunnel(dir: &Path, target: &str, port: u16, here: Option<u16>) -> anyhow::Result<()> {
+    anyhow::ensure!(port != 0, "a port, not 0");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", here.unwrap_or(port))).with_context(|| format!("listening on 127.0.0.1:{}", here.unwrap_or(port)))?;
+    let (client, root) = attach_own(dir, target, holokeep::machine::TUNNEL)?;
+    eprintln!("127.0.0.1:{} here is {target}'s port {port}; interrupt to stop", listener.local_addr()?.port());
+    holokeep::shell::client::tunnel(&client, root, &listener, port).context("the tunnels can't be reached")?;
+    Ok(())
+}
+
+/// Attach to what a machine serves itself, `what` (its shell or tunnels),
+/// found by `target`: through this node's, unless it's this one.
+#[cfg(feature = "net")]
+fn attach_own(dir: &Path, target: &str, what: &str) -> anyhow::Result<(std::sync::Arc<holokeep::ninep::client::Client>, u32)> {
     let repo = open_repo(Some(dir.to_path_buf()))?;
-    let anchor = &shell_anchor(&repo, target)?;
-    let serving = repo.serving(anchor)?.with_context(|| format!("{anchor} isn't served: `hk serve add {anchor} <service>` on the machine to serve its shell"))?;
+    let anchor = &own_anchor(&repo, target, what)?;
+    let serving = repo.serving(anchor)?.with_context(|| format!("{anchor} isn't served: `hk serve add {anchor} <service>` on the machine to serve its {what}"))?;
     let user = repo.user()?.or_else(|| repo.signer().map(holokeep::keys::Key::id));
     let me = holokeep::net::mesh::node_key(dir)?.public().to_peer_id();
     let node = multibase::Base::Base58Btc.encode(serving.node());
@@ -1859,11 +1898,8 @@ fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
     };
     let client = std::sync::Arc::new(client);
     let uname = user.map(|user| user.to_string()).unwrap_or_default();
-    let (root, _) = client.attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw()).map_err(|e| unshelled(e, (&machine, &this), anchor, service))?;
-    let command = (!command.is_empty()).then(|| command.join(" "));
-    let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
-    let _ = SHELL_ENDED.set(ended);
-    Ok(())
+    let (root, _) = client.attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw()).map_err(|e| unshelled(e, (&machine, &this), anchor, (service, what)))?;
+    Ok((client, root))
 }
 
 /// What a machine of the mesh is called, by its node's peer ID: as the
@@ -1874,21 +1910,24 @@ fn machine_called(repo: &Catalog, node: &str) -> anyhow::Result<String> {
     Ok(holokeep::machine::known(repo)?.into_iter().find(|(_, named)| Some(named) == key.as_ref()).map_or_else(|| node.to_owned(), |(name, _)| name))
 }
 
-/// The shell's anchor `hk shell` is given: an anchor, a path of the soup
-/// that mounts one (or is one, as `anchors/<anchor>`), or a machine, by
-/// name or peer ID, whose shell is `machines/<name>/shell`.
+/// The anchor of what a machine serves itself, `what` (its shell or
+/// tunnels), as `hk shell` or `hk tunnel` is given it.
+///
+/// It's an anchor, a path of the soup that mounts one (or is one, as
+/// `anchors/<anchor>`), or a machine, by name or peer ID, whose `what` is
+/// `machines/<name>/<what>`.
 #[cfg(feature = "net")]
-fn shell_anchor(repo: &Catalog, target: &str) -> anyhow::Result<Link> {
+fn own_anchor(repo: &Catalog, target: &str, what: &str) -> anyhow::Result<Link> {
     if let Some(anchor) = target.parse::<Link>().ok().filter(holokeep::claim::is_anchor) {
         return Ok(anchor);
     }
     let path = if target.contains('/') {
         holokeep::fs::soup_path(Path::new(target))
     } else {
-        anyhow::ensure!(holokeep::machine::named(repo, target)?.is_some(), "{target}: no machine of that name or peer ID, nor an anchor (the mount's machines/ lists those with shells)");
-        Path::new("machines").join(target).join(holokeep::machine::SHELL)
+        anyhow::ensure!(holokeep::machine::named(repo, target)?.is_some(), "{target}: no machine of that name or peer ID, nor an anchor (the mount's machines/ lists those serving anything of their own)");
+        Path::new("machines").join(target).join(what)
     };
-    let found = holokeep::fs::find(repo, &path).with_context(|| format!("no shell at {}", path.display()))?;
+    let found = holokeep::fs::find(repo, &path).with_context(|| format!("no {what} at {}", path.display()))?;
     match found.at.as_ref().map(|at| holokeep::fs::mount_point(repo, at)).transpose()?.flatten() {
         Some(anchor) => Ok(anchor),
         None if found.rel.as_os_str().is_empty() => found.anchor.with_context(|| format!("{}: not an anchor", path.display())),
@@ -1898,17 +1937,17 @@ fn shell_anchor(repo: &Catalog, target: &str) -> anyhow::Result<Link> {
 
 /// Why a machine gave no shell, as its answer to the attach says.
 #[cfg(feature = "net")]
-fn unshelled(e: io::Error, (machine, this): (&str, &str), anchor: &Link, service: &str) -> anyhow::Error {
+fn unshelled(e: io::Error, (machine, this): (&str, &str), anchor: &Link, (service, what): (&str, &str)) -> anyhow::Error {
     use holokeep::ninep::client::libc_errno::{EACCES, ECONNREFUSED, EHOSTUNREACH, ENOTCONN, EPERM, EPROTONOSUPPORT, ETIMEDOUT};
     let why = match e.raw_os_error() {
-        Some(EPERM) => format!("{machine} lets you in, but your root key hasn't given this device a shell: `hk device grant /serve/{service} {this}`, with your passphrase"),
-        Some(EACCES) => format!("{machine} gives you no shell: you act as nobody there, or as no one it can become, or grants on {anchor} don't let you write it"),
+        Some(EPERM) => format!("{machine} lets you in, but your root key hasn't given this device its {what}: `hk device grant /serve/{service} {this}`, with your passphrase"),
+        Some(EACCES) => format!("{machine} gives you no {what}: you act as nobody there, or as no one it can become, or grants on {anchor} don't let you write it"),
         Some(ECONNREFUSED) => format!("{machine} serves no {service:?}: its config.toml has no `[[serve]]` of that name, or isn't fit to say what's served (its node's log says why)"),
         Some(ENOTCONN) => format!("{machine}'s {service:?} isn't running"),
         Some(EHOSTUNREACH) => format!("{machine} isn't connected to this machine (see `hk node peers`)"),
         Some(EPROTONOSUPPORT) => format!("{machine}'s node is too old to serve anchors"),
         Some(ETIMEDOUT) => format!("{machine} didn't answer in time"),
-        _ => format!("no shell from {machine}"),
+        _ => format!("no {what} from {machine}"),
     };
     anyhow::Error::new(e).context(why)
 }

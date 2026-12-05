@@ -1,19 +1,27 @@
-//! The machine's shell, served over 9P2000.L by the node itself, as the
-//! `[[serve]]` service with `shell = true` (see the wiki's Servers page).
+//! The machine's shell and its tunnels, served over 9P2000.L by the node
+//! itself.
+//!
+//! They're the `[[serve]]` services with `shell = true` and
+//! `tunnel = true` (see the wiki's Servers page). Each session's far end
+//! is a file: a shell's terminal, or a tunnel's connection to a port of
+//! this machine's own (localhost).
 //!
 //! Sessions in the style of the clone files of Plan 9's `/net`:
 //!
 //! - `clone`: opening it starts a session, and the file opened is then
 //!   that session's `ctl`;
-//! - `<n>/ctl`: reading it gives the session's number. Lines written to it
-//!   say `term <TERM>`, `size <rows> <cols>`, `start` or `start <command>`
-//!   (a login shell, or the shell running the command), and `hangup`;
-//! - `<n>/data`: what the shell writes, read, and what's written is typed
-//!   at it. A read waits up to `HOLD` for something to say, then answers
+//! - `<n>/ctl`: reading it gives the session's number. Lines written to
+//!   it, of a shell, say `term <TERM>`, `size <rows> <cols>`, `start` or
+//!   `start <command>` (a login shell, or the shell running the command);
+//!   of a tunnel, `connect <port>`, and `eof`, which ends what's sent but
+//!   not what's heard; and of either, `hangup`;
+//! - `<n>/data`: what the far end says, read, and what's written is sent
+//!   to it. A read waits up to `HOLD` for something to say, then answers
 //!   `EAGAIN`, so that no relay's timeout cuts in; it ends (reads nothing)
-//!   once the shell's gone and all it said is read;
-//! - `<n>/status`: `not started`, `running`, `exited <code>` or
-//!   `killed <signal>`.
+//!   once the far end's gone and all it said is read;
+//! - `<n>/status`: of a shell, `not started`, `running`, `exited <code>`
+//!   or `killed <signal>`; of a tunnel, `not connected`, `connected` or
+//!   `closed`.
 //!
 //! A session lasts while its `ctl` is open: when it's closed, as when its
 //! connection ends, the shell's hung up. Each user sees only their own
@@ -24,7 +32,9 @@
 //! they act as here, which only the node or the node's own user can have
 //! said, since the socket is theirs alone. Nobody gets no shell, nor
 //! anyone not a user of the host; a node not running as root gives shells
-//! only as its own user, since it can't become anyone else.
+//! only as its own user, since it can't become anyone else. Tunnels go
+//! to the same: a connection from localhost carries what this machine
+//! trusts of itself, which is a shell's to have.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -51,14 +61,25 @@ const BUFFERED: usize = 1 << 20;
 const EAGAIN: i32 = 11;
 const EBUSY: i32 = 16;
 const EPERM: i32 = 1;
+const ECONNREFUSED: i32 = 111;
+/// The longest a tunnel waits to connect.
+const CONNECT: Duration = Duration::from_secs(10);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The shells served, by session.
+/// What's served: the machine's shell, or tunnels to its own ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Shell,
+    Tunnel,
+}
+
+/// The shells or tunnels served, by session.
 #[derive(Debug)]
 pub struct Shells {
+    kind: Kind,
     passwd: Passwd,
     /// The uid this runs as: only root becomes anyone else.
     me: u32,
@@ -82,8 +103,9 @@ struct Session {
 #[derive(Debug, Default)]
 struct State {
     asked: pty::Asked,
-    /// The terminal's other end, once started.
-    pty: Option<File>,
+    /// The far end, once started: a shell's terminal, or a tunnel's
+    /// connection.
+    io: Option<File>,
     pid: Option<rustix::process::Pid>,
     /// What it's said that's not yet read.
     out: VecDeque<u8>,
@@ -135,14 +157,14 @@ impl Node {
 }
 
 impl Shells {
-    /// Shells for the host's users, as `me`.
-    pub fn new(passwd: Passwd, me: u32) -> Self {
-        Self::holding(passwd, me, HOLD)
+    /// Shells, or tunnels, for the host's users, as `me`.
+    pub fn new(kind: Kind, passwd: Passwd, me: u32) -> Self {
+        Self::holding(kind, passwd, me, HOLD)
     }
 
     /// As `new`, a read waiting at most `hold`.
-    pub fn holding(passwd: Passwd, me: u32, hold: Duration) -> Self {
-        Self { passwd, me, hold, sessions: Mutex::default(), next: AtomicU32::new(1) }
+    pub fn holding(kind: Kind, passwd: Passwd, me: u32, hold: Duration) -> Self {
+        Self { kind, passwd, me, hold, sessions: Mutex::default(), next: AtomicU32::new(1) }
     }
 
     /// Whether a uid may have a shell here: it's a user of the host, not
@@ -191,19 +213,51 @@ impl Shells {
         })?;
         let reader = started.pty.try_clone().map_err(|_| crate::ninep::client::libc_errno::EIO)?;
         state.pid = rustix::process::Pid::from_raw(i32::try_from(started.child.id()).unwrap_or(0));
-        state.pty = Some(started.pty);
+        state.io = Some(started.pty);
         state.status = None;
         drop(state);
         pump(Arc::clone(session), reader);
         wait(Arc::clone(session), started.child);
         Ok(())
     }
+
+    /// Connect a session's tunnel to a port of this machine's own.
+    fn connect(session: &Arc<Session>, port: u16) -> Result<(), i32> {
+        let mut state = lock(&session.state);
+        if state.io.is_some() || state.status.is_some() {
+            return Err(EBUSY);
+        }
+        let addrs = [std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))];
+        let mut refused = ECONNREFUSED;
+        for addr in addrs {
+            match std::net::TcpStream::connect_timeout(&addr, CONNECT) {
+                Ok(stream) => {
+                    let _ = stream.set_nodelay(true);
+                    let io = File::from(std::os::fd::OwnedFd::from(stream));
+                    let reader = io.try_clone().map_err(|_| crate::ninep::client::libc_errno::EIO)?;
+                    state.io = Some(io);
+                    drop(state);
+                    pump(Arc::clone(session), reader);
+                    return Ok(());
+                },
+                Err(e) => refused = e.raw_os_error().unwrap_or(ECONNREFUSED),
+            }
+        }
+        Err(refused)
+    }
 }
 
-/// Hang up a session's shell, if it's still running.
+/// Hang up a session: its shell, if it's still running, or its tunnel's
+/// connection.
 fn hang_up(state: &State) {
-    if let (Some(pid), None) = (state.pid, &state.status) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::HUP);
+    match (state.pid, &state.status, &state.io) {
+        (Some(pid), None, _) => {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::HUP);
+        },
+        (None, _, Some(io)) => {
+            let _ = rustix::net::shutdown(io, rustix::net::Shutdown::Both);
+        },
+        _ => {},
     }
 }
 
@@ -230,7 +284,13 @@ fn pump(session: Arc<Session>, mut pty: File) {
             drop(state);
             session.changed.notify_all();
         }
-        lock(&session.state).pumped = true;
+        let mut state = lock(&session.state);
+        state.pumped = true;
+        // A tunnel's ended with its connection; a shell's when it exits
+        if state.pid.is_none() && state.status.is_none() {
+            state.status = Some("closed".into());
+        }
+        drop(state);
         session.changed.notify_all();
     });
     if spawned.is_err() {
@@ -249,7 +309,7 @@ fn wait(session: Arc<Session>, mut child: std::process::Child) {
         let mut state = lock(&session.state);
         state.status = Some(status);
         // Its terminal's ours alone now: what's left in it is read, then EIO
-        state.pty = None;
+        state.io = None;
         drop(state);
         session.changed.notify_all();
     });
@@ -473,7 +533,15 @@ impl Conn {
             Node::Status(n) => {
                 let session = self.session(n)?;
                 let state = lock(&session.state);
-                let status = state.status.clone().unwrap_or_else(|| if state.pid.is_some() { "running".into() } else { "not started".into() });
+                let status = state.status.clone().unwrap_or_else(|| {
+                    match (self.shells.kind, state.pid.is_some() || state.io.is_some()) {
+                        (Kind::Shell, true) => "running",
+                        (Kind::Shell, false) => "not started",
+                        (Kind::Tunnel, true) => "connected",
+                        (Kind::Tunnel, false) => "not connected",
+                    }
+                    .into()
+                });
                 drop(state);
                 text_from(&format!("{status}\n"), offset, count)
             },
@@ -519,8 +587,8 @@ impl Conn {
         match (node, open) {
             (_, false) => Err(EBADF),
             (Node::Data(n), true) => {
-                let pty = lock(&self.session(n)?.state).pty.as_ref().map(File::try_clone).ok_or(EINVAL)?.map_err(|_| EINVAL)?;
-                (&pty).write_all(data).map_err(|e| e.raw_os_error().unwrap_or(EINVAL))?;
+                let io = lock(&self.session(n)?.state).io.as_ref().map(File::try_clone).ok_or(EINVAL)?.map_err(|_| EINVAL)?;
+                (&io).write_all(data).map_err(|e| e.raw_os_error().unwrap_or(EINVAL))?;
                 Ok(Rmsg::Write { count })
             },
             (Node::Ctl(n), true) => {
@@ -537,8 +605,25 @@ impl Conn {
     /// Do what a line written to a session's `ctl` says.
     fn ctl(&self, session: &Arc<Session>, line: &str) -> Result<(), i32> {
         let (word, rest) = line.split_once(' ').map_or((line, ""), |(word, rest)| (word, rest.trim()));
+        match (self.shells.kind, word) {
+            (_, "") => Ok(()),
+            (_, "hangup") => {
+                hang_up(&lock(&session.state));
+                Ok(())
+            },
+            (Kind::Shell, word) => self.shell_ctl(session, word, rest),
+            (Kind::Tunnel, "connect") => Shells::connect(session, rest.parse().ok().filter(|&port| port != 0).ok_or(EINVAL)?),
+            (Kind::Tunnel, "eof") => {
+                let io = lock(&session.state).io.as_ref().map(File::try_clone).ok_or(EINVAL)?.map_err(|_| EINVAL)?;
+                rustix::net::shutdown(&io, rustix::net::Shutdown::Write).map_err(rustix::io::Errno::raw_os_error)
+            },
+            (Kind::Tunnel, _) => Err(EINVAL),
+        }
+    }
+
+    /// Do what a line written to a shell's `ctl` says.
+    fn shell_ctl(&self, session: &Arc<Session>, word: &str, rest: &str) -> Result<(), i32> {
         match word {
-            "" => Ok(()),
             "term" if !rest.is_empty() => {
                 lock(&session.state).asked.term = Some(rest.to_owned());
                 Ok(())
@@ -548,15 +633,11 @@ impl Conn {
                 let (Some(Ok(rows)), Some(Ok(cols)), None) = (numbers.next(), numbers.next(), numbers.next()) else { return Err(EINVAL) };
                 let mut state = lock(&session.state);
                 state.asked.size = (rows, cols);
-                let resized = state.pty.as_ref().map(|pty| pty::resize(pty, (rows, cols)));
+                let resized = state.io.as_ref().map(|pty| pty::resize(pty, (rows, cols)));
                 drop(state);
                 resized.transpose().map(drop).map_err(|_| EINVAL)
             },
             "start" => self.shells.start(session, (!rest.is_empty()).then(|| rest.to_owned())),
-            "hangup" => {
-                hang_up(&lock(&session.state));
-                Ok(())
-            },
             _ => Err(EINVAL),
         }
     }

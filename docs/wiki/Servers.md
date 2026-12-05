@@ -83,6 +83,14 @@ name = "shell"
 shell = true                          # in place of a socket
 ```
 
+Or, for tunnels to the machine's own ports (see [[#Tunnels]]):
+
+```toml
+[[serve]]
+name = "tunnel"
+tunnel = true
+```
+
 A service runs as the owner of the configuration that defines it. A user's services are
 defined in their repo's `config.toml` and run as that user. A service running as root
 (the system administrator) must be defined in a configuration that only root can write,
@@ -269,19 +277,18 @@ machine it takes the shell's anchor, or a path of the soup mounting it, as
 
 ### Machine anchors
 
-A machine that serves its shell keeps a **machine anchor**: a directory naming what the
-machine serves of its own, each as a mount point of its anchor. So far that's `shell`,
-the anchor the node serves as its shell. Both anchors are derived from the machine's
+A machine that serves its shell or tunnels keeps a **machine anchor**: a directory naming
+what the machine serves of its own, each as a mount point of its anchor: `shell`, the
+anchor the node serves as its shell, and `tunnel`, the one it serves as its tunnels. Both anchors are derived from the machine's
 device key, as a user's root anchor is derived from theirs (the nonce is the first 16
 bytes of SHA-256 of `holokeep machine anchor\0`, the key's CID, `\0` and the entry's
 name, empty for the machine anchor). So anyone who knows the machine can work them out,
 no claim needs to say which they are, and each machine has exactly one of each. The node
-sets them when it starts serving its shell, and says nothing that's already said: the
-machine anchor's `shell` entry, and the shell anchor's `serve` claim naming this node.
+sets them when it starts serving each, and says nothing that's already said: the
+machine anchor's entry, and the anchor's `serve` claim naming this node.
 Turning the shell off leaves both; the node refuses the service (`ECONNREFUSED`).
 
-Not yet implemented: reaching another user's machines by name (as a guest), and
-more entries in the machine anchor, such as tunnels.
+Not yet implemented: reaching another user's machines by name (as a guest).
 
 ### Who gets one
 
@@ -347,6 +354,35 @@ Given a command, it asks for no terminal, as ssh does. When its stdin ends it se
 It exits as the shell did: its exit code, or 128 plus the signal that killed it. When it
 gets no shell, it names the machine serving the anchor (as `machines/` does) and says
 why, from the errors in [[#Who is allowed]].
+
+## Tunnels
+
+A `[[serve]]` service with `tunnel = true`, named `tunnel`, carries connections to the
+machine's own ports, the way `ssh -L` does. The node serves it itself, on a socket of
+the repo's (`tunnel.sock`), and names it in the machine anchor as `tunnel`.
+
+- Its sessions are the shell's (see [[#The files]]), with a connection at the far end
+  in place of a terminal. A session's `ctl` takes `connect <port>`, which connects to
+  that port on `127.0.0.1`, else `::1`, within 10 s, and nowhere else; `eof`, which
+  ends what's sent but not what's heard (a TCP half-close); and `hangup`. `data`
+  carries the connection both ways, and `status` says `not connected`, `connected`
+  or `closed`.
+- Who gets one is as for the shell (see [[#Who gets one]]), with `/serve/tunnel` in
+  place of `/serve/shell`. They're separate grants, so a device can have tunnels
+  without a shell, or the reverse. A connection from localhost carries whatever the
+  machine trusts of itself (many servers let localhost in without a password), so
+  tunnels go only to those who could open the same connection from a shell there:
+  never nobody, and from a node not running as root, only its own user. The
+  connection is made by the node, as the node's user.
+- Only the machine's own ports for now: reaching other hosts through it isn't
+  implemented.
+
+`hk tunnel <machine> <port> [--here <port>]` listens on `127.0.0.1` here, on the same
+port unless `--here` says another. Each connection to it opens a session of its own
+there and connects it to `<port>`. When the local side stops sending, the session is
+sent `eof`. When the far side ends, the local connection is closed. The machine is
+named as for `hk shell`, so its tunnels are `machines/<name>/tunnel`. It runs till
+interrupted, and refusals are worded as for `hk shell`.
 
 ## Privilege
 

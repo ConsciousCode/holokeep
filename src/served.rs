@@ -12,8 +12,8 @@
 //! A file or directory others could write is fine where they can't reach
 //! it, under a directory closed to them (see `crate::private`).
 //!
-//! The machine's shell is the one service the node serves itself, on a
-//! socket of the repo's (see `crate::shell`).
+//! The machine's shell and tunnels are the services the node serves
+//! itself, each on a socket of the repo's (see `crate::shell`).
 
 use std::io;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
@@ -85,7 +85,13 @@ pub fn relay_socket(repo: &Path) -> Option<PathBuf> {
 /// Where the repo's running node serves the machine's shell (see
 /// `repo_socket`).
 pub fn shell_socket(repo: &Path) -> Option<PathBuf> {
-    repo_socket(repo, "shell")
+    own_socket(repo, crate::machine::SHELL)
+}
+
+/// Where the repo's running node serves what it serves itself, the shell
+/// or tunnels, by name (see `repo_socket`).
+pub fn own_socket(repo: &Path, own: &str) -> Option<PathBuf> {
+    repo_socket(repo, own)
 }
 
 /// A socket of the repo's running node's, by what it's for.
@@ -134,9 +140,12 @@ pub fn services(repo: &Path) -> Result<Vec<Service>, Error> {
     if !services.is_empty() {
         config_fit(&path, meta.uid(), meta.mode(), me(), crate::private::closed_to_others(repo)).map_err(Error::Unfit)?;
     }
-    // The shell's served by the node itself, on the repo's socket for it
-    for service in services.iter_mut().filter(|service| service.shell) {
-        service.socket = shell_socket(repo);
+    // The shell and tunnels are served by the node itself, on the repo's
+    // sockets for them
+    for service in &mut services {
+        if let Some(own) = service.own() {
+            service.socket = own_socket(repo, own);
+        }
     }
     Ok(services)
 }

@@ -14,7 +14,7 @@ fn me() -> u32 {
 /// A client of shells served as this process's user, waiting `hold` on
 /// a read.
 fn connected(hold: Duration) -> Client {
-    connected_to(&Arc::new(Shells::holding(passwd(me()), me(), hold)))
+    connected_to(&Arc::new(Shells::holding(Kind::Shell, passwd(me()), me(), hold)))
 }
 
 fn connected_to(shells: &Arc<Shells>) -> Client {
@@ -98,7 +98,7 @@ fn a_read_waits_no_longer_than_its_hold() {
 
 #[test]
 fn nobody_and_strangers_get_no_shell_and_no_one_sees_anothers() {
-    let shells = Arc::new(Shells::new(passwd(me()), me()));
+    let shells = Arc::new(Shells::new(Kind::Shell, passwd(me()), me()));
     let client = connected_to(&shells);
     for uid in [NONUNAME, 65_534, 4_000_000, 4242] {
         assert_eq!(client.attach(b"someone", b"", uid).map_err(|e| e.raw_os_error()), Err(Some(EACCES)), "{uid}: nobody, no user here, or one this isn't");
@@ -123,10 +123,10 @@ fn nobody_and_strangers_get_no_shell_and_no_one_sees_anothers() {
 
 #[test]
 fn root_gives_shells_to_the_hosts_users_and_others_only_as_themselves() {
-    let shells = Shells::new(passwd(1000), 0);
+    let shells = Shells::new(Kind::Shell, passwd(1000), 0);
     assert!(shells.may(1000) && shells.may(4242));
     assert!(!shells.may(65_534) && !shells.may(NONUNAME) && !shells.may(7));
-    let shells = Shells::new(passwd(1000), 1000);
+    let shells = Shells::new(Kind::Shell, passwd(1000), 1000);
     assert!(shells.may(1000) && !shells.may(4242));
 }
 
@@ -139,4 +139,88 @@ fn hk_shell_runs_a_command_and_ends_as_it_did() {
     assert_eq!((code, out.as_slice()), (7, b"a\nb\n".as_slice()));
     let code = client::run(&client, root, Some("kill -TERM $$"), &mut Vec::new()).expect("run");
     assert_eq!(code, 128 + 15);
+}
+
+/// A tunnel connects to a port of this machine's own: what's written
+/// reaches it, what it says is read, `eof` ends only what's sent, and its
+/// end is the connection's. A port no one's listening on is refused, and
+/// a shell's words aren't a tunnel's.
+#[test]
+fn a_tunnel_reaches_a_port_of_this_machines_own() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = listener.local_addr().expect("addr").port();
+    // Says back what it hears, upper-cased, once it's heard all of it
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut heard = Vec::new();
+        stream.read_to_end(&mut heard).expect("read");
+        stream.write_all(&heard.to_ascii_uppercase()).expect("write");
+    });
+    let client = connected_to(&Arc::new(Shells::new(Kind::Tunnel, passwd(me()), me())));
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let (n, ctl) = session(&client, root);
+    let status = open(&client, root, &[n.as_bytes(), b"status"], 0);
+    assert_eq!(client.read(status, 0, 64).expect("status"), b"not connected\n");
+    assert!(client.write(ctl, 0, b"start\n").is_err(), "no shell here");
+    client.write(ctl, 0, format!("connect {port}\n").as_bytes()).expect("connect");
+    assert_eq!(client.read(status, 0, 64).expect("status"), b"connected\n");
+    let data = open(&client, root, &[n.as_bytes(), b"data"], 2);
+    client.write(data, 0, b"hello, ").expect("write");
+    client.write(data, 0, b"hoard").expect("write");
+    client.write(ctl, 0, b"eof\n").expect("eof");
+    assert_eq!(said(&client, data), b"HELLO, HOARD", "heard after it was sent all");
+    server.join().expect("server");
+    assert_eq!(client.read(status, 0, 64).expect("status"), b"closed\n");
+
+    // Nothing listening there now
+    let (n, ctl) = session(&client, root);
+    let _ = n;
+    assert_eq!(client.write(ctl, 0, format!("connect {port}\n").as_bytes()).map_err(|e| e.raw_os_error()), Err(Some(ECONNREFUSED)));
+    assert!(client.write(ctl, 0, b"connect 0\n").is_err() && client.write(ctl, 0, b"connect http\n").is_err(), "a port, by number");
+}
+
+/// `hk tunnel` carries each connection to a port here to the port there,
+/// both ways, a session each, and ends it when the far end does.
+#[test]
+fn hk_tunnel_carries_connections_both_ways() {
+    use std::io::{Read as _, Write as _};
+    let there = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = there.local_addr().expect("addr").port();
+    // Says back each line it's sent, as it's sent it, till it's sent "bye"
+    std::thread::spawn(move || {
+        for stream in there.incoming().take(2) {
+            let mut stream = stream.expect("accept");
+            std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while std::io::BufRead::read_line(&mut reader, &mut line).is_ok_and(|read| read > 0) && line != "bye\n" {
+                    stream.write_all(format!("heard {line}").as_bytes()).expect("write");
+                    line.clear();
+                }
+            });
+        }
+    });
+    let client = Arc::new(connected_to(&Arc::new(Shells::new(Kind::Tunnel, passwd(me()), me()))));
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let here = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let here_port = here.local_addr().expect("addr").port();
+    std::thread::spawn(move || client::tunnel(&client, root, &here, port));
+    // Two at once, each its own
+    let mut a = std::net::TcpStream::connect(("127.0.0.1", here_port)).expect("connect");
+    let mut b = std::net::TcpStream::connect(("127.0.0.1", here_port)).expect("connect");
+    let says = |stream: &mut std::net::TcpStream, said: &str| {
+        let mut heard = [0; 64];
+        stream.write_all(said.as_bytes()).expect("write");
+        let read = stream.read(&mut heard).expect("read");
+        assert_eq!(heard.get(..read), Some(format!("heard {said}").as_bytes()));
+    };
+    says(&mut a, "one\n");
+    says(&mut b, "two\n");
+    says(&mut a, "three\n");
+    // The far end hangs up: so does the connection here
+    a.write_all(b"bye\n").expect("write");
+    let mut rest = Vec::new();
+    a.read_to_end(&mut rest).expect("read");
+    assert!(rest.is_empty(), "{rest:?}");
 }

@@ -123,9 +123,11 @@ impl crate::runas::Said for User {
     }
 }
 
-/// A service anchors are served from, which serve claims name by `name`:
-/// a socket speaking 9P2000.L, run as whoever owns this file, or the
-/// machine's shell, which the node serves itself (see `shell`).
+/// A service anchors are served from, which serve claims name by `name`.
+///
+/// It's a socket speaking 9P2000.L, run as whoever owns this file, or the
+/// machine's shell or tunnels, which the node serves itself (see `shell`
+/// and `tunnel`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Service {
@@ -136,9 +138,24 @@ pub struct Service {
     /// Whether it's the machine's shell, in place of a socket.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell: bool,
+    /// Whether it's tunnels to the machine's own ports, in place of a
+    /// socket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tunnel: bool,
 }
 
+
 impl Service {
+    /// What the node serves itself as it, if it does: the shell, or
+    /// tunnels, named as their grants are.
+    pub const fn own(&self) -> Option<&'static str> {
+        match (self.shell, self.tunnel) {
+            (true, false) => Some(crate::machine::SHELL),
+            (false, true) => Some(crate::machine::TUNNEL),
+            _ => None,
+        }
+    }
+
     /// Where its socket is, with `~/` the home directory: the shell's is
     /// the repo's (see `served::services`).
     pub fn socket(&self) -> PathBuf {
@@ -426,11 +443,13 @@ impl Config {
             if service.name.is_empty() || !names.insert(service.name.as_str()) {
                 return Err(format!("[[serve]]: each service needs a name of its own, not {:?}", service.name));
             }
-            if service.socket.is_some() == service.shell {
-                return Err(format!("[[serve]]: {} is either a socket or the shell (`shell = true`), and one of them", service.name));
+            if [service.socket.is_some(), service.shell, service.tunnel].into_iter().filter(|&is| is).count() != 1 {
+                return Err(format!("[[serve]]: {} is one of a socket, the shell (`shell = true`) or tunnels (`tunnel = true`)", service.name));
             }
-            if service.shell != (service.name == crate::machine::SHELL) {
-                return Err(format!("[[serve]]: the shell (`shell = true`) is called {:?}, as its grant is (`/serve/shell`), and nothing else is; not {:?}", crate::machine::SHELL, service.name));
+            for own in crate::machine::OWN {
+                if (service.own() == Some(own)) != (service.name == own) {
+                    return Err(format!("[[serve]]: `{own} = true` is called {own:?}, as its grant is (`/serve/{own}`), and nothing else is; not {:?}", service.name));
+                }
             }
         }
         let mut keys = std::collections::HashSet::new();
@@ -477,7 +496,7 @@ impl Config {
             (!self.volume.contains_key(DEFAULT_VOLUME), "# [volume.default]     # the repo's own database and shards, beside this\n# capacity = \"50%\"    # the most to keep on it: a size, or a share of the room on its filesystem; unsaid, it takes no copies\n"),
             (self.volume.keys().all(|name| name == DEFAULT_VOLUME), "# [volume.backup]      # a volume from `hk volume add`\n# capacity = \"500G\"   # the most to keep on it; unsaid, it takes no copies\n"),
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
-            (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n# or, for this machine's shell: shell = true\n"),
+            (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n# or, for this machine's shell: shell = true\n# or, for tunnels to its own ports: tunnel = true\n"),
             (self.user.is_empty(), "# [[user]]             # who a mesh user acts as here, over what accounts say; anyone else is nobody\n# key = \"12D3KooW...\" # its root key, by peer ID\n# as = \"alice\"        # one of this machine's users, by name or uid; root only in a repo root owns\n"),
         ];
         for (_, example) in examples.into_iter().filter(|(unsaid, _)| *unsaid) {
@@ -797,13 +816,17 @@ mod tests {
     }
 
     #[test]
-    fn a_service_is_a_socket_or_the_shell_and_not_both() {
+    fn a_service_is_a_socket_the_shell_or_tunnels_and_one_of_them() {
         let config = Config::parse("[[serve]]\nname = \"shell\"\nshell = true\n\n[[serve]]\nname = \"notes\"\nsocket = \"/run/notes.9p\"\n").expect("parse");
         assert_eq!(config.serve.iter().map(|service| service.shell).collect::<Vec<_>>(), [true, false]);
         assert!(Config::parse("[[serve]]\nname = \"x\"\nshell = true\nsocket = \"/run/x.9p\"\n").is_err(), "both");
         assert!(Config::parse("[[serve]]\nname = \"sh\"\nshell = true\n").is_err(), "the shell by another name");
         assert!(Config::parse("[[serve]]\nname = \"shell\"\nsocket = \"/run/x.9p\"\n").is_err(), "another by the shell's");
         assert!(Config::parse("[[serve]]\nname = \"x\"\n").is_err(), "neither");
+        let tunnel = Config::parse("[[serve]]\nname = \"tunnel\"\ntunnel = true\n").expect("parse");
+        assert_eq!(tunnel.serve.first().and_then(Service::own), Some(crate::machine::TUNNEL));
+        assert!(Config::parse("[[serve]]\nname = \"tunnel\"\ntunnel = true\nshell = true\n").is_err(), "the shell and tunnels at once");
+        assert!(Config::parse("[[serve]]\nname = \"ports\"\ntunnel = true\n").is_err(), "tunnels by another name");
         assert!(config.show(&[]).is_ok_and(|shown| shown.contains("shell = true") && !shown.contains("shell = false")));
     }
 }

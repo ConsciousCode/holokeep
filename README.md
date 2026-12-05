@@ -450,7 +450,8 @@ Checklist:
     - [x] Machine anchors: a machine serving its shell keeps one, derived from its key, naming its shell; the mount's `machines/` shows them by name, and `hk shell <machine>` opens `machines/<name>/shell` (unit tests in `machine`, the mount's `machines_that_keep_an_anchor_are_shown_by_name`, and the mesh tests' `shell`: by name and by path)
     - [x] No shell says which machine, and why: refused, not served there, not connected, too old, no answer (the mesh tests' `shell`)
     - [x] A shell only for devices the user's root key gave `/serve/shell`, which nothing a device signs gives (`hk device grant`, `hk node invite --grant`; unit tests `only_a_users_root_key_gives_their_devices_what_acts_as_them`, `devices_are_given_the_shell_by_their_users_root_key_alone`, `only_devices_given_the_shell_by_their_root_key_reach_it`, and the mesh tests' `shell`: refused till given, then let in)
-    - [ ] Tunnels: a machine's ports reached through its machine anchor, for devices given `/serve/tunnel`
+    - [x] Tunnels to a machine's own ports, as `ssh -L` does, through its machine anchor, for devices given `/serve/tunnel` (`tunnel = true`, `hk tunnel <machine> <port>`; unit tests `a_tunnel_reaches_a_port_of_this_machines_own`, `hk_tunnel_carries_connections_both_ways`, and the mesh tests' `tunnel`: refused till given, then two connections carried)
+    - [ ] Tunnels through a machine to other hosts
 - [ ] P2P private mesh
   - [x] Joining: swarm key, members, tickets, mDNS, identify (`hk node id/invite/join/run/peers`)
   - [x] Fetching DAGs from other nodes (`hk dag fetch`, and `cat`/`get`/`dag export` through a running node)
@@ -611,6 +612,7 @@ $hk anchor show <anchor>            # what it is, and its history
 $hk fs log <path>                   # each version of what's at a path, as the mount shows it
 $hk serve add <anchor> <service>    # answer an anchor live from this node's [[serve]] service
 $hk shell <machine> [command]       # a shell on a machine (or a shell's anchor or soup path), as you there
+$hk tunnel <machine> <port> [--here <port>]  # a port of a machine's own, reached from 127.0.0.1 here
 $hk anchor root                     # this account's root anchor, the top of hk mount
 $hk keep ls                         # what's kept
 $hk tag rm <name> <cid>...          # untag blocks, with tombs

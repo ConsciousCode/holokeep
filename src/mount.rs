@@ -1651,7 +1651,7 @@ mod tests {
         let [theseus, miny] = [(); 2].map(|()| crate::keys::Key::generate().expect("key").id());
         catalog.name_device(&theseus, "theseus").expect("name");
         catalog.name_device(&miny, "miny").expect("name");
-        crate::machine::keep_shell(&mut catalog, &theseus).expect("keep");
+        crate::machine::keep(&mut catalog, &theseus, crate::machine::SHELL).expect("keep");
         drop(catalog);
         let soup = Soup::new(Box::new(move || Catalog::open_repo(&repo)), None);
         assert_eq!(names(&soup, "machines"), ["theseus"], "miny keeps none");

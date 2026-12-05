@@ -32,7 +32,8 @@ everything.
 | `/anchor/grant` | On a user's view of an anchor: to give and take away those commands on the view that the holder holds. |
 | `/anchor` | All three of these. Each user holds it on their own view of every anchor. |
 | `/serve/shell` | On a user's own key: for a device of theirs, to be let in to the shell of a machine (see [[Servers#The shell]]), in the user's name. Only the user's root key gives it; see [[#What devices may do in a user's name]]. |
-| `/serve` | Every such service: the shell, and those to come, such as tunnels. |
+| `/serve/tunnel` | On a user's own key: for a device of theirs, to reach a machine's own ports through its tunnels (see [[Servers#Tunnels]]), in the user's name. Only the user's root key gives it. |
+| `/serve` | Every such service: the shell and tunnels, and any to come. |
 
 A key counts as a machine only if it was given `/mesh/machine` itself, and as a
 client only if it was given `/mesh/client` itself. An operator, who holds both
@@ -254,7 +255,8 @@ it's gone.
 - These grants are `on` the user's own root key, and their targets are device keys.
   Only grants that the root key itself signed count there; one signed by a device,
   even the user's own, gives and takes away nothing, and so does anyone else's.
-- The commands are under `/serve`: `/serve/shell` so far, and `/serve` for every one.
+- The commands are under `/serve`: `/serve/shell`, `/serve/tunnel`, and `/serve` for
+  every one.
 - There's no passing on, so there's no `/serve/grant`. What a grant gives is held
   unless a later or concurrent grant of the user's takes it away (rule 4 above), and
   only while the user holds `/mesh/user`. Expiry works as for any grant.

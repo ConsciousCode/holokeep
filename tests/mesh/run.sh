@@ -218,7 +218,7 @@ scenario_shell() {
     node_up two $args
     wait_for "one to be refused a shell on two, not given one" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'isn.t connected'"
     ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one had a shell on two, though its root key gave it none"
-    grep -q "hasn't given this device a shell" <<<"$out" || fail "one wasn't told its root key gave it no shell: $out"
+    grep -q "hasn't given this device its shell" <<<"$out" || fail "one wasn't told its root key gave it no shell: $out"
     on one hk device grant /serve/shell one >/dev/null
     on one hk device list | grep -q "	/serve/shell" || fail "one's device list doesn't show the shell it was given"
     wait_for "two to hear one was given a shell" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'hasn.t given this device'"
@@ -246,6 +246,41 @@ scenario_shell() {
     # shellcheck disable=SC2086
     node_up two $args
     on two hk serve rm "$anchor" >/dev/null
+}
+
+# Two serves tunnels to its own ports. One reaches a port there, served
+# on two's localhost alone, only once its root key gives it /serve/tunnel,
+# whatever else it was given; then each connection to the port here is
+# one there, as dana, whom two's config says one's user is
+scenario_tunnel() {
+    local user args out
+    user=$(on one hk whoami | sed -n 's/^user	//p')
+    sh_on two 'id dana >/dev/null 2>&1 || useradd -m -s /bin/sh dana'
+    podman exec -d "$run-two" python3 -I -c 'import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 8000))
+s.listen()
+while True:
+    c, _ = s.accept()
+    c.sendall(b"hoard\n")
+    c.close()'
+    sh_on two "cp ~/.holokeep/config.toml /tmp/config.tunnel && printf '[[serve]]\nname = \"tunnel\"\ntunnel = true\n\n[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"
+    args=$(node_args two)
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args
+    wait_for "one to be refused two's tunnels, not given them" sh_on one "timeout 10 hk tunnel two 8000 2>&1 | grep -q 'given this device its tunnel'"
+    on one hk device grant /serve/tunnel one >/dev/null
+    sh_on one 'nohup setsid hk tunnel two 8000 --here 18000 >/tmp/tunnel.log 2>&1 &'
+    local fetch='import socket; print(socket.create_connection(("127.0.0.1", 18000)).recv(64).decode(), end="")'
+    wait_for "one to reach two's port 8000 through its tunnel" sh_on one "[ \"\$(python3 -I -c '$fetch' 2>/dev/null)\" = hoard ]"
+    [ "$(sh_on one "python3 -I -c '$fetch'")" = hoard ] || fail "a second connection through the tunnel wasn't carried"
+    sh_on one "pkill -f '^hk tunnel two'" || true
+    sh_on two 'cp /tmp/config.tunnel ~/.holokeep/config.toml'
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args
 }
 
 # Taking turns at one file, each sees the other's edit, and writing something
@@ -1202,7 +1237,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

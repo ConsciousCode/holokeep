@@ -169,11 +169,12 @@ impl Node {
     }
 
     /// Whether a user's device, the peer, may be let in to a service in
-    /// their name: to one that acts as the machine (the shell), only if
+    /// their name: to one that acts as the machine (the shell, tunnels to
+    /// its ports), only if
     /// their root key gave it `/serve/<service>` (see
     /// `grants::State::serves`); to any other, as the anchor's grants say.
     fn given(&self, user: Option<&Link>, peer: &PeerId, service: &str) -> bool {
-        if service != crate::machine::SHELL {
+        if !crate::machine::OWN.contains(&service) {
             return true;
         }
         let (Some(user), Some((_, state)), Some(command), Some(device)) = (user, &self.granted, crate::grants::serve_command(service), crate::keys::from_peer_id(&peer.to_string())) else {

@@ -1,6 +1,10 @@
-//! Using a served shell from here, as `hk shell` does: a session opened
-//! by its `clone`, what's typed sent to its `data`, what it says written
-//! out, and how it ended said back.
+//! Using a served shell or tunnels from here, as `hk shell` and
+//! `hk tunnel` do.
+//!
+//! A shell's session is opened by its `clone`, what's typed sent to its
+//! `data`, what it says written out, and how it ended said back. Tunnels
+//! take a session for each connection to a port here, carrying it to a
+//! port there.
 //!
 //! With no command and a terminal here, the shell gets a terminal too, of
 //! this one's type and size, kept in step when this one's resized, and
@@ -124,6 +128,60 @@ fn typed(client: Arc<Client>, data: u32) {
     if spawned.is_err() {
         eprintln!("shell: no thread to send what's typed");
     }
+}
+
+/// Carry each connection to a port here to a port of the machine served
+/// tunnels attached at `root` are of, a session each, till the tunnels
+/// can't be reached.
+pub fn tunnel(client: &Arc<Client>, root: u32, listener: &std::net::TcpListener, port: u16) -> io::Result<()> {
+    for stream in listener.incoming() {
+        let stream = stream?;
+        if client.closed() {
+            return Err(io::Error::from_raw_os_error(crate::ninep::client::libc_errno::ENOTCONN));
+        }
+        let client = Arc::clone(client);
+        let spawned = std::thread::Builder::new().name("tunnel".into()).spawn(move || {
+            let peer = stream.peer_addr().map_or_else(|_| "a connection".to_owned(), |addr| addr.to_string());
+            if let Err(e) = carry(&client, root, &stream, port) {
+                eprintln!("{peer}: {e}");
+            }
+        });
+        if spawned.is_err() {
+            eprintln!("tunnel: no thread to carry a connection");
+        }
+    }
+    Ok(())
+}
+
+/// Carry one connection through a session of its own: what it sends to
+/// the session's `data`, and what's read there back, till both have
+/// ended. Its end of sending is the session's `eof`.
+fn carry(client: &Arc<Client>, root: u32, stream: &std::net::TcpStream, port: u16) -> io::Result<()> {
+    use std::io::Write as _;
+    let session = opened(client, root)?;
+    let ended = (|| {
+        client.write(session.ctl, 0, format!("connect {port}\n").as_bytes())?;
+        let mut from = stream.try_clone()?;
+        let (sender, ctl, data) = (Arc::clone(client), session.ctl, session.data);
+        let sent = std::thread::Builder::new().name("tunnel-sent".into()).spawn(move || -> io::Result<()> {
+            let mut buf = vec![0; 1 << 16];
+            loop {
+                let read = from.read(&mut buf)?;
+                let Some(chunk) = buf.get(..read).filter(|chunk| !chunk.is_empty()) else { break };
+                sender.write(data, 0, chunk)?;
+            }
+            sender.write(ctl, 0, b"eof\n").map(drop)
+        })?;
+        let mut to = stream.try_clone()?;
+        said(client, session.data, &mut to)?;
+        to.flush()?;
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        sent.join().unwrap_or(Ok(()))
+    })();
+    for fid in [session.data, session.status, session.ctl] {
+        let _ = client.clunk(fid);
+    }
+    ended
 }
 
 /// Tell the shell when this terminal's window changes size.
