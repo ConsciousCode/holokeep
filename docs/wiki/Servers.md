@@ -287,6 +287,8 @@ no claim needs to say which they are, and each machine has exactly one of each. 
 sets them when it starts serving each, and says nothing that's already said: the
 machine anchor's entry, and the anchor's `serve` claim naming this node.
 Turning the shell off leaves both; the node refuses the service (`ECONNREFUSED`).
+Revoking a machine's device retracts the serve claims naming it, and `machines/` no
+longer lists it (see [[Keys and Users#Revocation]]).
 
 Not yet implemented: reaching another user's machines by name (as a guest).
 

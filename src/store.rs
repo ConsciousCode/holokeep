@@ -1426,10 +1426,13 @@ impl Catalog {
     /// As `revoke`, with as many signs as a key's chains fork into, trusting
     /// each and those before it. The user's sealed root and root anchor stay
     /// kept whatever's trusted, signed here if this was all that kept them:
-    /// there's no good in losing those, and no getting them back.
+    /// there's no good in losing those, and no getting them back. Anchors
+    /// the device served, whoever said so, aren't served by anyone now: a
+    /// revoked device is no one to send what's asked of them to.
     pub fn revoke_trusting(&self, root: &crate::keys::Key, device: &Link, trusted: &[Link]) -> Result<usize> {
         let key = self.signer.as_ref().filter(|key| key.id() != *device).ok_or(Error::NoClaims)?;
-        let orphans = self.trusted_alone(device, trusted)?;
+        let node = crate::machine::node_of(device);
+        let orphans: Vec<Link> = self.trusted_alone(device, trusted)?.into_iter().filter(|cid| !self.serves_node(cid, &node)).collect();
         let certificate = Claim::Device(crate::claim::Device::new([device.clone()]).ok_or(Error::NoClaims)?);
         let tomb = Claim::Tomb(Tomb::new([certificate.cid()]).ok_or(Error::NoClaims)?);
         self.put_block(&tomb.block(), CidVersion::V1)?;
@@ -1443,7 +1446,16 @@ impl Catalog {
             }
         }
         self.keep_root()?;
+        for (anchor, _) in claims.served_by(&node)? {
+            self.unserve_anchor(&anchor)?;
+        }
         Ok(count)
+    }
+
+    /// Whether a claim is one routing an anchor to this node.
+    fn serves_node(&self, cid: &Link, node: &[u8]) -> bool {
+        let claim = owned(cid.multihash()).and_then(|key| self.claim_at(key.as_ref()));
+        matches!(claim, Ok(Some(Claim::Serve(serve))) if serve.node() == node)
     }
 
     /// What's signed by this key alone in these signs or before them.
@@ -1460,10 +1472,12 @@ impl Catalog {
 
     /// The claims which stop counting if a device's revoked trusting these
     /// signs: signed by it alone, not among what's trusted, nor what keeps the
-    /// sealed root or the root anchor, which are kept regardless.
+    /// sealed root or the root anchor, which are kept regardless. What
+    /// routes an anchor to it stops counting whatever's trusted.
     pub fn revocation_costs(&self, device: &Link, trusted: &[Link]) -> Result<Vec<Claim>> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
-        let trusted: std::collections::HashSet<Vec<u8>> = self.trusted_alone(device, trusted)?.iter().map(Link::to_bytes).collect();
+        let node = crate::machine::node_of(device);
+        let trusted: std::collections::HashSet<Vec<u8>> = self.trusted_alone(device, trusted)?.iter().filter(|cid| !self.serves_node(cid, &node)).map(Link::to_bytes).collect();
         let mut always: std::collections::HashSet<Vec<u8>> = self.seals()?.iter().map(|(cid, _)| cid.multihash().to_bytes()).collect();
         always.extend(self.root_anchor()?.map(|root| root.multihash().to_bytes()));
         let mut costs = Vec::new();

@@ -128,12 +128,18 @@ struct Session {
     /// the anchor, by their bytes. Its attach was for them, so every other
     /// message must be.
     of: (Vec<u8>, Vec<u8>),
+    /// The service it's of, by name.
+    service: String,
     waiting: HashMap<u16, ResponseChannel<Answered>>,
 }
 
 /// What a session's service said, or that it hung up: from the thread
 /// reading it.
 pub type Heard = (PeerId, u64, Option<Vec<u8>>);
+
+/// An open session: its peer and number, who it's for and of what (see
+/// `Session::of`), and its service.
+pub type Open = (PeerId, u64, (Vec<u8>, Vec<u8>), String);
 
 /// The sessions this node serves, by peer and session.
 pub struct Sessions {
@@ -152,6 +158,11 @@ impl Sessions {
         self.sessions.get(&(*peer, session)).map(|open| &open.of)
     }
 
+    /// Every open session.
+    pub fn open(&self) -> Vec<Open> {
+        self.sessions.iter().map(|((peer, session), open)| (*peer, *session, open.of.clone(), open.service.clone())).collect()
+    }
+
     /// Open a session on a service for a user, of an anchor, connected to
     /// as this process's user, if it's fit to be.
     ///
@@ -159,8 +170,8 @@ impl Sessions {
     /// refused as a connection is, so the asker can tell it from not being
     /// let in; one that isn't running isn't connected. Why is in this
     /// node's log.
-    pub fn start(&mut self, peer: PeerId, session: u64, of: (Vec<u8>, Vec<u8>), repo: &Path, service: &str) -> Result<(), i32> {
-        let service = crate::served::service(repo, service).map_err(|e| {
+    pub fn start(&mut self, peer: PeerId, session: u64, of: (Vec<u8>, Vec<u8>), repo: &Path, name: &str) -> Result<(), i32> {
+        let service = crate::served::service(repo, name).map_err(|e| {
             eprintln!("serving {peer}: {e}");
             libc_errno::ECONNREFUSED
         })?;
@@ -182,7 +193,7 @@ impl Sessions {
                 let _ = heard.send((peer, session, None));
             })
             .map_err(|_| libc_errno::ENOTCONN)?;
-        self.sessions.insert((peer, session), Session { writer: stream, of, waiting: HashMap::new() });
+        self.sessions.insert((peer, session), Session { writer: stream, of, service: name.to_owned(), waiting: HashMap::new() });
         Ok(())
     }
 

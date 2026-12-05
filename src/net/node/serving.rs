@@ -168,6 +168,28 @@ impl Node {
         Ok((read || write).then_some((Some(guest), of, write)))
     }
 
+    /// End each open session whose peer wouldn't be let in to it now, as
+    /// whom it was for: who's let in may have changed since it began, as
+    /// when a device is revoked, and a session's attach isn't asked again.
+    pub(super) fn recheck_sessions(&mut self) -> Result<()> {
+        for (peer, session, (user, of), service) in self.sessions.open() {
+            let Ok(anchor) = Link::decode(&of) else {
+                continue;
+            };
+            let asked = Some(user.as_slice()).filter(|user| !user.is_empty());
+            let still = self.let_in(&peer, asked, &anchor, &service)?.is_some_and(|(now, _, _)| {
+                now.as_ref().map(CidRef::to_bytes).unwrap_or_default() == user && self.given(now.as_ref(), &peer, &service)
+            });
+            if !still {
+                eprintln!("{peer} isn't let in to {service} now: ending its session");
+                for (channel, gone) in self.sessions.end(peer, session) {
+                    let _ = self.swarm.behaviour_mut().serve.send_response(channel, gone);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a user's device, the peer, may be let in to a service in
     /// their name: to one that acts as the machine (the shell, tunnels to
     /// its ports), only if

@@ -2653,6 +2653,47 @@ async fn only_devices_given_the_shell_by_their_root_key_reach_it() {
     assert_eq!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 3).await, Rmsg::Lerror { ecode: 1 });
 }
 
+/// A device revoked while it stays connected, as a machine of the mesh
+/// still, hosts its user no more: its session open is ended at the next
+/// announce, not left to run, and it's let in to nothing as them.
+#[tokio::test]
+async fn a_revoked_device_still_connected_loses_its_sessions() {
+    use crate::ninep::{NOFID, Rmsg, Tmsg};
+    let (mut server, mut mine, mut theirs, _, (me, _)) = Box::pin(shared_by()).await;
+    let scratch = crate::testutil::Scratch::new("node-served-revoked");
+    let repo = scratch.path().join("repo");
+    crate::private::make_dir(&repo).expect("mkdir");
+    let shared = crate::ninep::memfs::Shared::new(crate::ninep::memfs::MemFs::new());
+    crate::ninep::memfs::listen(shared, &crate::served::shell_socket(&repo).expect("socket")).expect("listen");
+    std::fs::write(repo.join(crate::config::FILE), "[[serve]]\nname = \"shell\"\nshell = true\n").expect("config");
+    std::fs::set_permissions(repo.join(crate::config::FILE), std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("chmod");
+    server.set_repo(repo);
+    let anchor = server.catalog().new_anchor().expect("anchor");
+    server.catalog().serve_anchor(&anchor, &server.peer_id().to_bytes(), crate::machine::SHELL, false).expect("serve");
+    let genesis = server.catalog().found_grants(&me).expect("found");
+    let machines: Vec<Link> = [&server, &mine, &theirs].iter().map(|node| key_of(node)).collect();
+    server.catalog().grant(&genesis, &machines, &[MACHINE.to_owned()], &[]).expect("grant");
+    let shell = crate::grants::serve_command(crate::machine::SHELL).expect("command");
+    server.catalog().grant_devices(&me, &genesis, &[key_of(&mine)], &[shell], &[]).expect("grant");
+    server.members().set_genesis(&genesis).expect("genesis");
+    server.reload().expect("reload");
+    let peer = server.peer_id();
+    let attach = |tag| Tmsg::Attach { fid: 1, afid: NOFID, uname: Vec::new(), aname: Vec::new(), n_uname: 0 }.encode(tag).expect("encode");
+    mine.ask_served(&peer, 1, &anchor, crate::machine::SHELL, attach(1)).expect("ask");
+    assert!(matches!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 1).await, Rmsg::Attach { .. }));
+    server.announce().expect("announce");
+    assert_eq!(server.sessions.open().len(), 1, "let in still, it keeps its session");
+
+    // Its key revoked, but a machine still, so still connected
+    let laptop = mine.catalog().signer().expect("signer").id();
+    server.catalog().revoke(&me, &laptop, None).expect("revoke");
+    server.announce().expect("announce");
+    assert!(server.sessions.open().is_empty(), "its session's ended");
+    assert!(server.connected().contains(&mine.peer_id()));
+    mine.ask_served(&peer, 2, &anchor, crate::machine::SHELL, attach(1)).expect("ask");
+    assert_eq!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 2).await, Rmsg::Lerror { ecode: 13 });
+}
+
 /// Another user reaches what a node serves of an anchor only as grants on
 /// it say: nothing without, reading with `/anchor/read`, and changing it
 /// only with `/anchor/write`. The serve claim reaches them as a guest, and

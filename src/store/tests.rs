@@ -2998,6 +2998,41 @@ fn revoking_a_device_unsigns_what_it_alone_said_after_its_cutoff() {
     assert_eq!(router.devices().expect("devices").iter().filter(|(_, ok)| *ok).count(), 1);
 }
 
+/// A revoked machine serves nothing, whoever said it did and whatever's
+/// trusted of what it said, and is no machine by name; another's routes
+/// stand.
+#[test]
+fn a_revoked_machine_serves_nothing_and_goes_by_no_name() {
+    use crate::machine;
+    let root = crate::keys::Key::generate().expect("key");
+    let (mut router, device) = signed_router(&root);
+    let [theseus, miny] = [(); 2].map(|()| crate::keys::Key::generate().expect("key"));
+    for machine in [&theseus, &miny] {
+        router.certify(&root, &machine.id()).expect("certify");
+    }
+    // Theseus keeps its shell's anchor and names itself, as its node does
+    router.set_signer(theseus.clone()).expect("signer");
+    let shell = machine::keep(&mut router, &theseus.id(), machine::SHELL).expect("keep");
+    router.name_device(&theseus.id(), "theseus").expect("name");
+    router.set_signer(device).expect("signer");
+    // And this device routes anchors to it, and to miny
+    let [agents, music] = ["agents", "music"].map(|what| machine::anchor(&root.id(), what).expect("anchor"));
+    router.serve_anchor(&agents, &machine::node_of(&theseus.id()), "agents", false).expect("serve");
+    router.serve_anchor(&music, &machine::node_of(&miny.id()), "music", false).expect("serve");
+    assert_eq!(machine::named(&router, "theseus").expect("named"), Some(theseus.id()));
+
+    // Lost, trusting all it said: the route it made itself isn't trusted
+    let head = router.claims().expect("claims").head(&theseus.id()).expect("head").expect("signed");
+    let costs = router.revocation_costs(&theseus.id(), std::slice::from_ref(&head)).expect("costs");
+    assert!(matches!(costs.as_slice(), [Claim::Serve(serve)] if serve.node() == machine::node_of(&theseus.id())), "{costs:?}");
+    router.revoke(&root, &theseus.id(), Some(&head)).expect("revoke");
+    assert_eq!(router.serving(&shell).expect("serving"), None);
+    assert_eq!(router.serving(&agents).expect("serving"), None, "what this said of it too");
+    assert!(router.serving(&music).expect("serving").is_some_and(|serve| serve.node() == machine::node_of(&miny.id())));
+    assert_eq!(machine::named(&router, "theseus").expect("named"), None);
+    assert!(machine::anchors(&router).expect("anchors").is_empty());
+}
+
 #[test]
 fn a_batch_says_what_it_says_in_one_sign_and_signs_follow_each_other() {
     let root = crate::keys::Key::generate().expect("key");

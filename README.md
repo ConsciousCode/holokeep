@@ -522,6 +522,8 @@ Checklist:
 - [ ] BitTorrent bridging
 - [ ] User ownership model
   - [x] A user's root key certifies its devices; claims count only when an authorized device signs them; revoking a device signs again what it said before it was lost (`hk device list/revoke`, certificates in `hk node invite` tickets)
+  - [x] Revoking reaching all a device was let in to: its `/mesh/machine` and `/mesh/client` in each of the account's meshes, the anchors it served, its place in `machines/`, the users members said it hosts, and its open sessions, ended within 10 s (unit tests `a_revoked_machine_serves_nothing_and_goes_by_no_name` and `a_revoked_device_still_connected_loses_its_sessions`, and the mesh tests' `revoke`, in a second mesh too)
+  - [ ] Taking back what a revoked device knew: a new swarm key, new read keys for what it could read, a new root key
   - [x] No user until a mesh; the root sealed with a passphrase, in the mesh, so any node can invite or revoke
   - [x] Signatures by the batch, chained per device, so revoking cuts at a signature rather than a time and backdating is out (`hk device log`)
   - [x] Several users to a catalog, with the daemon acting for the host's users (`hk node run --shared`, `hk whoami`)

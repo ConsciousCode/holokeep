@@ -76,10 +76,28 @@ before it was lost still stands, and nothing it said afterwards does.
 - The claims that keep the user's sealed root and root anchor (the user's
   top-level directory) are re-signed in any case, since losing either would
   be harmful.
-- In a mesh with grants, the revoked device's `/mesh/machine` and
-  `/mesh/client`, if it holds them, are taken away by a new grant, since the
-  grant that gave them still counts whoever signed it. So the mesh no longer
-  lets it in (see [[Grants]]).
+- In each mesh of the account's with grants, the revoked device's
+  `/mesh/machine` and `/mesh/client`, if it holds them, are taken away by a
+  new grant, since the grant that gave them still counts whoever signed it.
+  So no mesh lets it in any more (see [[Grants]]). A mesh with no grants lets
+  in its roster, which revoking can't change, so `hk device revoke` says to
+  `hk node forget` it there.
+- Anchors the device served are no longer served by anyone. Each serve claim
+  routing one to it is retracted, whoever made it, and those it made itself
+  aren't signed again, whatever's trusted. A revoked device isn't listed in
+  the mount's `machines/` (see [[Servers]]).
+- Every member checks what the others say they host every 10 seconds, as it
+  does its clients. A device revoked while it stays connected (still a
+  machine for another user, say) hosts its user no more, and each session it
+  has open of a served anchor, a shell or a tunnel is ended, not just refused
+  its next message.
+
+What revoking can't take back is what the device already knows. It held the
+mesh's plaintext and its swarm key, and the read keys of whatever sealed
+anchors it could read (`hk cap rekey` changes one's read key). And since the
+sealed root is kept in the mesh, it has a copy of that, which only the
+passphrase guards. Changing the passphrase seals the root again, but doesn't
+change copies already taken.
 
 ## The sealed root
 

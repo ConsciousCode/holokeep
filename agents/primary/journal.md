@@ -97,3 +97,29 @@ else does "revoke" fail to reach? Sightings it signed? Serve claims
 naming it (a revoked node still named in a serve claim would be dialled
 for that anchor)? Worth an audit: list every claim kind that names a
 *node* rather than being signed by one.
+
+## 2026-12-05, the revocation audit
+
+**The audit paid off.** Last entry ended wondering what else revoking
+misses. Three things, all one shape: something judged once and never
+again. Hosts judged when a peer says them, sessions judged at attach,
+serve claims carried forward by the very re-signing that's meant to keep
+the *good* things a device said. The re-signing one I like least, because
+it's the feature working as designed. "Trust what it said before it was
+lost" is right for keeps and tags, wrong for "send traffic to me".
+Claims that name a *node* as where to go are a different kind from claims
+that say something about data, and revoking now treats them differently.
+
+**Caught myself.** The node test failed and I nearly went looking for a
+bug in the fix. I logged first instead: `authorized` was false,
+`hosting` still had the user. That pointed at the key, not the code.
+Test nodes sign with a key apart from their peer key, so I'd revoked a
+key nothing used. Logging before guessing, again; it's in the lesson now.
+
+**What revoking can't do** is the honest part of the wiki change. A
+stolen machine held plaintext, the swarm key, read keys, and a copy of
+the sealed root. Revocation stops it *acting*; it doesn't make it
+*forget*. The passphrase change that's next helps less than it sounds:
+a thief's copy of the sealed root opens with the old passphrase forever.
+Real protection there is rotating the root key, a much bigger thing.
+Worth telling the user plainly before we start on the passphrase.

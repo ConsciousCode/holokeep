@@ -69,8 +69,10 @@ git and in the watch.
     `/serve/tunnel`, 0.3.2), served by the shell's server. A member from
     before grants takes up its user's; revoking a device takes its
     /mesh/machine (0.3.1). Not yet: PAM sessions, guests' machines by
-    name, tunnels to other hosts, an audit of what else revocation
-    misses (serve claims naming a revoked node?).
+    name, tunnels to other hosts, taking back what a revoked device knew
+    (swarm key, read keys, root key). Revoking reaches every mesh of the
+    account, the anchors the device served, `machines/`, hosts and open
+    sessions (0.3.3, [[judged-once-at-connect]]).
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's

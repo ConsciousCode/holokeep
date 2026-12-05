@@ -50,8 +50,12 @@ fn fit_name(name: &str) -> bool {
 /// Every machine this account knows of by its device certificate, by the
 /// name it goes by here, sorted by it: its name, unless another shares it
 /// or it won't do as a file's, else its peer ID.
+///
+/// A revoked device is none of them, whatever it was called.
 pub fn known(catalog: &Catalog) -> Result<Vec<(String, Link)>> {
-    let named = catalog.device_names()?;
+    let revoked: std::collections::HashSet<Vec<u8>> = catalog.devices()?.into_iter().filter(|(_, ok)| !ok).map(|(key, _)| key.to_bytes()).collect();
+    let mut named = catalog.device_names()?;
+    named.retain(|(key, _)| !revoked.contains(&key.to_bytes()));
     let mut known: Vec<(String, Link)> = named
         .iter()
         .map(|(key, name)| {

@@ -522,7 +522,7 @@ scenario_watch() {
 # A device's claims can be seen, and revoking it says what it'd cost first,
 # trusting what's asked to and taking nothing else unasked
 scenario_revoke() {
-    local peer block keep sign
+    local peer block keep sign out
     machine leaving
     invite one leaving
     node_up leaving
@@ -543,7 +543,10 @@ scenario_revoke() {
     ! on one hk device revoke "$peer" --until 1 </dev/null >/dev/null 2>&1 || fail "revoked without being told to lose it"
     on one hk keep ls | grep "$block" >/dev/null || fail "refusing lost it"
     [ -z "$(on one hk device revoke "$peer" --until "$sign" --dry-run 2>/dev/null)" ] || fail "trusting its sign still costs"
-    on one hk device revoke "$peer" --until "$sign" </dev/null >/dev/null
+    # In another of this account's meshes too, which revoking sees to
+    on one hk node invite "$peer" --mesh work >/dev/null 2>&1 || fail "one couldn't invite leaving to another mesh"
+    out=$(on one hk device revoke "$peer" --until "$sign" </dev/null 2>&1 >/dev/null)
+    echo "$out" | grep -q " work" || fail "revoking left it in the other mesh: $out"
     on one hk device list | grep "$peer" | grep "revoked" >/dev/null || fail "it isn't revoked"
     on one hk keep ls | grep "$block" >/dev/null || fail "what was trusted isn't kept"
     # And it's no machine of the mesh's now: shut out

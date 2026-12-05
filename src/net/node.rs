@@ -946,10 +946,7 @@ impl Node {
             self.guests_noticed.clear();
             // And who hosts whom: a user a member said it hosts may be
             // recognized now, as one of the mesh's, its grants come
-            let said: Vec<(PeerId, Hosts)> = self.hosts_said.iter().map(|(peer, hosts)| (*peer, hosts.clone())).collect();
-            for (peer, hosts) in said {
-                self.heard_hosts(peer, &hosts)?;
-            }
+            self.rehear_hosts()?;
         }
         // A client's member is the one it was told, whoever the machines are
         let (Some(machines), None) = (self.machines(), self.client_of) else {
@@ -1259,6 +1256,16 @@ impl Node {
         Ok(())
     }
 
+    /// Judge again what each member said it hosts: a device of a user's
+    /// may have been revoked since, or a user recognized.
+    fn rehear_hosts(&mut self) -> Result<()> {
+        let said: Vec<(PeerId, Hosts)> = self.hosts_said.iter().map(|(peer, hosts)| (*peer, hosts.clone())).collect();
+        for (peer, hosts) in said {
+            self.heard_hosts(peer, &hosts)?;
+        }
+        Ok(())
+    }
+
     /// A member knows what this hosts: go on with what's waiting on it.
     fn heard_by(&mut self, peer: PeerId) -> Result<()> {
         self.heard.insert(peer);
@@ -1308,8 +1315,11 @@ impl Node {
     /// each the time.
     pub fn announce(&mut self) -> Result<()> {
         self.measure_clocks();
-        // A device revoked since is a client no more
+        // A device revoked since is a client no more, hosts no one, and
+        // has no session open of what it was let in to as them
         self.reload_clients()?;
+        self.rehear_hosts()?;
+        self.recheck_sessions()?;
         self.tell_hosts()?;
         let telling: HashSet<PeerId> = self.telling.values().map(|(peer, _)| *peer).collect();
         for peer in self.connected() {

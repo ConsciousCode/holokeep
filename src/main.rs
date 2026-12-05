@@ -3224,14 +3224,41 @@ fn revoke_device(dir: &Path, repo: &Catalog, peer: &str, until: &[String], dry_r
     Ok(())
 }
 
-/// Take away what makes a revoked device one of the mesh's, a machine or
-/// a client, if its grants say it is: it was given that by a grant that
-/// still counts, whoever signed it, so revoking alone leaves it let in.
+/// Take away what makes a revoked device one of a mesh's, a machine or a
+/// client, in each mesh this account's in, if its grants say it is.
+///
+/// It was given that by a grant that still counts, whoever signed it, so
+/// revoking alone leaves it let in. A mesh with no grants lets in its
+/// roster, which revoking can't change: that's said, with what will.
 #[cfg(feature = "net")]
 fn shut_out(dir: &Path, repo: &Catalog, device: &Link) -> anyhow::Result<()> {
+    use holokeep::net::mesh::Place;
+    let main = Place::main(dir);
+    let uid = rustix::process::getuid().as_raw();
+    let mut places = vec![main.clone()];
+    for (name, of) in holokeep::net::daemon::members(&main)?.meshes()? {
+        if of == uid {
+            places.push(Place::new(dir, &name));
+        }
+    }
+    for place in &places {
+        shut_out_of(place, repo, device)?;
+    }
+    Ok(())
+}
+
+/// Take away a revoked device's `/mesh/machine` and `/mesh/client` in one
+/// mesh, as `shut_out` does.
+#[cfg(feature = "net")]
+fn shut_out_of(place: &holokeep::net::mesh::Place, repo: &Catalog, device: &Link) -> anyhow::Result<()> {
     use holokeep::grants::{CLIENT, MACHINE};
-    let place = holokeep::net::mesh::Place::main(dir);
-    let Some(genesis) = holokeep::net::daemon::members(&place)?.genesis()? else {
+    let peer = holokeep::keys::peer_id(device);
+    let named = if place.is_main() { String::new() } else { format!(" --mesh {}", place.mesh) };
+    let members = holokeep::net::daemon::members(place)?;
+    let Some(genesis) = members.genesis()? else {
+        if members.list()?.keys().any(|member| member.to_string() == peer) {
+            eprintln!("warning: {peer} is still in the roster of {}, which has no grants: `hk node forget {peer}{named}`", place.mesh);
+        }
         return Ok(());
     };
     let Some(state) = repo.grant_state(&genesis)? else {
@@ -3243,11 +3270,11 @@ fn shut_out(dir: &Path, repo: &Catalog, device: &Link) -> anyhow::Result<()> {
     }
     match repo.grant(&genesis, std::slice::from_ref(device), &[], &held) {
         Ok(_) => {
-            eprintln!("took {} away from it, so the mesh lets it in no more", held.join(" and "));
-            reload(&place)
+            eprintln!("took {} away from it in {}, so that mesh lets it in no more", held.join(" and "), place.mesh);
+            reload(place)
         },
         Err(e) => {
-            eprintln!("warning: it's still let in, holding {}: {e}", held.join(" and "));
+            eprintln!("warning: it's still let in to {}, holding {}: {e}", place.mesh, held.join(" and "));
             Ok(())
         },
     }
