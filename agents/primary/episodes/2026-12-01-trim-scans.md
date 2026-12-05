@@ -212,5 +212,24 @@ overlays in `work/`) wasn't looked into. Many short connections from
 192.168.1.2 to port 4011 that never show as members. Theseus needs its
 repo's search bits back and a restart; a guest reaching another user's
 machine by name, and dropping the shell entry when `shell = true` goes,
-aren't done. Every machine needs 0.3.0, and each device that should have
-shells needs `hk device grant /serve/shell <device>`. Tunnels are next.
+aren't done.
+
+**Then adoption, revoking, a journal and tunnels** (same session). Theseus
+refused every shell: it joined before grants and never learned the mesh had
+them. A member with no grants now takes up the ones a member offers if its
+own user founded them (guard: `a_member_from_before_grants_takes_up_those_its_user_founded`).
+Revoking a device left it a machine with plaintext access, since another
+device had granted it /mesh/machine; revoking now takes that and /mesh/client
+away too (guard: the mesh `revoke` scenario checks it's shut out), 0.3.1.
+The `forget` scenario's loose grep took the new hosts column's "-" for an
+away node; it checks the state column now. The user asked for a journal
+("once every commit or two … It's ok if not"): `agents/primary/journal.md`.
+Then tunnels, "just start with localhost ports": `tunnel = true`,
+`hk tunnel <machine> <port> [--here <port>]`, given by `/serve/tunnel`, built
+into the shell's server as a second kind of session (0.3.2). The auto-mode
+classifier refused `podman rm -f` on kept containers; the user removed them.
+
+**Open.** Every machine needs 0.3.2, a `tunnel` serve entry where wanted,
+and `hk device grant /serve/tunnel <device>`. What else revoking misses (a
+serve claim naming a revoked node?). Tunnels to other hosts, grants per
+port. PAM sessions are next.
