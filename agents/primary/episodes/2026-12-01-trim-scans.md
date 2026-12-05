@@ -189,6 +189,22 @@ the machine and the one reason; and machine anchors, `machines/`, and
 reverse lookup as "a new kind of operation… with unclear semantics" and
 asked whether `machines/` should be protocol (it's a view, like `/proc`).
 
+**Then, machines by name and the shell grant** (2026-12-04, session
+b6ebcb71-b473-4354-9509-33398b151b0d). `machines/theseus` didn't show:
+keeping the machine anchor at startup lost to "database is locked", once,
+silently but for a log line; it's retried on each redial tick now (0.2.0).
+Versions: the user asked for the minor at each change, then "I was
+thinking updating the patch … but it's at your discretion"; AGENTS.md now
+says the patch per change, the minor for what old builds can't follow.
+Then the shell grant per device ([[serve-grants-by-root]]). I first offered
+config per machine; the user found it unscalable for dozens of devices and
+proposed devices granting themselves, relying on revocation. I showed it
+leaves a stolen device a self-granted shell till noticed ("it still allows
+narrow privilege escalation"), so only the root key gives `/serve/shell`,
+closed until given (0.3.0). The mesh `shell` scenario caught `EPERM`
+shadowing "serves no shell" before the config had one: the refusal now
+says no such service first.
+
 **Open.** `shared_with_acting` and
 `reached_by_guest` still walk up the DAG. Why ender stays over
 capacity (perhaps the newly watched `~/Downloads`, or 3.7 GB of orphaned
@@ -196,4 +212,5 @@ overlays in `work/`) wasn't looked into. Many short connections from
 192.168.1.2 to port 4011 that never show as members. Theseus needs its
 repo's search bits back and a restart; a guest reaching another user's
 machine by name, and dropping the shell entry when `shell = true` goes,
-aren't done.
+aren't done. Every machine needs 0.3.0, and each device that should have
+shells needs `hk device grant /serve/shell <device>`. Tunnels are next.

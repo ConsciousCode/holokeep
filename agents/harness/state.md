@@ -62,8 +62,11 @@ git and in the watch.
     machine anchor ([[machine-anchors]]), shown in the mount's
     `machines/`. Refusals name the machine and the reason. Repos are made
     700; a file's mode only matters if nothing above it is closed
-    (`src/private.rs`). Not yet: PAM sessions, a per-device shell grant,
-    tunnels, guests' machines by name.
+    (`src/private.rs`). A device gets a shell only once the user's root
+    key gives it `/serve/shell` (`hk device grant`, `invite --grant`;
+    [[serve-grants-by-root]], 0.3.0); refused with EPERM till then. Next:
+    tunnels (`/serve/tunnel`). Not yet: PAM sessions, guests' machines by
+    name.
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's
