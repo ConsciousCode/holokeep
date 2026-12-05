@@ -115,6 +115,10 @@ snapshot of the one in the soup) says how each piece works.
 - Hooks in `.claude/settings.json` tell each session its ID, ask the
   compaction summary for a "For the episode" section, and save each
   summary in `agents/primary/private/summaries/` (git-ignored).
+- Every commit or two, add an entry to `agents/primary/journal.md`, if
+  there's something to say: thoughts, what you learned, frustrations, what
+  excites you, ideas not yet formed enough to be notes. It's your own,
+  informal, and binds no one. Ideas that firm up move to `agents/memory/`.
 - At the end of a session, write an episode in `agents/primary/episodes/`
   (`<date>-<topic>.md`) naming the session's ID, and update
   `agents/harness/state.md`.
