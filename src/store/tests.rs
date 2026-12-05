@@ -2703,6 +2703,39 @@ fn a_repo_has_no_user_until_it_founds_one_with_a_sealed_root() {
     assert_eq!(repo.root(b"correct horse").expect("root").id(), root.id());
 }
 
+/// A new passphrase seals the root again and retires the seal before:
+/// the old passphrase opens nothing, and revoking a device, which keeps
+/// a seal that only its keep kept, doesn't bring the old one back.
+#[test]
+fn a_new_passphrase_retires_the_old_seal() {
+    use crate::keys::Cost;
+    let scratch = Scratch::new("new-passphrase");
+    let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    let [(old, _)] = <[_; 1]>::try_from(repo.seals().expect("seals")).expect("one seal");
+    // Other devices kept the seal too: one lost later, one revoked already,
+    // whose keep counts for nothing now, but is a keep all the same
+    let [lost, early] = [(); 2].map(|()| crate::keys::Key::generate().expect("key"));
+    for (device, n) in [(&lost, 1), (&early, 2)] {
+        repo.certify(&root, &device.id()).expect("certify");
+        let keep = Claim::Keep(crate::claim::Keep::new([old.clone()]).expect("keep").again(n));
+        repo.put_block(&keep.block(), CidVersion::V1).expect("put");
+        sign(&repo, device, &keep.cid());
+    }
+    repo.revoke(&root, &early.id(), None).expect("revoke");
+
+    let new = repo.batch(|repo| repo.change_passphrase(&root, b"battery staple", Cost::NONE)).expect("change");
+    assert_eq!(repo.seals().expect("seals").iter().map(|(cid, _)| cid.clone()).collect::<Vec<_>>(), std::slice::from_ref(&new));
+    assert!(repo.root(b"correct horse").is_err(), "the old passphrase opens nothing");
+    assert_eq!(repo.root(b"battery staple").expect("root").id(), root.id());
+    let claims = repo.claims().expect("claims");
+    assert!(!claims.kept(old.multihash()).expect("kept") && claims.kept(new.multihash()).expect("kept"));
+
+    repo.revoke(&root, &lost.id(), None).expect("revoke");
+    assert!(!claims.kept(old.multihash()).expect("kept"), "retired, it stays let go of");
+    assert!(repo.root(b"correct horse").is_err());
+}
+
 #[test]
 fn a_root_anchor_is_the_devices_then_the_users_naming_the_same() {
     let scratch = Scratch::new("root-anchor");

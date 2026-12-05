@@ -2350,6 +2350,47 @@ impl ClaimStore {
             .collect()
     }
 
+    /// Whether a block's been let go of on purpose: it's had keeps, and a
+    /// tomb that counts retracts every one, counting or not. A keep that
+    /// only stopped counting, its signer revoked, doesn't retire it.
+    pub fn retired(&self, target: Key<'_>) -> Result<bool> {
+        let keeps: Vec<Id> = self.db.conn()
+            .prepare_cached(
+                "SELECT DISTINCT c.id FROM multihashes m JOIN claim_targets t ON t.target = m.id
+                 JOIN claims c ON c.id = t.claim WHERE m.multihash = ?1 AND c.kind = 'keep'",
+            )?
+            .query_map([target.to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut tombed = self.db.conn().prepare_cached(&format!(
+            "SELECT 1 FROM claim_keys kk JOIN claim_targets tt ON tt.target = kk.key
+             JOIN claims c ON c.id = tt.claim AND c.kind = 'tomb' WHERE kk.claim = ?1 AND {LIVE} LIMIT 1"
+        ))?;
+        for keep in &keeps {
+            if !tombed.exists([keep])? {
+                return Ok(false);
+            }
+        }
+        Ok(!keeps.is_empty())
+    }
+
+    /// Every keep of a block, counting or not, by CID.
+    pub fn keeps_of(&self, target: Key<'_>) -> Result<Vec<Link>> {
+        let rows: Vec<(Id, Option<Vec<u8>>)> = self.db.conn()
+            .prepare_cached(
+                "SELECT DISTINCT c.id, k.multihash FROM multihashes m JOIN claim_targets t ON t.target = m.id
+                 JOIN claims c ON c.id = t.claim LEFT JOIN multihashes k ON k.id = c.claim
+                 WHERE m.multihash = ?1 AND c.kind = 'keep'",
+            )?
+            .query_map([target.to_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(id, multihash)| match multihash {
+                Some(multihash) => Ok(crate::cid::AnyCid::V1(Cidv1::new(DAG_CBOR_CODEC, super::decode_key(NAME, &multihash)?))),
+                None => Ok(self.claim(id, "keep")?.cid()),
+            })
+            .collect()
+    }
+
     /// Every tag on a block that counts, under any CID.
     pub fn tags(&self, target: Key<'_>) -> Result<Vec<Link>> {
         let mut stmt = self.db.conn().prepare_cached(&format!(

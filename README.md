@@ -523,7 +523,7 @@ Checklist:
 - [ ] User ownership model
   - [x] A user's root key certifies its devices; claims count only when an authorized device signs them; revoking a device signs again what it said before it was lost (`hk device list/revoke`, certificates in `hk node invite` tickets)
   - [x] Revoking reaching all a device was let in to: its `/mesh/machine` and `/mesh/client` in each of the account's meshes, the anchors it served, its place in `machines/`, the users members said it hosts, and its open sessions, ended within 10 s (unit tests `a_revoked_machine_serves_nothing_and_goes_by_no_name` and `a_revoked_device_still_connected_loses_its_sessions`, and the mesh tests' `revoke`, in a second mesh too)
-  - [ ] Taking back what a revoked device knew: a new swarm key, new read keys for what it could read, a new root key
+  - [ ] Taking back what a revoked device knew: a new swarm key, new read keys for what it could read
   - [x] No user until a mesh; the root sealed with a passphrase, in the mesh, so any node can invite or revoke
   - [x] Signatures by the batch, chained per device, so revoking cuts at a signature rather than a time and backdating is out (`hk device log`)
   - [x] Several users to a catalog, with the daemon acting for the host's users (`hk node run --shared`, `hk whoami`)
@@ -545,7 +545,9 @@ Checklist:
   - [ ] Devices apart from machines, and named roles
   - [ ] Shared anchors, deliberately: documents several users write to
   - [ ] Adding files and reading as another account through the daemon, with the files passed as descriptors so the daemon reads only what the user can
-  - [ ] Changing the passphrase
+  - [x] Changing the passphrase: the root and vault sealed again, the old seals retired everywhere once the retraction reaches them (`hk device passphrase`; unit tests `a_new_passphrase_retires_the_old_seal` and `a_new_passphrase_seals_the_vault_again`, and the mesh tests' `passphrase`: the old one refused on both machines, the new one taken, then changed back)
+  - [ ] Committing to the next root key, sealed under a recovery code (KERI's pre-rotation)
+  - [ ] Rotating the root key: the user named by their first, the old root's signatures counting up to a cutoff
   - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
   - [x] Proving and checking block access tokens
   - [ ] Sharing protected blocks beyond a vault's meshes, by token, which needs a way in for non-members

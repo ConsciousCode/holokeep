@@ -73,6 +73,9 @@ git and in the watch.
     (swarm key, read keys, root key). Revoking reaches every mesh of the
     account, the anchors the device served, `machines/`, hosts and open
     sessions (0.3.3, [[judged-once-at-connect]]).
+    `hk device passphrase` seals the root and vault again and retires
+    the old seals (0.3.4). Next: the commitment to the next root key
+    under a recovery code, then rotation ([[root-rotation-by-pre-rotation]]).
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's

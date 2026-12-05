@@ -133,6 +133,54 @@ revoking a device, and then forgotten. The block has this form:
 Whoever holds the passphrase is the user. A stolen device gives its thief no
 more access to the root key than anyone else has.
 
+### Changing the passphrase
+
+`hk device passphrase` asks for the old passphrase, then the new one twice (or
+takes them from `HK_PASSPHRASE` and `HK_NEW_PASSPHRASE`). It then:
+
+1. Seals the root key again with the new passphrase, and keeps the new block.
+2. Retires every seal from before. It retracts each keep of each old seal,
+   including keeps by devices revoked since, which no longer count but are
+   still keeps. A seal is **retired** once every keep of it has been retracted
+   by a tomb that counts. Retired seals are passed over everywhere: the old
+   passphrase opens nothing, tickets and `hk dag export --sealed-root` carry
+   only the new seal, and revoking a device, which keeps any seal that only the
+   revoked device kept, doesn't bring an old one back. The user's other
+   machines do the same once the retraction reaches them.
+3. Seals the vault again for friends holding it, if it was sealed (see
+   [[Protected Meshes]]), and writes this machine's volume superblocks again.
+
+Copies of an old seal taken already still open with the old passphrase: a lost
+device's, a backup CAR's, or another machine's volume superblocks, which only
+`hk volume seal` on that machine writes again. So a new passphrase guards
+against the old one leaking from now on, not against a copy someone already
+has. That needs a new root key (see [[#Root key rotation]]).
+
+## Root key rotation
+
+Not yet implemented; this is the plan. A user would stay named by their first
+root key forever, as KERI and `did:plc` name an identity, and grants, the root
+anchor and accounts would keep that name. The key that speaks for them would be
+found by following rotations from the first:
+
+- **Pre-rotation.** Each root key commits, in a claim it signs, to the hash of
+  the next key, without saying what it is. A rotation counts only if that next
+  key signs it, and it commits to the one after. Someone holding the current
+  root key can sign with it, but can't rotate.
+- **The next key** is sealed under a **recovery code**, not the passphrase, so
+  that knowing the passphrase isn't enough to rotate. The code is random,
+  about 128 bits, shown once, and kept off the machines. Later, friends could
+  hold the sealed next key, which is only ciphertext to them, and shares of the
+  code (any k of n).
+- **What still counts.** A rotation names the last of the old root's signatures
+  it trusts, as revoking a device does. What the old root signed up to there
+  counts, and nothing after. Device certificates it signed before stay, so
+  every device and everything they signed still counts: nothing is signed
+  again. A forked chain names a signature for each fork.
+
+Every machine works out the same answer, whatever order claims arrive in, since
+a rotation names its cutoff by hash.
+
 ## Accounts
 
 One [[Storage|repo]] can serve several users. Each is an **account**,

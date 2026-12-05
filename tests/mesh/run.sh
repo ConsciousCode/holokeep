@@ -554,6 +554,19 @@ scenario_revoke() {
     wait_for "leaving to be shut out" sh_on one "! hk node peers | grep -q '$peer'"
 }
 
+# A new passphrase opens the root key, on every device once it hears, and the
+# old one opens nothing; then it's changed back, for the scenarios after
+scenario_passphrase() {
+    sh_on one 'HK_NEW_PASSPHRASE=changed hk device passphrase' >/dev/null 2>&1 || fail "one couldn't change the passphrase"
+    ! sh_on one 'HK_PASSPHRASE=mesh-test hk volume seal' >/dev/null 2>&1 || fail "the old passphrase still opens the root on one"
+    sh_on one 'HK_PASSPHRASE=changed hk volume seal' >/dev/null 2>&1 || fail "the new passphrase doesn't open the root on one"
+    wait_for "two to hear of the new passphrase" sh_on two 'HK_PASSPHRASE=changed hk volume seal'
+    wait_for "the old passphrase to open nothing on two" sh_on two '! HK_PASSPHRASE=mesh-test hk volume seal'
+    ! sh_on one 'HK_NEW_PASSPHRASE=changed HK_PASSPHRASE=changed hk device passphrase' >/dev/null 2>&1 || fail "changed to what it was"
+    sh_on one 'HK_PASSPHRASE=changed HK_NEW_PASSPHRASE=mesh-test hk device passphrase' >/dev/null 2>&1 || fail "one couldn't change it back"
+    wait_for "two to hear it's changed back" sh_on two 'HK_PASSPHRASE=mesh-test hk volume seal'
+}
+
 # Every device gone, a new machine with a backup and the passphrase is the user
 # again, and has the soup; without the passphrase it's only got ciphertext
 scenario_restore() {
@@ -1240,7 +1253,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

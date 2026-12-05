@@ -399,6 +399,34 @@ pub fn seal(catalog: &mut Catalog, repo: &Path, passphrase: &[u8], cost: crate::
     kept.map(|()| true)
 }
 
+/// Seal the vault again with a new passphrase, if it's sealed already.
+/// Returns whether it was.
+///
+/// What it kept sealed, itself and the user's root key, it keeps no more,
+/// and keeps them sealed anew, the root as it's sealed now (see
+/// `Catalog::change_passphrase`).
+pub fn reseal(catalog: &mut Catalog, repo: &Path, passphrase: &[u8], cost: crate::keys::Cost) -> Result<bool> {
+    if !is_sealed(catalog, repo)? {
+        return Ok(false);
+    }
+    let owner = (catalog.uid(), catalog.signer().cloned().ok_or_else(|| invalid("this repo has no key to sign with"))?);
+    let vault = Vault::open(repo, owner.0)?;
+    let sealed: Vec<Link> = vault_keeps(catalog, &vault)?
+        .into_iter()
+        .filter(|cid| matches!(catalog.get_block(cid), Ok(Some(block)) if crate::keys::Sealed::parse(block.data()).is_some()))
+        .collect();
+    catalog.act_for(vault.uid, vault.key)?;
+    let let_go = catalog.batch(|catalog| {
+        for cid in &sealed {
+            catalog.unkeep(cid)?;
+        }
+        Ok::<_, Error>(())
+    });
+    catalog.act_for(owner.0, owner.1)?;
+    let_go?;
+    seal(catalog, repo, passphrase, cost)
+}
+
 /// What sealed blocks give back with the passphrase: a vault, and the
 /// user's root key, if it was among them.
 pub struct Recovered {
@@ -651,6 +679,31 @@ mod tests {
         assert_eq!((back, count), (root_cid.clone(), leaves.len().saturating_add(1)));
         assert_eq!(other.get_block(&root_cid).expect("get").map(|block| block.data().to_vec()), Some(root.data().to_vec()));
         assert!(other.visible(root_cid.multihash()).expect("visible"));
+    }
+
+    /// Sealed again with a new passphrase, what a friend holds opens with
+    /// that alone: the vault keeps the new seals, and not the old.
+    #[test]
+    fn a_new_passphrase_seals_the_vault_again() {
+        use crate::keys::Cost;
+        let scratch = Scratch::new("vault-reseal");
+        let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+        let root = repo.found_user(b"pass", Cost::NONE).expect("user");
+        assert!(!reseal(&mut repo, scratch.path(), b"new", Cost::NONE).expect("reseal"), "nothing sealed, nothing sealed again");
+        assert!(seal(&mut repo, scratch.path(), b"pass", Cost::NONE).expect("seal"));
+        repo.batch(|repo| repo.change_passphrase(&root, b"new", Cost::NONE)).expect("change");
+        assert!(reseal(&mut repo, scratch.path(), b"new", Cost::NONE).expect("reseal"));
+        let vault = Vault::open(scratch.path(), repo.uid()).expect("vault");
+        let sealed: Vec<Vec<u8>> = vault_keeps(&mut repo, &vault).expect("keeps").iter()
+            .filter_map(|cid| repo.get_block(cid).expect("get"))
+            .filter(|block| crate::keys::Sealed::parse(block.data()).is_some())
+            .map(|block| block.data().to_vec())
+            .collect();
+        assert_eq!(sealed.len(), 2, "the vault and the root, once each");
+        let fresh = Scratch::new("vault-reseal-fresh");
+        assert!(recover(fresh.path(), repo.uid(), &sealed, b"pass").is_err());
+        let recovered = recover(fresh.path(), repo.uid(), &sealed, b"new").expect("recover");
+        assert_eq!(recovered.root.map(|root| root.id()), Some(root.id()));
     }
 
     #[test]

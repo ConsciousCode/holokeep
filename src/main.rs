@@ -1000,6 +1000,14 @@ enum DeviceCommand {
     /// no device left to invite this one. What they've said counts here
     /// then. Their other devices stay certified until they're revoked
     Restore,
+    /// Change the user's passphrase, asked for old then new, or from
+    /// `HK_PASSPHRASE` and `HK_NEW_PASSPHRASE`: the root key's sealed again,
+    /// and the vault, and this machine's superblocks are written again.
+    /// The old seal's kept no more, so the old passphrase opens nothing
+    /// here, nor on the user's other machines once they hear; copies taken
+    /// already, as on a lost device or another machine's volumes, still
+    /// open with it
+    Passphrase,
     /// Give devices, with the user's passphrase, what only the user's root
     /// key may give them in the user's name: /serve/shell, a shell on the
     /// user's machines, or /serve, every such service. A device holds none
@@ -2061,10 +2069,14 @@ fn own_volume(name: &str) -> bool {
 /// Write this node's superblock on the attached volumes named, or all of
 /// them but the repo's own, with the user's passphrase. Returns where.
 fn write_superblocks(dir: &Path, repo: &Catalog, names: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no user to restore as yet: it makes one when it invites a node to its mesh");
+    write_superblocks_with(dir, repo, names, &passphrase(false)?)
+}
+
+/// Write superblocks as `write_superblocks` does, with this passphrase.
+fn write_superblocks_with(dir: &Path, repo: &Catalog, names: &[String], passphrase: &str) -> anyhow::Result<Vec<PathBuf>> {
     use holokeep::keys::{Cost, Key, NODE_KEY};
     use holokeep::superblock::{Superblock, VolumeEntry};
-    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no user to restore as yet: it makes one when it invites a node to its mesh");
-    let passphrase = passphrase(false)?;
     // Only the user's passphrase, which a restore asks for
     repo.root(passphrase.as_bytes())?;
     let node = Key::load(&dir.join(NODE_KEY))?.context("this repo has no node key")?;
@@ -3153,7 +3165,36 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             reload(&place)?;
         },
         DeviceCommand::Revoke { peer, until, dry_run, yes } => revoke_device(dir, &repo, &peer, &until, dry_run, yes)?,
+        DeviceCommand::Passphrase => change_passphrase(dir, &mut repo)?,
     }
+    Ok(())
+}
+
+/// Change the user's passphrase: see `DeviceCommand::Passphrase`.
+fn change_passphrase(dir: &Path, repo: &mut Catalog) -> anyhow::Result<()> {
+    use holokeep::keys::Cost;
+    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no sealed root key for its user");
+    let old = passphrase(false)?;
+    let root = repo.root(old.as_bytes())?;
+    let new: zeroize::Zeroizing<String> = if let Ok(new) = std::env::var("HK_NEW_PASSPHRASE") {
+        new.into()
+    } else {
+        let ask = |prompt| rpassword::prompt_password(prompt).map(zeroize::Zeroizing::new);
+        let new = ask("the new passphrase: ")?;
+        anyhow::ensure!(*ask("again: ")? == *new, "those didn't match");
+        new
+    };
+    anyhow::ensure!(!new.is_empty(), "the passphrase can't be empty");
+    anyhow::ensure!(*new != *old, "that's the passphrase already");
+    repo.batch(|repo| repo.change_passphrase(&root, new.as_bytes(), Cost::RECOMMENDED))?;
+    eprintln!("sealed the root key with the new passphrase; the old one opens nothing here, nor on the other machines once they hear");
+    if holokeep::vault::reseal(repo, dir, new.as_bytes(), Cost::RECOMMENDED)? {
+        eprintln!("sealed the vault again, for friends holding it");
+    }
+    for path in write_superblocks_with(dir, repo, &[], &new)? {
+        eprintln!("wrote {} again", path.display());
+    }
+    eprintln!("copies taken already still open with the old passphrase: on each other machine with volumes, `hk volume seal` writes its superblocks again");
     Ok(())
 }
 

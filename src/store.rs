@@ -1193,17 +1193,40 @@ impl Catalog {
         Ok(cid)
     }
 
-    /// The user's root key, sealed, wherever it's here, by CID.
+    /// Seal the user's root key again with a new passphrase, retiring every
+    /// seal of it before: each is kept no more, so the old passphrase opens
+    /// nothing here, nor wherever the retraction goes. Returns the new
+    /// seal's CID.
+    ///
+    /// Copies of an old seal taken already, as on a stolen device or a
+    /// volume's superblock, still open with the old passphrase.
+    pub fn change_passphrase(&self, root: &crate::keys::Key, passphrase: &[u8], cost: crate::keys::Cost) -> Result<Link> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        let old = self.seals()?;
+        let new = self.seal(root, passphrase, cost)?;
+        // Every keep of each, counting or not, so none counts again
+        for (cid, _) in old.iter().filter(|(cid, _)| *cid != new) {
+            for keep in claims.keeps_of(cid.multihash())? {
+                self.put_claim(&Claim::Tomb(Tomb::new([keep]).ok_or(Error::NoClaims)?))?;
+            }
+        }
+        Ok(new)
+    }
+
+    /// The user's root key, sealed, wherever it's here, by CID: but for
+    /// seals retired by a change of passphrase (see `change_passphrase`).
     pub fn seals(&self) -> Result<Vec<(Link, crate::keys::Sealed)>> {
         let Some(user) = self.user()? else {
             return Ok(Vec::new());
         };
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         let mut found = Vec::new();
         for source in self.backrefs(user.multihash())? {
             if let Some(cid) = self.cid_of(source.as_ref())?
                 && let Some(block) = self.get_block(&cid)?
                 && let Some(sealed) = crate::keys::Sealed::parse(block.data())
                 && *sealed.key() == user
+                && !claims.retired(cid.multihash())?
             {
                 found.push((cid, sealed));
             }
