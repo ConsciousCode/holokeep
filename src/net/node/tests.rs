@@ -2574,6 +2574,59 @@ async fn only_machines_hosting_its_user_reach_what_a_node_serves() {
     assert_eq!(shared.lock().attached.len(), 1, "theirs never reached it");
 }
 
+/// The shell is reached only by a device its user's root key gave
+/// `/serve/shell`: a machine hosting the user is refused till then, and
+/// again once it's taken away, with `EPERM`, as no other refusal is.
+#[tokio::test]
+async fn only_devices_given_the_shell_by_their_root_key_reach_it() {
+    use crate::ninep::{NOFID, Rmsg, Tmsg};
+    let (mut server, mut mine, mut theirs, _, (me, them)) = Box::pin(shared_by()).await;
+    let scratch = crate::testutil::Scratch::new("node-served-shell");
+    let repo = scratch.path().join("repo");
+    crate::private::make_dir(&repo).expect("mkdir");
+    let shared = crate::ninep::memfs::Shared::new(crate::ninep::memfs::MemFs::new());
+    crate::ninep::memfs::listen(shared.clone(), &crate::served::shell_socket(&repo).expect("socket")).expect("listen");
+    std::fs::write(repo.join(crate::config::FILE), "[[serve]]\nname = \"shell\"\nshell = true\n").expect("config");
+    std::fs::set_permissions(repo.join(crate::config::FILE), std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("chmod");
+    server.set_repo(repo);
+    let anchor = server.catalog().new_anchor().expect("anchor");
+    server.catalog().serve_anchor(&anchor, &server.peer_id().to_bytes(), crate::machine::SHELL, false).expect("serve");
+    // The server's mesh has grants: every node a machine, both users users
+    let genesis = server.catalog().found_grants(&me).expect("found");
+    let machines: Vec<Link> = [&server, &mine, &theirs].iter().map(|node| key_of(node)).collect();
+    server.catalog().grant(&genesis, &machines, &[MACHINE.to_owned()], &[]).expect("grant");
+    server.catalog().grant(&genesis, &[them.id()], &[crate::grants::USER.to_owned()], &[]).expect("grant");
+    server.members().set_genesis(&genesis).expect("genesis");
+    server.reload().expect("reload");
+    let peer = server.peer_id();
+    let attach = |tag| Tmsg::Attach { fid: 1, afid: NOFID, uname: Vec::new(), aname: Vec::new(), n_uname: 0 }.encode(tag).expect("encode");
+
+    // My laptop hosts me, but isn't given the shell
+    mine.ask_served(&peer, 1, &anchor, crate::machine::SHELL, attach(1)).expect("ask");
+    assert_eq!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 1).await, Rmsg::Lerror { ecode: 1 });
+    // Nor by a grant this server's device signs as me
+    let shell = crate::grants::serve_command(crate::machine::SHELL).expect("command");
+    let state = server.catalog().grant_state(&genesis).expect("state").expect("a mesh");
+    let forged = crate::claim::Grant::new([key_of(&mine)], Some(me.id()), [shell.clone()], [], [], state.heads()).expect("grant");
+    server.catalog().put_claim(&crate::claim::Claim::Grant(forged)).expect("put");
+    server.reload().expect("reload");
+    mine.ask_served(&peer, 2, &anchor, crate::machine::SHELL, attach(1)).expect("ask");
+    assert_eq!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 2).await, Rmsg::Lerror { ecode: 1 });
+    assert!(shared.lock().attached.is_empty());
+
+    // Given it by my root key, it's let in
+    server.catalog().grant_devices(&me, &genesis, &[key_of(&mine)], std::slice::from_ref(&shell), &[]).expect("grant");
+    server.reload().expect("reload");
+    mine.ask_served(&peer, 3, &anchor, crate::machine::SHELL, attach(1)).expect("ask");
+    assert!(matches!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 3).await, Rmsg::Attach { .. }));
+
+    // Taken away, a session already open is shut out too
+    server.catalog().grant_devices(&me, &genesis, &[key_of(&mine)], &[], std::slice::from_ref(&shell)).expect("grant");
+    server.reload().expect("reload");
+    mine.ask_served(&peer, 3, &anchor, crate::machine::SHELL, Tmsg::Clunk { fid: 1 }.encode(2).expect("encode")).expect("ask");
+    assert_eq!(served_answer(&mut [&mut mine, &mut server, &mut theirs], 3).await, Rmsg::Lerror { ecode: 1 });
+}
+
 /// Another user reaches what a node serves of an anchor only as grants on
 /// it say: nothing without, reading with `/anchor/read`, and changing it
 /// only with `/anchor/write`. The serve claim reaches them as a guest, and

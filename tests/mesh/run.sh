@@ -194,7 +194,8 @@ scenario_served() {
     on two hk serve rm "$anchor" >/dev/null
 }
 
-# Two serves its shell. One's user is root there, which no account makes
+# Two serves its shell. One gets none till its user's root key gives its
+# device /serve/shell; one's user is root there, which no account makes
 # anyone, so nobody, and gets no shell, till two's config says it's dana:
 # then a command runs as dana, in her groups and home, and ends as it did,
 # and a terminal on one gets one there. On two itself, root is root
@@ -215,7 +216,12 @@ scenario_shell() {
     node_down two
     # shellcheck disable=SC2086
     node_up two $args
-    wait_for "one to be refused a shell on two, as nobody" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'isn.t connected'"
+    wait_for "one to be refused a shell on two, not given one" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'isn.t connected'"
+    ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one had a shell on two, though its root key gave it none"
+    grep -q "hasn't given this device a shell" <<<"$out" || fail "one wasn't told its root key gave it no shell: $out"
+    on one hk device grant /serve/shell one >/dev/null
+    on one hk device list | grep -q "	/serve/shell" || fail "one's device list doesn't show the shell it was given"
+    wait_for "two to hear one was given a shell" sh_on one "! hk shell $anchor true 2>&1 | grep -q 'hasn.t given this device'"
     ! out=$(on one hk shell "$anchor" true 2>&1) || fail "one's user had a shell on two as nobody"
     grep -q "gives you no shell" <<<"$out" || fail "one's user wasn't refused a shell on two, as nobody: $out"
     sh_on two "printf '[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"

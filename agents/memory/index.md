@@ -61,6 +61,7 @@ become. Add a line to the right index for each new note.
 - [users-map-to-local-uids](decisions/users-map-to-local-uids.md): accepted, done: a mesh user is its account here or a `[[user]]` entry, else nobody; ambiguity and unsaid root are nobody; no shell as nobody
 - [shell-served-by-the-node](decisions/shell-served-by-the-node.md): accepted, done: the shell is a service the node serves itself; whoever may write its anchor, as their mapped uid, never nobody
 - [machine-anchors](decisions/machine-anchors.md): accepted, done: a machine's anchor derived from its key names its shell; `machines/` is a mount view, not protocol; `hk shell <name>`
+- [serve-grants-by-root](decisions/serve-grants-by-root.md): accepted, done: a shell needs `/serve/shell` given to the device by the user's root key alone; closed until given
 
 ## Lessons
 

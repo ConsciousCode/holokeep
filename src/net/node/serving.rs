@@ -96,6 +96,14 @@ impl Node {
             refuse(self, channel, libc_errno::EACCES);
             return Ok(());
         };
+        // Let in, but not given what acts as the machine: a refusal of its
+        // own, so the asker can say what would give it, once there's such
+        // a service to give
+        if !self.given(user.as_ref(), &peer, &request.service) {
+            let errno = if crate::served::service(&repo, &request.service).is_ok() { libc_errno::EPERM } else { libc_errno::ECONNREFUSED };
+            refuse(self, channel, errno);
+            return Ok(());
+        }
         // A session is for whoever it was first, of what it was: its
         // attach was for them
         let bound = (user.as_ref().map(CidRef::to_bytes).unwrap_or_default(), of.to_bytes());
@@ -133,7 +141,8 @@ impl Node {
     /// node and the service. The asker is a machine hosting that account's
     /// user, who may do anything, or a guest of this node's, a user it
     /// hosts whom grants on the anchor let read it, or write it. With no
-    /// users, it's any machine of the mesh's.
+    /// users, it's any machine of the mesh's. The shell takes more, which
+    /// `given` says.
     fn let_in(&mut self, peer: &PeerId, user: Option<&[u8]>, anchor: &Link, service: &str) -> Result<Option<(Option<Link>, Link, bool)>> {
         let own = self.local(self.catalog.uid())?;
         let of = match (crate::claim::viewed(anchor), &own.user) {
@@ -157,6 +166,20 @@ impl Node {
             None => (false, false),
         };
         Ok((read || write).then_some((Some(guest), of, write)))
+    }
+
+    /// Whether a user's device, the peer, may be let in to a service in
+    /// their name: to one that acts as the machine (the shell), only if
+    /// their root key gave it `/serve/<service>` (see
+    /// `grants::State::serves`); to any other, as the anchor's grants say.
+    fn given(&self, user: Option<&Link>, peer: &PeerId, service: &str) -> bool {
+        if service != crate::machine::SHELL {
+            return true;
+        }
+        let (Some(user), Some((_, state)), Some(command), Some(device)) = (user, &self.granted, crate::grants::serve_command(service), crate::keys::from_peer_id(&peer.to_string())) else {
+            return false;
+        };
+        state.serves(user, &device, &command)
     }
 
     /// What a session's service said, sent back to whoever's waiting; or

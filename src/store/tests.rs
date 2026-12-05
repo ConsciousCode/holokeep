@@ -4377,3 +4377,39 @@ fn claims_are_collected_once_theres_nothing_left_theyre_about() {
     router.drop_anchor(&anchor).expect("drop").expect("tomb");
     assert!(router.can_collect(set.as_ref()).expect("can"), "its anchor's let go of");
 }
+
+/// What a user's devices may do in their name is given by their root key
+/// alone, and counts where it's sent: a device signing as the user gives
+/// nothing there.
+#[test]
+fn devices_are_given_the_shell_by_their_users_root_key_alone() {
+    let scratch = Scratch::new("device-grants");
+    let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let genesis = here.found_grants(&root).expect("found");
+    let me = here.signer().expect("signer").id();
+    let (laptop, phone) = (crate::keys::Key::generate().expect("key").id(), crate::keys::Key::generate().expect("key").id());
+    let shell = crate::grants::serve_command("shell").expect("command");
+    assert!(here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), &["/mesh/user".to_owned()], &[]).is_err(), "only what's under /serve");
+    let given = here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), std::slice::from_ref(&shell), &[]).expect("grant");
+    // This device, certified, signs one as the user, for the phone
+    let state = here.grant_state(&genesis).expect("state").expect("a mesh");
+    let forged = crate::claim::Grant::new([phone.clone()], Some(root.id()), [shell.clone()], [], [], state.heads()).expect("grant");
+    here.put_claim(&crate::claim::Claim::Grant(forged)).expect("put");
+    let state = here.grant_state(&genesis).expect("state").expect("a mesh");
+    assert!(state.serves(&root.id(), &laptop, &shell));
+    assert!(!state.serves(&root.id(), &phone, &shell) && !state.serves(&root.id(), &me, &shell), "{me} signed it, not the root");
+
+    // Elsewhere, by what's sent
+    let grants: Vec<Link> = state.grants().cloned().collect();
+    assert!(grants.contains(&given));
+    let there = Catalog::open_repo(&scratch.path().join("there")).expect("catalog");
+    for (_, data) in here.grant_blocks(&grants, &[]).expect("blocks") {
+        there.put_block(&crate::claim::Claim::parse(&data).expect("a claim").block(), CidVersion::V1).expect("put");
+    }
+    let state = there.grant_state(&genesis).expect("state").expect("a mesh");
+    assert!(state.serves(&root.id(), &laptop, &shell) && !state.serves(&root.id(), &phone, &shell));
+    // Taken away
+    here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), &[], std::slice::from_ref(&shell)).expect("grant");
+    assert!(!here.grant_state(&genesis).expect("state").expect("a mesh").serves(&root.id(), &laptop, &shell));
+}

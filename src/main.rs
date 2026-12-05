@@ -260,6 +260,11 @@ enum NodeCommand {
         /// it's unshared
         #[arg(long, conflicts_with_all = ["device", "protected", "quota", "client"])]
         visitor: bool,
+        /// Give the device, in the user's name, what only their root key
+        /// may, as `hk device grant` does: /serve/shell, a shell on the
+        /// user's machines, or /serve, every such service
+        #[arg(long, conflicts_with_all = ["protected", "quota", "client", "visitor"])]
+        grant: Vec<String>,
     },
     /// Join a mesh with a ticket from a node already in it
     Join {
@@ -981,6 +986,21 @@ enum DeviceCommand {
     /// no device left to invite this one. What they've said counts here
     /// then. Their other devices stay certified until they're revoked
     Restore,
+    /// Give devices, with the user's passphrase, what only the user's root
+    /// key may give them in the user's name: /serve/shell, a shell on the
+    /// user's machines, or /serve, every such service. A device holds none
+    /// till it's given
+    #[cfg(feature = "net")]
+    Grant {
+        /// What to give, as /serve/shell
+        command: String,
+        /// Devices, by name (`hk node name`) or peer ID
+        #[arg(required = true)]
+        devices: Vec<String>,
+        /// Take it away instead
+        #[arg(long)]
+        rm: bool,
+    },
     /// Revoke a device, with the user's passphrase. What it alone signed
     /// up to `--until` is signed again here, so it still counts; nothing
     /// else it signed does, and it says what that is and asks first. What
@@ -1829,6 +1849,7 @@ fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
     let node = multibase::Base::Base58Btc.encode(serving.node());
     let here = serving.node() == me.to_bytes().as_slice();
     let machine = if here { "this machine".to_owned() } else { machine_called(&repo, &node)? };
+    let this = machine_called(&repo, &me.to_string())?;
     drop(repo);
     let service = serving.service();
     let client = if here {
@@ -1838,7 +1859,7 @@ fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
     };
     let client = std::sync::Arc::new(client);
     let uname = user.map(|user| user.to_string()).unwrap_or_default();
-    let (root, _) = client.attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw()).map_err(|e| unshelled(e, &machine, anchor, service))?;
+    let (root, _) = client.attach(uname.as_bytes(), anchor.to_string().as_bytes(), rustix::process::getuid().as_raw()).map_err(|e| unshelled(e, (&machine, &this), anchor, service))?;
     let command = (!command.is_empty()).then(|| command.join(" "));
     let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
     let _ = SHELL_ENDED.set(ended);
@@ -1877,9 +1898,10 @@ fn shell_anchor(repo: &Catalog, target: &str) -> anyhow::Result<Link> {
 
 /// Why a machine gave no shell, as its answer to the attach says.
 #[cfg(feature = "net")]
-fn unshelled(e: io::Error, machine: &str, anchor: &Link, service: &str) -> anyhow::Error {
-    use holokeep::ninep::client::libc_errno::{EACCES, ECONNREFUSED, EHOSTUNREACH, ENOTCONN, EPROTONOSUPPORT, ETIMEDOUT};
+fn unshelled(e: io::Error, (machine, this): (&str, &str), anchor: &Link, service: &str) -> anyhow::Error {
+    use holokeep::ninep::client::libc_errno::{EACCES, ECONNREFUSED, EHOSTUNREACH, ENOTCONN, EPERM, EPROTONOSUPPORT, ETIMEDOUT};
     let why = match e.raw_os_error() {
+        Some(EPERM) => format!("{machine} lets you in, but your root key hasn't given this device a shell: `hk device grant /serve/{service} {this}`, with your passphrase"),
         Some(EACCES) => format!("{machine} gives you no shell: you act as nobody there, or as no one it can become, or grants on {anchor} don't let you write it"),
         Some(ECONNREFUSED) => format!("{machine} serves no {service:?}: its config.toml has no `[[serve]]` of that name, or isn't fit to say what's served (its node's log says why)"),
         Some(ENOTCONN) => format!("{machine}'s {service:?} isn't running"),
@@ -2195,9 +2217,12 @@ fn join_user(dir: &Path, uid: u32, user: &Link, blocks: &[Vec<u8>]) -> anyhow::R
 /// Let a machine into a mesh, printing its ticket: certifying it as a
 /// device of the mesh's user, made now if the mesh is new.
 #[cfg(feature = "net")]
-fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, account: Option<u32>) -> anyhow::Result<()> {
+fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, account: Option<u32>, given: &[String]) -> anyhow::Result<()> {
     use holokeep::net::{daemon, mesh};
     let dir = place.repo.as_path();
+    if let Some(command) = given.iter().find(|command| !claim::is_command(command)) {
+        anyhow::bail!("not a command: {command} (lower case names, each after a /)");
+    }
     let peer: libp2p::PeerId = peer.parse().context("not a peer id")?;
     let me = mesh::node_key(dir)?.public().to_peer_id();
     anyhow::ensure!(peer != me, "that's this node");
@@ -2220,7 +2245,7 @@ fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, 
         root
     };
     repo.batch(|repo| repo.certify(&root, &device))?;
-    let grants = invite_grants(place, uid, &root, &peer)?;
+    let grants = invite_grants(place, uid, &root, &peer, (&device, given))?;
     let user = root.id();
     let blocks = user_blocks(&repo)?;
     // A running node hears of the new member, or, if it was alone, joins
@@ -2601,7 +2626,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         },
         NodeCommand::Invite { peer, account, client: true, .. } => invite_client(place, &peer, account)?,
         NodeCommand::Invite { peer, account, visitor: true, .. } => invite_visitor(place, &peer, account)?,
-        NodeCommand::Invite { peer, device, account, protected: false, quota: None, .. } => invite(place, &peer, device.as_deref(), account)?,
+        NodeCommand::Invite { peer, device, account, protected: false, quota: None, grant, .. } => invite(place, &peer, device.as_deref(), account, &grant)?,
         NodeCommand::Invite { peer, device, account: None, protected: true, quota, .. } => {
             invite_friend(place, &peer, device.as_deref().context("a protected mesh holds a friend's vault: name it with --device")?, quota)?;
         },
@@ -2877,9 +2902,10 @@ fn grant_blocks(repo: &Catalog, genesis: &Link) -> anyhow::Result<(Link, Vec<Vec
 /// an account another than the owner's, /mesh/user. Returns the grants,
 /// for the ticket, if there are any.
 #[cfg(feature = "net")]
-fn invite_grants(place: &holokeep::net::mesh::Place, uid: u32, root: &holokeep::keys::Key, peer: &libp2p::PeerId) -> anyhow::Result<Option<(Link, Vec<Vec<u8>>)>> {
+fn invite_grants(place: &holokeep::net::mesh::Place, uid: u32, root: &holokeep::keys::Key, peer: &libp2p::PeerId, (device, given): (&Link, &[String])) -> anyhow::Result<Option<(Link, Vec<Vec<u8>>)>> {
     use holokeep::grants::{MACHINE, USER};
     if !place.is_main() {
+        anyhow::ensure!(given.is_empty(), "only the main mesh has grants to give a device anything in");
         return Ok(None);
     }
     let mut owner = Catalog::open_repo(&place.repo)?;
@@ -2897,6 +2923,9 @@ fn invite_grants(place: &holokeep::net::mesh::Place, uid: u32, root: &holokeep::
         }
         if uid != owner.uid() && !state.holds(&root.id(), USER) {
             owner.grant(&genesis, &[root.id()], &[USER.to_owned()], &[])?;
+        }
+        if !given.is_empty() {
+            owner.grant_devices(root, &genesis, std::slice::from_ref(device), given, &[])?;
         }
         anyhow::Ok(())
     })?;
@@ -3041,10 +3070,15 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             let sealed = if repo.seals()?.is_empty() { "\tno sealed root here" } else { "" };
             out!("user\t{}{sealed}", keys::peer_id(&user));
             let me = repo.signer().map(Key::id);
+            #[cfg(feature = "net")]
+            let served = devices_served(dir, &repo, &user)?;
+            #[cfg(not(feature = "net"))]
+            let served: Vec<(Link, Vec<String>)> = Vec::new();
             for (device, ok) in repo.devices()? {
                 let this = if me.as_ref() == Some(&device) { "\tthis node" } else { "" };
                 let forked = if repo.forks(&device)?.is_empty() { "" } else { "\tforked" };
-                out!("{}\t{}{forked}{this}", keys::peer_id(&device), if ok { "certified" } else { "revoked" });
+                let held = served.iter().find(|(key, _)| *key == device).map(|(_, held)| held.join(" ")).filter(|held| !held.is_empty()).map(|held| format!("\t{held}")).unwrap_or_default();
+                out!("{}\t{}{forked}{this}{held}", keys::peer_id(&device), if ok { "certified" } else { "revoked" });
             }
         },
         DeviceCommand::Restore => {
@@ -3068,9 +3102,34 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
                 eprintln!("forks at {}", fork.map_or_else(|| "its start".to_owned(), |fork| fork.to_string()));
             }
         },
+        #[cfg(feature = "net")]
+        DeviceCommand::Grant { command, devices, rm } => {
+            let place = holokeep::net::mesh::Place::main(dir);
+            let genesis = holokeep::net::daemon::members(&place)?.genesis()?.context("this mesh has no grants: `hk node grant init` to keep who's in it as grants")?;
+            anyhow::ensure!(claim::is_command(&command), "not a command: {command} (lower case names, each after a /)");
+            let devices = devices.iter().map(|name| device_named(&repo, name)).collect::<anyhow::Result<Vec<_>>>()?;
+            let root = root_key(&repo, dir)?;
+            let (add, del) = if rm { (Vec::new(), vec![command]) } else { (vec![command], Vec::new()) };
+            out!("{}", repo.batch(|repo| repo.grant_devices(&root, &genesis, &devices, &add, &del))?);
+            reload(&place)?;
+        },
         DeviceCommand::Revoke { peer, until, dry_run, yes } => revoke_device(dir, &repo, &peer, &until, dry_run, yes)?,
     }
     Ok(())
+}
+
+/// A device of the user's, by the name it goes by here or its peer ID.
+#[cfg(feature = "net")]
+fn device_named(repo: &Catalog, name: &str) -> anyhow::Result<Link> {
+    holokeep::machine::named(repo, name)?.map_or_else(|| key_named(name).with_context(|| format!("no device goes by {name} here")), Ok)
+}
+
+/// What each of the user's devices holds in their name, as the main
+/// mesh's grants say (see `hk device grant`): nothing, without them.
+#[cfg(feature = "net")]
+fn devices_served(dir: &Path, repo: &Catalog, user: &Link) -> anyhow::Result<Vec<(Link, Vec<String>)>> {
+    let genesis = holokeep::net::daemon::members(&holokeep::net::mesh::Place::main(dir))?.genesis()?;
+    Ok(genesis.map(|genesis| repo.grant_state(&genesis)).transpose()?.flatten().map(|state| state.served(user)).unwrap_or_default())
 }
 
 /// A claim's kind and targets, tab-separated.

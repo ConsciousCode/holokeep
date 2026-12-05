@@ -429,6 +429,9 @@ impl Config {
             if service.socket.is_some() == service.shell {
                 return Err(format!("[[serve]]: {} is either a socket or the shell (`shell = true`), and one of them", service.name));
             }
+            if service.shell != (service.name == crate::machine::SHELL) {
+                return Err(format!("[[serve]]: the shell (`shell = true`) is called {:?}, as its grant is (`/serve/shell`), and nothing else is; not {:?}", crate::machine::SHELL, service.name));
+            }
         }
         let mut keys = std::collections::HashSet::new();
         for user in &config.user {
@@ -798,6 +801,8 @@ mod tests {
         let config = Config::parse("[[serve]]\nname = \"shell\"\nshell = true\n\n[[serve]]\nname = \"notes\"\nsocket = \"/run/notes.9p\"\n").expect("parse");
         assert_eq!(config.serve.iter().map(|service| service.shell).collect::<Vec<_>>(), [true, false]);
         assert!(Config::parse("[[serve]]\nname = \"x\"\nshell = true\nsocket = \"/run/x.9p\"\n").is_err(), "both");
+        assert!(Config::parse("[[serve]]\nname = \"sh\"\nshell = true\n").is_err(), "the shell by another name");
+        assert!(Config::parse("[[serve]]\nname = \"shell\"\nsocket = \"/run/x.9p\"\n").is_err(), "another by the shell's");
         assert!(Config::parse("[[serve]]\nname = \"x\"\n").is_err(), "neither");
         assert!(config.show(&[]).is_ok_and(|shown| shown.contains("shell = true") && !shown.contains("shell = false")));
     }

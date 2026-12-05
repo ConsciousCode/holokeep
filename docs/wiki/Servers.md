@@ -215,6 +215,7 @@ same errors:
 
 | Error             | Meaning                                                                 |
 | ----------------- | ----------------------------------------------------------------------- |
+| `EPERM`           | The asker is let in, but its device isn't given what the service needs in its user's name: `/serve/shell`, for the shell (see [[#Who gets one]]). |
 | `ECONNREFUSED`    | The serving node has no such service, or its configuration isn't fit to say what's served (see [[#Services]]); its log says which. |
 | `ENOTCONN`        | The service isn't running, or hung up.                                  |
 | `EHOSTUNREACH`    | The asker's node isn't connected to the serving node.                   |
@@ -255,7 +256,8 @@ set. Not yet implemented: showing the last set while the server can't be reached
 
 ## The shell
 
-A `[[serve]]` service with `shell = true` is the machine's shell. The node serves it
+A `[[serve]]` service with `shell = true` is the machine's shell. It's named `shell`, as
+its grant is (`/serve/shell`), and no other service may have that name. The node serves it
 itself, on a socket of the repo's (`shell.sock`, placed as `serve.sock` is), so there's no
 other process to run, and keeps an anchor for it (see [[#Machine anchors]]). Any other
 anchor can be served as the shell too (`hk serve add <anchor> shell`).
@@ -286,6 +288,12 @@ more entries in the machine anchor, such as tunnels.
 - Whoever may write the anchor may ask, as for any served anchor (see [[#Who is allowed]]):
   the anchor owner's own machines, and other users whom grants on the anchor allow to
   write it.
+- The asking device must also hold `/serve/shell` in its user's name, which only the
+  user's root key gives (see [[Grants#What devices may do in a user's name]]).
+  Otherwise the answer is `EPERM` (operation not permitted), and `hk shell` says
+  which `hk device grant` would give it. So a stolen device gets no shell unless it
+  was given one, and each user decides for their own devices, while the serving
+  machine still decides who each one acts as.
 - The shell runs as the uid the asker acts as on the serving machine (see
   [[Keys and Users#Who a user is on each machine]]), which the attach's `n_uname` states.
   **Nobody gets no shell**, and neither does a uid that isn't a user of the host. Nobody is

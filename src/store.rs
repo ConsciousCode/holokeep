@@ -1286,10 +1286,10 @@ impl Catalog {
         let mut signed = Vec::new();
         for (cid, grant, keys) in claims.grants()? {
             let mut by = Vec::new();
-            for key in keys {
-                by.extend(claims.users_of(&key)?);
+            for key in &keys {
+                by.extend(claims.users_of(key)?);
             }
-            signed.push(crate::grants::Signed { cid, grant, by });
+            signed.push(crate::grants::Signed { cid, grant, by, keys });
         }
         Ok(crate::grants::State::new(genesis, signed))
     }
@@ -1370,6 +1370,23 @@ impl Catalog {
         let grant = crate::claim::Grant::new(target.iter().cloned(), None, add.iter().cloned(), del.iter().cloned(), [], state.heads())
             .ok_or_else(|| Error::User("a grant names someone, and commands given or taken away, not both".into()))?;
         self.put_claim(&Claim::Grant(grant))
+    }
+
+    /// Give or take away what devices of the user may do in their name
+    /// (see `grants::State::serves`): a grant on the user's own key, which
+    /// their root key signs, as only it may. Commands are under `/serve`.
+    pub fn grant_devices(&self, root: &crate::keys::Key, genesis: &Link, devices: &[Link], add: &[String], del: &[String]) -> Result<Link> {
+        let state = self.grant_state(genesis)?.ok_or_else(|| Error::User("this mesh's grants aren't here".into()))?;
+        if let Some(command) = add.iter().chain(del).find(|command| !crate::claim::covers(crate::grants::SERVE, command)) {
+            return Err(Error::User(format!("{command} isn't a device's to hold in its user's name: those are under {}", crate::grants::SERVE)));
+        }
+        let user = root.id();
+        let grant = crate::claim::Grant::new(devices.iter().cloned(), Some(user), add.iter().cloned(), del.iter().cloned(), [], state.heads())
+            .ok_or_else(|| Error::User("a grant names devices, and commands given or taken away, not both".into()))?;
+        let claim = Claim::Grant(grant);
+        self.put_block(&claim.block(), CidVersion::V1)?;
+        self.sign_with(root, [claim.cid()])?;
+        Ok(claim.cid())
     }
 
     /// Every grant here, with what makes each count elsewhere: the signs

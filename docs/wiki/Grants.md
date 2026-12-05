@@ -31,6 +31,8 @@ everything.
 | `/anchor/write` | On a user's view of an anchor: to have one's `set` claims on the anchor count there, on the user's behalf. |
 | `/anchor/grant` | On a user's view of an anchor: to give and take away those commands on the view that the holder holds. |
 | `/anchor` | All three of these. Each user holds it on their own view of every anchor. |
+| `/serve/shell` | On a user's own key: for a device of theirs, to be let in to the shell of a machine (see [[Servers#The shell]]), in the user's name. Only the user's root key gives it; see [[#What devices may do in a user's name]]. |
+| `/serve` | Every such service: the shell, and those to come, such as tunnels. |
 
 A key counts as a machine only if it was given `/mesh/machine` itself, and as a
 client only if it was given `/mesh/client` itself. An operator, who holds both
@@ -240,6 +242,31 @@ came after, one for each branch they wrote on.
 
 Giving write access back makes all of the writer's sets count again, including
 those made in between, because sets don't record when they were made.
+
+## What devices may do in a user's name
+
+Some things a device does in its user's name go beyond what writing an anchor
+does: a shell acts as the user's account on a machine. A device gets these only if
+the user's **root key** says so. A device signs everything else as the user, so a
+grant it signed would let a stolen device give itself a shell before anyone notices
+it's gone.
+
+- These grants are `on` the user's own root key, and their targets are device keys.
+  Only grants that the root key itself signed count there; one signed by a device,
+  even the user's own, gives and takes away nothing, and so does anyone else's.
+- The commands are under `/serve`: `/serve/shell` so far, and `/serve` for every one.
+- There's no passing on, so there's no `/serve/grant`. What a grant gives is held
+  unless a later or concurrent grant of the user's takes it away (rule 4 above), and
+  only while the user holds `/mesh/user`. Expiry works as for any grant.
+- Revoking a device ends what it was given, since it's no longer the user's device.
+- A device holds none of them until it's given them. A mesh without grants has nowhere
+  to say so, so it serves no shells.
+
+`hk device grant /serve/shell <device>…` gives a command, and `--rm` takes it away.
+Devices are named by name (`hk node name`) or peer ID, and the user's passphrase
+opens the root key. `hk node invite --grant /serve/shell` gives one to the joining
+device, using the root key the invite already opens. `hk device list` shows what
+each device holds.
 
 ## Using them
 

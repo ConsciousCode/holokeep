@@ -858,8 +858,8 @@ impl Judge {
         let crate::claim::Claim::Grant(first_grant) = &first else {
             return Err(invalid("no first grant"));
         };
-        let mut signed = vec![crate::grants::Signed { cid: first.cid(), grant: first_grant.clone(), by: vec![owner.clone()] }];
-        signed.extend(grants.into_iter().filter(|(_, grant, _)| grant.on() == Some(anchor)).map(|(cid, grant, by)| crate::grants::Signed { cid, grant, by }));
+        let mut signed = vec![crate::grants::Signed { cid: first.cid(), grant: first_grant.clone(), by: vec![owner.clone()], keys: vec![owner.clone()] }];
+        signed.extend(grants.into_iter().filter(|(_, grant, _)| grant.on() == Some(anchor)).map(|(cid, grant, by)| crate::grants::Signed { cid, grant, keys: by.clone(), by }));
         let state = crate::grants::State::new(&first.cid(), signed);
         let mut stood = std::collections::HashSet::new();
         let mut pending: Vec<Vec<u8>> = state.iter().flat_map(crate::grants::State::shares).filter(|share| share.owner == *owner && share.anchor == *anchor).flat_map(|share| share.stands).map(|set| set.to_bytes()).collect();

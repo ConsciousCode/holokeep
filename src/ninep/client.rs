@@ -48,6 +48,7 @@ fn not_connected() -> io::Error {
 /// The few errnos this says itself, as Linux numbers them, which is what
 /// 9P2000.L carries.
 pub mod libc_errno {
+    pub const EPERM: i32 = 1;
     pub const ENOENT: i32 = 2;
     pub const EIO: i32 = 5;
     pub const EBADF: i32 = 9;

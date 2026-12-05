@@ -65,20 +65,33 @@ pub const READ: &str = "/anchor/read";
 pub const WRITE: &str = "/anchor/write";
 /// Giving and taking away the commands on an anchor one holds.
 pub const ANCHOR_GRANT: &str = "/anchor/grant";
+/// Every service a device may be let in to in its user's name, beyond
+/// what writing an anchor does: `/serve/<service>`, given only by the
+/// user's root key (see `State::serves`).
+pub const SERVE: &str = "/serve";
+
+/// What a device must hold, in its user's name, to be let in to a service
+/// as them: `/serve/<service>`. None for a name that's no command's.
+pub fn serve_command(service: &str) -> Option<String> {
+    let command = format!("{SERVE}/{service}");
+    crate::claim::is_command(&command).then_some(command)
+}
 
 /// A grant, and the users who signed it: a user's root key signing, or a
-/// device the user certified.
+/// device the user certified; and the keys that signed it themselves.
 #[derive(Debug, Clone)]
 pub struct Signed {
     pub cid: Link,
     pub grant: Grant,
     pub by: Vec<Link>,
+    pub keys: Vec<Link>,
 }
 
 struct Node {
     cid: Link,
     grant: Grant,
     by: Vec<Link>,
+    keys: Vec<Link>,
     /// Indices of the grants before it, by `prev`, however far back.
     before: Vec<bool>,
     /// The longest path back to the first.
@@ -280,7 +293,7 @@ impl State {
                     }
                 }
             }
-            nodes.push(Node { cid: signed.cid.clone(), grant: signed.grant.clone(), by: signed.by.clone(), before, depth: *depth });
+            nodes.push(Node { cid: signed.cid.clone(), grant: signed.grant.clone(), by: signed.by.clone(), keys: signed.keys.clone(), before, depth: *depth });
         }
 
         let mut state = Self {
@@ -553,6 +566,42 @@ impl State {
         self.view(owner, anchor).is_some_and(|view| self.holds_in(view, &view.judged, who, command))
     }
 
+    /// Whether a user's device holds a command in their name: what only
+    /// the user's root key may give, as the shell (see `SERVE`).
+    ///
+    /// These are the grants `on` the user's own key, and of them only
+    /// those its root key signed itself count: a device signing as the
+    /// user can't give itself, or another, anything here, so a stolen one
+    /// gets nothing it wasn't given before. There's no passing on. What's
+    /// given is held unless a grant of theirs here takes it away after, or
+    /// concurrently, and while the user is one of the mesh's. Revoking the
+    /// device ends it too, as it's no device of theirs then.
+    pub fn serves(&self, user: &Link, device: &Link, command: &str) -> bool {
+        if device == user || !self.holds(user, USER) {
+            return false;
+        }
+        let scope = Scope { founder: user.clone(), on: Some(user.clone()) };
+        let root = |node: &Node| node.in_scope(&scope) && node.keys.contains(user);
+        let counts = self.nodes.iter().map(|node| root(node).then(|| vec![user.clone()])).collect();
+        let supported = self.nodes.iter().map(root).collect();
+        self.holds_in_judged(&scope, &Judged { counts, supported }, device, command)
+    }
+
+    /// Each of a user's devices given anything in their name, with which
+    /// of the commands given it holds now (see `serves`).
+    pub fn served(&self, user: &Link) -> Vec<(Link, Vec<String>)> {
+        let mut given: BTreeMap<Vec<u8>, (Link, std::collections::BTreeSet<String>)> = BTreeMap::new();
+        for node in self.nodes.iter().filter(|node| node.grant.on() == Some(user) && node.keys.contains(user)) {
+            for target in node.grant.target() {
+                given.entry(target.to_bytes()).or_insert_with(|| (target.clone(), std::collections::BTreeSet::new())).1.extend(node.grant.add().iter().cloned());
+            }
+        }
+        given.into_values().map(|(device, commands)| {
+            let held = commands.into_iter().filter(|command| self.serves(user, &device, command)).collect();
+            (device, held)
+        }).collect()
+    }
+
     /// Who holds what on each view of an anchor that's been granted on:
     /// everyone given anything there, with which of the commands given them
     /// they hold, and, write taken from them, which of their sets still
@@ -680,7 +729,7 @@ mod tests {
         fn new(founder: &Link) -> Self {
             let grant = Grant::new([founder.clone()], None, ["/".to_owned()], [], [], []).expect("grant");
             let genesis = Claim::Grant(grant.clone()).cid();
-            Self { genesis: genesis.clone(), grants: vec![Signed { cid: genesis, grant, by: vec![founder.clone()] }] }
+            Self { genesis: genesis.clone(), grants: vec![Signed { cid: genesis, grant, by: vec![founder.clone()], keys: vec![founder.clone()] }] }
         }
 
         /// `by` gives or takes away commands from `to`, having seen `prev`.
@@ -688,7 +737,7 @@ mod tests {
             let strings = |list: &[&str]| list.iter().map(|&c| c.to_owned()).collect::<Vec<_>>();
             let grant = Grant::new([to.clone()], None, strings(add), strings(del), [], prev.iter().map(|&p| p.clone())).expect("grant");
             let cid = Claim::Grant(grant.clone()).cid();
-            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()] });
+            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()], keys: vec![by.clone()] });
             cid
         }
 
@@ -708,7 +757,7 @@ mod tests {
             let strings = |list: &[&str]| list.iter().map(|&c| c.to_owned()).collect::<Vec<_>>();
             let grant = Grant::new([to.clone()], Some(anchor.clone()), strings(add), strings(del), stands.iter().map(|&s| s.clone()), prev.iter().map(|&p| p.clone())).expect("grant");
             let cid = Claim::Grant(grant.clone()).cid();
-            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()] });
+            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()], keys: vec![by.clone()] });
             cid
         }
 
@@ -717,7 +766,7 @@ mod tests {
             let strings = |list: &[&str]| list.iter().map(|&c| c.to_owned()).collect::<Vec<_>>();
             let grant = Grant::new([to.clone()], Some(anchor.clone()), strings(add), [], [], prev.iter().map(|&p| p.clone())).expect("grant").until(Some(until)).expect("until");
             let cid = Claim::Grant(grant.clone()).cid();
-            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()] });
+            self.grants.push(Signed { cid: cid.clone(), grant, by: vec![by.clone()], keys: vec![by.clone()] });
             cid
         }
 
@@ -1015,8 +1064,8 @@ mod tests {
         let after_other = Grant::new([user.clone()], Some(other.clone()), [WRITE.to_owned()], [], [], [other_cid.clone()]).expect("grant");
         let after_cid = Claim::Grant(after_other.clone()).cid();
         let mut with_other = history.grants.clone();
-        with_other.push(Signed { cid: other_cid, grant: other_first, by: vec![other.clone()] });
-        with_other.push(Signed { cid: after_cid, grant: after_other, by: vec![other] });
+        with_other.push(Signed { cid: other_cid, grant: other_first, by: vec![other.clone()], keys: vec![other.clone()] });
+        with_other.push(Signed { cid: after_cid, grant: after_other, by: vec![other.clone()], keys: vec![other] });
         assert_eq!(State::new(&history.genesis, with_other).expect("state").waiting(), [waiting]);
         // Nor is a history with another first, or none, any mesh's
         assert!(State::new(&absent, history.grants.iter().cloned()).is_none());
@@ -1026,5 +1075,42 @@ mod tests {
             first.by = vec![impostor];
         }
         assert!(State::new(&forged.genesis, forged.grants.iter().cloned()).is_none());
+    }
+    #[test]
+    fn only_a_users_root_key_gives_their_devices_what_acts_as_them() {
+        let (founder, user, phone, laptop, other) = (key(), key(), key(), key(), key());
+        let shell = serve_command("shell").expect("command");
+        let mut history = History::new(&founder);
+        let g = history.genesis.clone();
+        let recognized = history.grant(&founder, &user, &[USER], &[], &[&g]);
+        // Signed by the user's root key, on their own key
+        let push = |history: &mut History, keys: &Link, to: &Link, (add, del): (&[&str], &[&str]), prev: &Link| {
+            let strings = |list: &[&str]| list.iter().map(|&c| c.to_owned()).collect::<Vec<_>>();
+            let grant = Grant::new([to.clone()], Some(user.clone()), strings(add), strings(del), [], [prev.clone()]).expect("grant");
+            let cid = Claim::Grant(grant.clone()).cid();
+            history.grants.push(Signed { cid: cid.clone(), grant, by: vec![user.clone()], keys: vec![keys.clone()] });
+            cid
+        };
+        let given = push(&mut history, &user, &laptop, (&[SERVE], &[]), &recognized);
+        // The phone, signing as the user, gives itself the shell: nothing
+        let forged = push(&mut history, &phone, &phone, (&[shell.as_str()], &[]), &given);
+        let state = history.state();
+        assert!(state.serves(&user, &laptop, &shell), "/serve covers the shell");
+        assert!(!state.serves(&user, &phone, &shell), "not what a device gives itself");
+        assert!(!state.serves(&other, &laptop, &shell), "in another user's name");
+        assert!(!state.serves(&user, &user, &shell), "the root key is no device");
+        assert_eq!(state.served(&user), [(laptop.clone(), vec![SERVE.to_owned()])]);
+        // Nor does the mesh's founder give it
+        let founders = Grant::new([phone.clone()], Some(user.clone()), [shell.clone()], [], [], [forged]).expect("grant");
+        let founders_cid = Claim::Grant(founders.clone()).cid();
+        history.grants.push(Signed { cid: founders_cid.clone(), grant: founders, by: vec![founder.clone()], keys: vec![founder.clone()] });
+        assert!(!history.state().serves(&user, &phone, &shell));
+        // Taken away after, it's gone; and while the user's no user of the mesh
+        let taken = push(&mut history, &user, &laptop, (&[], &[shell.as_str()]), &founders_cid);
+        assert!(!history.state().serves(&user, &laptop, &shell));
+        assert!(history.state().serves(&user, &laptop, &format!("{SERVE}/tunnel")), "what wasn't taken stays");
+        history.grant(&founder, &user, &[], &[USER], &[&taken]);
+        assert!(!history.state().serves(&user, &laptop, &format!("{SERVE}/tunnel")));
+        assert_eq!(serve_command("No Such"), None);
     }
 }

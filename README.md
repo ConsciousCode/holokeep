@@ -449,6 +449,8 @@ Checklist:
     - [x] The machine's shell, served by the node itself (`shell = true`): Plan 9 style clone sessions on a terminal, as the uid the asker acts as there, never nobody, for whoever may write its anchor, root only by root's own config (`hk shell <anchor> [command]`, unit tests in `shell`, and the mesh tests' `shell`: nobody refused, a command as a mapped user in her groups and home, its exit code, a terminal, and root on its own machine)
     - [x] Machine anchors: a machine serving its shell keeps one, derived from its key, naming its shell; the mount's `machines/` shows them by name, and `hk shell <machine>` opens `machines/<name>/shell` (unit tests in `machine`, the mount's `machines_that_keep_an_anchor_are_shown_by_name`, and the mesh tests' `shell`: by name and by path)
     - [x] No shell says which machine, and why: refused, not served there, not connected, too old, no answer (the mesh tests' `shell`)
+    - [x] A shell only for devices the user's root key gave `/serve/shell`, which nothing a device signs gives (`hk device grant`, `hk node invite --grant`; unit tests `only_a_users_root_key_gives_their_devices_what_acts_as_them`, `devices_are_given_the_shell_by_their_users_root_key_alone`, `only_devices_given_the_shell_by_their_root_key_reach_it`, and the mesh tests' `shell`: refused till given, then let in)
+    - [ ] Tunnels: a machine's ports reached through its machine anchor, for devices given `/serve/tunnel`
 - [ ] P2P private mesh
   - [x] Joining: swarm key, members, tickets, mDNS, identify (`hk node id/invite/join/run/peers`)
   - [x] Fetching DAGs from other nodes (`hk dag fetch`, and `cat`/`get`/`dag export` through a running node)
@@ -636,7 +638,8 @@ $hk node meshes                     # the meshes this node is in, and whose each
 $hk whoami                          # the account this acts for: uid, device key, user
 $hk account ls                      # every account here: what it is, keys, meshes, keeps, space
 $hk account as [<user>]             # who a mesh user acts as on this machine, and why
-$hk device list                     # the user's root key, and each device, certified or revoked, and if forked
+$hk device list                     # the user's root key, and each device, certified or revoked, if forked, and what it's given
+$hk device grant /serve/shell <device>...  # give devices a shell on your machines, with the passphrase (--rm takes it)
 $hk device log <peer-id>            # a device's chain of signs: CID, the one before, when, how many claims
 $hk device revoke <peer-id> [--until <sign-cid>|<secs>]  # revoke a device, with the passphrase; what it
                                     # signed up to that sign still counts (HK_PASSPHRASE, if set, is the passphrase)
