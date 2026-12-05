@@ -150,3 +150,24 @@ a moving part with no reason to exist.
 sealed block names its key in the clear, bound into the AEAD, so a hash
 in the claim hides nothing. Said so in the wiki rather than pretending.
 
+
+## 2026-12-05, hiding the next key, and keeping Amino's peers
+
+**I talked myself out of the right answer.** Yesterday I wrote that
+committing to the next key's hash "hides nothing" because the sealed
+block named the key anyway. True, and backwards: the fix was to stop the
+sealed block naming it, not to give up the hash. The user's worry about
+broken curves is exactly what a hidden key guards against. A flaw I
+found was treated as a reason, when it was a second bug.
+
+**The user saw through the witnesses.** I'd reached for KERI's witnesses
+to patch a gap whose real cause was naming the user by a bare key. One
+migration, done while there's one user, beats a standing mechanism with
+sybil trouble on a three-machine mesh. Fewer moving parts, again; I
+should have asked "is this gap structural?" before inventing machinery.
+
+**The test that flipped.** The every-member notice test passed without
+its fix this morning (keys are identity CIDs, held everywhere), and
+fails without it now (a hidden name is a sha2-256 CID, held nowhere).
+Same test, opposite verdicts, both right. Keeping the test when I took
+the route out paid off within hours.

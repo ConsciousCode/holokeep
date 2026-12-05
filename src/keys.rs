@@ -137,6 +137,22 @@ fn id_of(key: &VerifyingKey) -> Link {
     AnyCid::V1(Cidv1::new(LIBP2P_KEY_CODEC, hash))
 }
 
+/// A key's hidden name, which says nothing of it till the key's shown.
+///
+/// It's the sha2-256 of its public key, protobuf-encoded, under the
+/// `libp2p-key` codec, as libp2p names keys too long to inline; shown, the
+/// key it names is that one alone, of the type the encoding says.
+pub fn hidden(id: &Link) -> Option<Link> {
+    (id.codec() == LIBP2P_KEY_CODEC && id.hashcode() == IDENTITY).then_some(())?;
+    let block = Block::hash(Cidv1Spec::new(LIBP2P_KEY_CODEC, MultihashFunc::Sha2_256), id.digest_ref().to_vec().into());
+    Some(AnyCid::V1(block.cid().clone()))
+}
+
+/// Whether a CID is a key's hidden name (see `hidden`).
+pub fn is_hidden(id: &Link) -> bool {
+    id.codec() == LIBP2P_KEY_CODEC && id.hashcode() == MultihashFunc::Sha2_256.value()
+}
+
 /// The public key a name is, if it's one.
 fn public(id: &Link) -> Option<VerifyingKey> {
     (id.codec() == LIBP2P_KEY_CODEC && id.hashcode() == IDENTITY).then_some(())?;
@@ -207,8 +223,11 @@ impl Cost {
 }
 
 /// A key sealed with a passphrase: a block anyone may hold, which only
-/// someone with the passphrase can open. The key's name is bound to it,
-/// so it opens only as the key it says.
+/// someone with the passphrase can open.
+///
+/// The key's name is bound to it, so it opens only as the key it says: its
+/// name, or its hidden name, for a key not to be shown till it's used (see
+/// `hidden`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
     key: Link,
@@ -248,11 +267,20 @@ impl Sealed {
 
     /// Seal a key, and more after it, saying what it is.
     pub fn seal_with(key: &Key, what: Option<&str>, more: &[u8], passphrase: &[u8], cost: Cost) -> io::Result<Self> {
+        Self::seal_as(key, key.id(), what, more, passphrase, cost)
+    }
+
+    /// Seal a key by its hidden name, saying what it is.
+    pub fn seal_hidden(key: &Key, what: &str, passphrase: &[u8], cost: Cost) -> io::Result<Self> {
+        let id = hidden(&key.id()).ok_or_else(|| io::Error::other("a key with no hidden name"))?;
+        Self::seal_as(key, id, Some(what), &[], passphrase, cost)
+    }
+
+    fn seal_as(key: &Key, id: Link, what: Option<&str>, more: &[u8], passphrase: &[u8], cost: Cost) -> io::Result<Self> {
         let salt = random::<16>()?.to_vec();
         let nonce = random::<24>()?;
         let secret = stretch(passphrase, &salt, cost).ok_or_else(|| io::Error::other("argon2id won't take that cost"))?;
         let cipher = XChaCha20Poly1305::new_from_slice(secret.as_ref()).map_err(io::Error::other)?;
-        let id = key.id();
         let what = what.map(str::to_owned);
         let plain = Zeroizing::new([key.to_protobuf().as_slice(), more].concat());
         let ciphertext = cipher
@@ -287,10 +315,12 @@ impl Sealed {
         let aad = Self::bound(&self.key, self.what.as_deref());
         let plain = Zeroizing::new(cipher.decrypt(&self.nonce.into(), Payload { msg: &self.ciphertext, aad: &aad }).ok()?);
         let (pair, more) = (plain.get(..SECRET_PREFIX.len().saturating_add(64))?, plain.get(SECRET_PREFIX.len().saturating_add(64)..)?);
-        Key::from_protobuf(pair).filter(|key| key.id() == self.key).map(|key| (key, Zeroizing::new(more.to_vec())))
+        Key::from_protobuf(pair)
+            .filter(|key| key.id() == self.key || hidden(&key.id()).as_ref() == Some(&self.key))
+            .map(|key| (key, Zeroizing::new(more.to_vec())))
     }
 
-    /// Which key it is.
+    /// Which key it is, by its name or its hidden name.
     pub const fn key(&self) -> &Link {
         &self.key
     }
@@ -341,7 +371,7 @@ impl Sealed {
         let (Some(Ipld::String(kdf)), Some(Ipld::String(cipher)), Some(Ipld::Link(key))) = (take("kdf"), take("cipher"), take("key")) else {
             return None;
         };
-        (kdf == KDF && cipher == CIPHER && is_key(&key)).then_some(())?;
+        (kdf == KDF && cipher == CIPHER && (is_key(&key) || is_hidden(&key))).then_some(())?;
         let cost = Cost { memory: integer(take("memory"))?, passes: integer(take("passes"))?, lanes: integer(take("lanes"))? };
         let (salt, nonce, ciphertext) = (bytes(take("salt"))?, bytes(take("nonce"))?, bytes(take("sealed"))?);
         let what = match take("what") {
@@ -404,6 +434,15 @@ mod tests {
         let (opened, more) = parsed.open_with(b"correct horse").unwrap();
         assert_eq!((opened.id(), more.as_slice()), (key.id(), &[7u8; 32][..]));
         assert!(Sealed { what: Some("other".into()), ..parsed }.open_with(b"correct horse").is_none());
+        // By its hidden name, which it opens as and says nothing more of
+        let hidden_name = hidden(&key.id()).unwrap();
+        assert!(is_hidden(&hidden_name) && !is_key(&hidden_name) && !is_hidden(&key.id()));
+        assert_ne!(hidden(&other.id()), Some(hidden_name.clone()));
+        let hid = Sealed::parse(Sealed::seal_hidden(&key, "next", b"code", Cost::NONE).unwrap().block().data()).unwrap();
+        assert_eq!(hid.key(), &hidden_name);
+        assert_eq!(hid.open_with(b"code").map(|(opened, _)| opened.id()), Some(key.id()));
+        assert!(!hid.block().data().windows(32).any(|window| key.id().digest_ref().ends_with(window)), "the key's not in it");
+        assert!(Sealed { key: hidden(&other.id()).unwrap(), ..hid }.open_with(b"code").is_none());
         assert!(Sealed::parse(crate::claim::Claim::Tomb(crate::claim::Tomb::new([key.id()]).unwrap()).block().data()).is_none());
     }
 

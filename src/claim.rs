@@ -124,9 +124,14 @@ pub struct Device {
     target: Vec<Link>,
 }
 
-/// "The target, a key, is the one to succeed whoever signs this": a
-/// commitment, when a user's root key signs it, to the key a rotation of
-/// the root must be signed by, as KERI's pre-rotation commits.
+/// "The target, a key's hidden name, is the one to succeed whoever signs
+/// this": from a root key, a commitment, as in KERI's pre-rotation.
+///
+/// It's the key a rotation of the root must be signed by.
+/// The key's named by hash (see `keys::hidden`), which says what type it
+/// is once it's shown, and nothing before: a key no one's seen can't be
+/// worked out from what's seen of it, should its kind ever be broken that
+/// way, so a rotation can move to another kind of key.
 ///
 /// Made once, as a root's first act or soon after: someone holding a copy
 /// of the root can sign a commitment of their own, but not before the one
@@ -135,7 +140,7 @@ pub struct Device {
 /// user's machines, so the passphrase alone can't rotate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Next {
-    /// The one key.
+    /// The one hidden name.
     target: Vec<Link>,
 }
 
@@ -445,15 +450,12 @@ impl Device {
 }
 
 impl Next {
-    /// A commitment to a key, if it is one.
-    pub fn new(key: Link) -> Option<Self> {
-        crate::keys::is_key(&key).then(|| Self { target: vec![key] })
+    /// A commitment to a key by its hidden name, if it is one.
+    pub fn new(hidden: Link) -> Option<Self> {
+        crate::keys::is_hidden(&hidden).then(|| Self { target: vec![hidden] })
     }
 
     pub fn target(&self) -> &[Link] { &self.target }
-
-    /// The key it names.
-    pub fn key(&self) -> Option<&Link> { self.target.first() }
 }
 
 impl Serve {
@@ -1192,14 +1194,15 @@ mod tests {
     }
 
     #[test]
-    fn a_next_claim_names_one_key_and_dissolves() {
-        let key = crate::keys::Key::generate().expect("key").id();
+    fn a_next_claim_names_one_hidden_key_and_dissolves() {
+        let key = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
         assert!(Next::new(cid(b"not a key")).is_none());
+        assert!(Next::new(crate::keys::Key::generate().expect("key").id()).is_none(), "a key shown is no commitment");
         let next = Claim::Next(Next::new(key.clone()).expect("next"));
         assert_eq!(Claim::parse(next.block().data()).as_ref(), Some(&next));
         assert!(next.dissolves(), "small enough");
         // Two keys are no commitment
-        let other = crate::keys::Key::generate().expect("key").id();
+        let other = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
         let mut two = set([key, other]);
         two.sort_by_key(Link::to_bytes);
         let two = BTreeMap::from([("claim".to_owned(), Ipld::String("next".into())), ("target".to_owned(), links(&two))]);

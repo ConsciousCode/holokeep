@@ -518,6 +518,7 @@ Checklist:
   - [x] The public's lease: asking holds a block from collection for the asker's credit's worth of a `ttl`, set, never added to (unit tests of the lease and of collection passing over it)
   - [x] Fetching from Amino through a member that's in it, for one that isn't: the members hosting its user asked in turn, what one fetched then had of the mesh (`/holokeep/amino-fetch/1.0.0`)
   - [x] How the node is in Amino: where it's reached, server or client of the DHT, its routing table, who's connected and as what, and the last dial that failed (`hk node amino [--peers]`)
+  - [x] Joining Amino by the peers known last time (`amino-peers`), its bootstrap peers, mostly RSA, only while too few were kept, and let go of once 20 others are known; peers named by key hash (RSA, ECDSA) never kept to start from, though routed through like any other once found (unit test `peers_named_by_hash_are_never_kept_and_bootstrap_peers_only_when_too_few_are`; checked by hand against the real DHT: 114 peers kept, none hashed, then joined from them alone to 149 in the routing table)
   - [x] Checked against Kubo 0.42 both ways: each fetching what the other announced, found through the DHT, and what's only served got by a Kubo node peering hk (`tests/mesh/kubo.sh`)
 - [ ] BitTorrent bridging
 - [ ] User ownership model
@@ -546,8 +547,8 @@ Checklist:
   - [ ] Shared anchors, deliberately: documents several users write to
   - [ ] Adding files and reading as another account through the daemon, with the files passed as descriptors so the daemon reads only what the user can
   - [x] Changing the passphrase: the root and vault sealed again, the old seals retired everywhere once the retraction reaches them (`hk device passphrase`; unit tests `a_new_passphrase_retires_the_old_seal` and `a_new_passphrase_seals_the_vault_again`, and the mesh tests' `passphrase`: the old one refused on both machines, the new one taken, then changed back)
-  - [x] Committing to the next root key, once, sealed under a recovery code (KERI's pre-rotation): a `next` claim the root signs, brought by tickets and `--sealed-root` backups (`hk device recovery`; unit test `the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code`, and the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
-  - [ ] Which commitment counts when a copy of the root makes a rival one on a fork of its chain: the user's devices as witnesses, each signing the first it hears of
+  - [x] Committing to the next root key, once, by its hidden name (sha2-256 of the public key, so unseen till used and its kind fixed), sealed under a recovery code (KERI's pre-rotation): a `next` claim the root signs, brought by tickets and `--sealed-root` backups (`hk device recovery`; unit test `the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code`, and the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
+  - [ ] A user named by the hash of their inception (first key and commitment), not their root key, so a copy of the root can't make a rival commitment under the same name: a one-time migration of what names the user
   - [ ] Rotating the root key: the user named by their first, the old root's signatures counting up to a cutoff
   - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
   - [x] Proving and checking block access tokens

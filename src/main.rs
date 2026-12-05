@@ -3134,8 +3134,8 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             let sealed = if repo.seals()?.is_empty() { "\tno sealed root here" } else { "" };
             let next = match repo.commitments()?.as_slice() {
                 [] => "\tno next key".to_owned(),
-                [next] => format!("\tnext {}", keys::peer_id(next)),
-                more => format!("\tnext {}: committed more than once, so a copy of the root key has signed", more.iter().map(keys::peer_id).collect::<Vec<_>>().join(" ")),
+                [next] => format!("\tnext {next}"),
+                more => format!("\tnext {}: committed more than once, so a copy of the root key has signed", more.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")),
             };
             out!("user\t{}{sealed}{next}", keys::peer_id(&user));
             let me = repo.signer().map(Key::id);
@@ -3198,15 +3198,16 @@ fn recovery(dir: &Path, repo: &mut Catalog, check: bool) -> anyhow::Result<()> {
             Ok(code) => zeroize::Zeroizing::new(code),
             Err(_) => zeroize::Zeroizing::new(rpassword::prompt_password("recovery code: ")?),
         };
-        let next = repo.next_key(keys::recovery_secret(&code).as_bytes())?;
-        out!("opens\t{}", keys::peer_id(&next.id()));
+        // Not saying which key, which stays hidden till it's used
+        repo.next_key(keys::recovery_secret(&code).as_bytes())?;
+        out!("opens");
         return Ok(());
     }
     anyhow::ensure!(repo.commitments()?.is_empty(), "the root key has committed to the key to succeed it already: `hk device recovery --check` checks its code");
     let root = root_key(repo, dir)?;
     let code = keys::recovery_code()?;
     let next = repo.batch(|repo| repo.commit_next(&root, keys::recovery_secret(&code).as_bytes(), Cost::RECOMMENDED))?;
-    eprintln!("committed the root key to {}, the key to succeed it, sealed under this recovery code:", keys::peer_id(&next));
+    eprintln!("committed the root key to the key to succeed it, {next} by its hidden name, sealed under this recovery code:");
     out!("{}", *code);
     eprintln!("write it down and keep it off these machines: it's shown this once, can't be made again, and rotating the root takes it");
     Ok(())

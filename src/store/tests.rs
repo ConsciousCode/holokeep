@@ -2749,17 +2749,17 @@ fn the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code() {
     assert!(repo.next_key(b"code").is_err(), "nothing committed to");
 
     let next = repo.batch(|repo| repo.commit_next(&root, b"the code", Cost::NONE)).expect("commit");
-    assert_ne!(next, root.id());
+    assert!(crate::keys::is_hidden(&next), "the key's not shown");
     assert_eq!(repo.commitments().expect("commitments"), std::slice::from_ref(&next));
-    assert_eq!(repo.next_key(b"the code").expect("opens").id(), next);
+    assert_eq!(crate::keys::hidden(&repo.next_key(b"the code").expect("opens").id()).as_ref(), Some(&next));
     assert!(repo.next_key(b"correct horse").is_err(), "the passphrase doesn't open it");
     assert!(repo.root(b"the code").is_err(), "nor the code the root");
     assert!(repo.batch(|repo| repo.commit_next(&root, b"another code", Cost::NONE)).is_err(), "once");
 
     // Said by a device, it's no commitment; tombed, it's one still
-    let other = crate::keys::Key::generate().expect("key");
+    let other = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
     let device = repo.signer().expect("signer").clone();
-    let by_device = Claim::Next(crate::claim::Next::new(other.id()).expect("next"));
+    let by_device = Claim::Next(crate::claim::Next::new(other.clone()).expect("next"));
     repo.put_block(&by_device.block(), CidVersion::V1).expect("put");
     sign(&repo, &device, &by_device.cid());
     let committed = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
@@ -2782,7 +2782,7 @@ fn the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code() {
     assert!(claims.kept(seal.multihash()).expect("kept"), "kept again by the revoker");
 
     // A copy of the root committing again is seen
-    let forged = Claim::Next(crate::claim::Next::new(other.id()).expect("next"));
+    let forged = Claim::Next(crate::claim::Next::new(other).expect("next"));
     repo.put_block(&forged.block(), CidVersion::V1).expect("put");
     sign(&repo, &root, &forged.cid());
     assert_eq!(repo.commitments().expect("commitments").len(), 2);
@@ -3344,7 +3344,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 /// still opens, upgraded in place, with all it had.
 /// A repo an older build made can hold a commitment to a next root key.
 fn holds_a_commitment_now(repo: &Catalog, name: &str) {
-    let (root, next) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key").id());
+    let (root, next) = (crate::keys::Key::generate().expect("key"), crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden"));
     let commitment = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
     repo.put_block(&commitment.block(), CidVersion::V1).expect("put");
     sign(repo, &root, &commitment.cid());

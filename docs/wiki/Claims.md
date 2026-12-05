@@ -28,7 +28,7 @@ The table lists each type of claim. Every claim has the fields `claim` and
 | `tomb`   | none                                                                                                      | Retract the claims that are its targets.                                                                                                                                                                                                                                                                                                                                              |
 | `sign`   | `by: Link`, `at: int`, `prev: Link` (omitted for the first), `sig: bytes`                                 | The key `by` vouches for the claims that are its targets. See [[Keys and Users]].                                                                                                                                                                                                                                                                                                     |
 | `device` | none                                                                                                      | The target keys act on behalf of whoever signs this claim. When a user's root key signs it, it's a certificate for a device.                                                                                                                                                                                                                                                           |
-| `next`   | none                                                                                                      | The target, a single key, is the one to succeed whoever signs this claim. When a user's root key signs it, it commits the root to the key a rotation must be signed by. Made once, and never withdrawn: a tomb of it says nothing. See [[Keys and Users#The next key]]. |
+| `next`   | none                                                                                                      | The target, a single key's hidden name (the sha2-256 of its public key), is the one to succeed whoever signs this claim. When a user's root key signs it, it commits the root to the key a rotation must be signed by. Made once, and never withdrawn: a tomb of it says nothing. See [[Keys and Users#The next key]]. |
 | `lost`   | `at: int`                                                                                                 | The targets couldn't be found as of the time `at` (in seconds since the epoch). See [[Replication and Retention#Lost blocks]].                                                                                                                                                                                                                                                         |
 | `grant`  | `on: Link` (omitted for the mesh), `add: [string]`, `del: [string]` (each omitted if empty), `stands: [Link]` (omitted if empty), `prev: [Link]`, `until: int` (omitted if it never expires) | The targets gain the commands (permissions) listed in `add`, until the time `until` if the claim has one, and no longer hold those listed in `del`. This applies after the earlier grants listed in `prev`. A grant is never dissolved (see below). See [[Grants]]. |
 | `same`   | `as: string` (omitted to compare by each codec's data model)                                              | The targets, of which there are at least two, are the same thing when read in the way `as` names (the *lens*). A `same` claim is never dissolved. See [[#Same]]. |
@@ -475,8 +475,22 @@ requires a public address, or the setting `amino-server`.
 
 ### Joining Amino
 
-- The node joins through Amino's standard bootstrap peers, unless
-  `amino-bootstrap` names others (an empty setting means none).
+- The node joins through the peers its routing table held last time, kept
+  in the repo's `amino-peers` file, which is written again each minute.
+  It also uses Amino's standard bootstrap peers, or those `amino-bootstrap`
+  names (an empty setting means none), but only while fewer than 20 peers
+  were kept. Once the routing table holds 20 peers other than the bootstrap
+  peers, it drops the bootstrap peers.
+- **Why.** Every new node starts at the bootstrap peers, so someone who could
+  pass as one could hand new nodes a routing table of their choosing (an
+  *eclipse*). Four of Kubo's five bootstrap peers have RSA keys, and RSA and
+  ECDSA (P-256) are the kinds of key that recent cryptography results are
+  closest to. A peer whose ID is a hash of its key, which is what an RSA or
+  ECDSA peer ID is, is routed through like any other while the node runs,
+  but never kept in `amino-peers` to start from next time. RSA peers can't
+  be refused outright: too many of Amino's peers still have RSA keys. An
+  eclipse would reach only Amino, the public tier: fetches could fail, or
+  someone could watch what's asked for, but the mesh needs its swarm key.
 - AutoNAT determines where the node can be reached: the node asks peers to
   dial back to the address where they see it, and it only accepts an address
   that one of them actually reaches. With a confirmed address, the DHT treats

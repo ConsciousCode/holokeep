@@ -859,7 +859,8 @@ impl ClaimStore {
         rows.into_iter().map(|(prefix, multihash, ok)| Ok((link(&prefix, &multihash)?, ok))).collect()
     }
 
-    /// The keys a root key has committed to as the one to succeed it:
+    /// The keys a root key has committed to as the one to succeed it, by
+    /// hidden name:
     /// those next claims it signed name, tombed or not, since a commitment
     /// isn't withdrawn. More than one is a copy of the root at work.
     pub fn commitments(&self, root: &Link) -> Result<Vec<Link>> {

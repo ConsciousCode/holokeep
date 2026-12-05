@@ -76,9 +76,11 @@ git and in the watch.
     `hk device passphrase` seals the root and vault again and retires
     the old seals (0.3.4). `hk device recovery` commits the root, once,
     to the next key, sealed under a recovery code (0.4.0, SCHEMA 18, a
-    `next` claim). Open before rotation: which commitment counts when a
-    copy of the root forks its chain and commits too; proposed devices as
-    witnesses ([[root-rotation-by-pre-rotation]]). Then rotation.
+    `next` claim), by the next key's hidden name (sha2-256, 0.4.1). Next:
+    the user named by their inception's hash, by one migration
+    ([[user-named-by-inception]]); then rotation. Amino keeps its peers
+    and joins by bootstrap peers only while too few were kept
+    ([[bootstrap-peers-to-join-only]], 0.4.1).
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's

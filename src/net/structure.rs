@@ -53,8 +53,8 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     guest: bool,
     /// Which of them every member wants, whatever it holds: claims of
-    /// what's public, so any member can serve it, fetching it if need be.
-    /// Left out by older builds.
+    /// what's public, so any member can serve it, fetching it if need be,
+    /// and commitments to a next root key. Left out by older builds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     everyone: Vec<ByteBuf>,
 }
@@ -125,6 +125,12 @@ pub fn notices(catalog: &Catalog, structure: &[Link]) -> Result<Vec<Notice>> {
             Some(crate::claim::Claim::Public(public)) => {
                 notice.everyone.push(ByteBuf::from(cid.to_bytes()));
                 public.target().to_vec()
+            },
+            // Every member's to judge a rotation by, linking to nothing any
+            // member holds, as a key's hidden name is no block
+            Some(crate::claim::Claim::Next(next)) => {
+                notice.everyone.push(ByteBuf::from(cid.to_bytes()));
+                next.target().to_vec()
             },
             _ => crate::links::links(cid.codec(), block.data()).unwrap_or_default(),
         };
@@ -372,9 +378,8 @@ mod tests {
         assert!(unplaced.is_unplaced());
     }
 
-    /// A commitment to a next root key reaches every member, holding
-    /// nothing of the user's yet, as a certificate does: it links to a key,
-    /// which as an identity CID is anyone's to link to.
+    /// A commitment to a next root key links to nothing a member holds, a
+    /// key's hidden name being no block, yet every member wants it.
     #[test]
     fn every_member_wants_a_commitment_to_a_next_key() {
         let dir = tempfile::tempdir().expect("dir");

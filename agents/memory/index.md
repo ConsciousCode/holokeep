@@ -62,7 +62,9 @@ become. Add a line to the right index for each new note.
 - [shell-served-by-the-node](decisions/shell-served-by-the-node.md): accepted, done: the shell is a service the node serves itself; whoever may write its anchor, as their mapped uid, never nobody
 - [machine-anchors](decisions/machine-anchors.md): accepted, done: a machine's anchor derived from its key names its shell; `machines/` is a mount view, not protocol; `hk shell <name>`
 - [serve-grants-by-root](decisions/serve-grants-by-root.md): accepted, done: a shell needs `/serve/shell` given to the device by the user's root key alone; closed until given
-- [root-rotation-by-pre-rotation](decisions/root-rotation-by-pre-rotation.md): accepted; commitment built (0.4.0), rotation not, fork rule open: the user named by their first root key; KERI pre-rotation, next key under a recovery code; old signatures count to a cutoff
+- [root-rotation-by-pre-rotation](decisions/root-rotation-by-pre-rotation.md): accepted, partly superseded by user-named-by-inception; commitment built, rotation not: KERI pre-rotation, next key under a recovery code; old signatures count to a cutoff
+- [user-named-by-inception](decisions/user-named-by-inception.md): accepted, not built: a user named by their inception's hash, by one migration; no witnesses; next key committed by hidden name
+- [bootstrap-peers-to-join-only](decisions/bootstrap-peers-to-join-only.md): Amino joins by kept peers, bootstrap peers only while too few, dropped once 20 others; hashed (RSA/ECDSA) peers never kept
 
 ## Lessons
 

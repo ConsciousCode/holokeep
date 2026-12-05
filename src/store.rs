@@ -1237,24 +1237,26 @@ impl Catalog {
     /// Commit the user's root key, once, to the key to succeed it: a new
     /// key, sealed with a recovery code in a block kept as the sealed root
     /// is, and a next claim naming it, which the root signs (see
-    /// `claim::Next`). Returns the new key's name.
+    /// `claim::Next`). Returns the new key's hidden name.
     pub fn commit_next(&self, root: &crate::keys::Key, code: &[u8], cost: crate::keys::Cost) -> Result<Link> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         if !claims.commitments(&root.id())?.is_empty() {
             return Err(Error::User("the root key has committed to the key to succeed it already: that's done once, and only a rotation commits again".into()));
         }
         let next = crate::keys::Key::generate()?;
-        let block = crate::keys::Sealed::seal_with(&next, Some(crate::keys::NEXT), &[], code, cost)?.block();
+        let hidden = crate::keys::hidden(&next.id()).ok_or(Error::NoClaims)?;
+        let block = crate::keys::Sealed::seal_hidden(&next, crate::keys::NEXT, code, cost)?.block();
         self.put_block(&block, CidVersion::V1)?;
         self.keep(&crate::cid::AnyCid::V1(block.cid().clone()))?;
-        let claim = Claim::Next(crate::claim::Next::new(next.id()).ok_or(Error::NoClaims)?);
+        let claim = Claim::Next(crate::claim::Next::new(hidden.clone()).ok_or(Error::NoClaims)?);
         self.put_block(&claim.block(), CidVersion::V1)?;
         self.sign_with(root, [claim.cid()])?;
-        Ok(next.id())
+        Ok(hidden)
     }
 
     /// The keys the user's root key has committed to as the one to succeed
-    /// it: one, or none yet; more is a copy of the root at work.
+    /// it, by hidden name: one, or none yet; more is a copy of the root at
+    /// work.
     pub fn commitments(&self) -> Result<Vec<Link>> {
         let Some(user) = self.user()? else {
             return Ok(Vec::new());

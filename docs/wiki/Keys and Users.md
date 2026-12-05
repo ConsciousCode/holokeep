@@ -158,10 +158,8 @@ has. That needs a new root key (see [[#Root key rotation]]).
 
 ## Root key rotation
 
-The commitment and recovery code below are implemented; rotating is not yet.
-A user stays named by their first root key forever, as KERI and `did:plc` name
-an identity, and grants, the root anchor and accounts keep that name. The key
-that speaks for them would be found by following rotations from the first.
+The commitment and recovery code below are implemented; the identifier change
+and rotating are not yet.
 
 ### The next key
 
@@ -174,41 +172,65 @@ that speaks for them would be found by following rotations from the first.
    don't matter when it's typed back). The sealed block says `what: "next"`,
    and is kept as the sealed root is: revoking a device keeps it if only that
    device did.
-3. Commits the root to the new key: a `next` claim naming it, which the root
-   key signs (see [[Claims]]). It reaches every member as a certificate does,
-   since it links to a key, and tickets and `hk dag export --sealed-root`
-   bring the commitment and the sealed key along.
+3. Commits the root to the new key: a `next` claim naming it by its **hidden
+   name**, which the root key signs (see [[Claims]]). Every member wants a
+   `next` claim when it hears of one, whatever it holds, and tickets and
+   `hk dag export --sealed-root` bring the commitment and the sealed key along.
 4. Prints the code once, on stdout. It's to be written down and kept off the
    user's machines.
+
+A key's hidden name is the sha2-256 of its public key, protobuf-encoded as
+libp2p encodes it, under the `libp2p-key` codec: the form libp2p gives RSA
+peer IDs. The encoding says what kind of key it is, so the commitment fixes
+the kind too. The sealed block is bound to the hidden name and holds the key
+only inside its ciphertext. So the next key is seen by no one until it's
+used: should a kind of key ever be broken so that its secret can be worked out
+from its public key, a key no one has seen can't be, and a rotation can move
+to another kind (KERI commits to a digest for the same reason).
 
 It's done once. A second commitment is refused, and a tomb of one says
 nothing: if a root could change its commitment, so could a copy of it. So a
 lost code can't be replaced short of rotating, which needs it. `hk device
 recovery --check` asks for the code (or takes `HK_RECOVERY_CODE`) and says
-whether it opens the key committed to, changing nothing. `hk device list`
-shows the next key on the user's line, and warns if the root has committed more
-than once, which only a copy of the root key would do.
+whether it opens the key committed to, without saying which key, changing
+nothing. `hk device list` shows the hidden name on the user's line, and warns
+if the root has committed more than once.
 
-The commitment names the key, not its hash as KERI's does. KERI hides the next
-key so that no one could work out its secret from it before it's used, should
-ed25519 ever be broken that way. Here the sealed block names the key in the
-clear, as it's bound to it, so a hash in the commitment would hide nothing.
+### A user named by their first event (planned)
+
+A user is named by their root key today. That leaves a gap: someone with a
+copy of the root can't commit after the real commitment on the same chain of
+signs, but they can fork the chain from before it and commit to a key of their
+own, under the same name. KERI closes it by naming an identity by the hash of
+its first event, the *inception*, which holds the first key and the
+commitment to the next. A rival inception hashes to another name, so it's
+another identity, not a rival for this one. Then only the key committed to can
+rotate, a rotation names the last old signature it trusts, and no witnesses are
+needed. Witnesses were weighed and set aside: with two or three machines, a
+stolen one is a third of them, and counting machines invites making more.
+
+The user's first key stays their current one, signing the inception, so device
+certificates and everything devices signed keep counting. What's named by the
+user's key moves to the new name, in a one-time migration made while holokeep
+has only one user:
+
+- the root anchor, derived from the user's name: a new one, set to what the old
+  one is, as a repo's first user does;
+- views of anchors, each an anchor of the anchor and its owner: new views, set
+  to what the old ones are;
+- grants naming the user, including a mesh's first grant, which names the mesh;
+- `for` in sets and serve claims, accounts, superblocks, and what tickets and
+  backups carry.
 
 ### Rotating (planned)
 
 - A rotation counts only if the key committed to signs it, and it commits to
-  the one after. Someone holding the current root key can sign with it, but
-  can't rotate.
+  the one after.
 - **What still counts.** A rotation names the last of the old root's
   signatures it trusts, as revoking a device does. What the old root signed up
   to there counts, and nothing after. Device certificates it signed before
   stay, so every device and everything they signed still counts: nothing is
   signed again. A forked chain names a signature for each fork.
-- **An open question:** which commitment counts if a copy of the root makes a
-  rival one. It can't come after the real one on the same chain of signs, but
-  it can start a fork of the chain from before it. KERI's answer is witnesses,
-  who keep the first commitment they see; here the user's devices could be the
-  witnesses, each signing the first commitment it hears of and never another.
 
 Every machine would work out the same answer, whatever order claims arrive in,
 since a rotation names its cutoff by hash.

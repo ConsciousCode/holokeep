@@ -41,7 +41,9 @@ pub const LISTEN: &str = "/ip4/0.0.0.0/tcp/4015";
 /// The swarm's key, beside the repo's others.
 const KEY: &str = "amino.key";
 
-/// Amino's bootstrap peers, as Kubo has them.
+/// Amino's bootstrap peers, as Kubo has them: joined by only while too few
+/// peers are kept from last time, and let go of once enough others are
+/// known (see `peers`).
 pub const BOOTSTRAP: [&str; 5] = [
     "/dnsaddr/bootstrap.libp2p.io/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN",
     "/dnsaddr/bootstrap.libp2p.io/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa",
@@ -485,6 +487,12 @@ pub struct Amino {
     announced_of: Option<i64>,
     /// Whether it's a server of the DHT reached where it listens.
     serving: bool,
+    /// The repo whose routing table's peers are kept there for next time
+    /// (see `peers`), if any is.
+    keep_peers_in: Option<std::path::PathBuf>,
+    /// The bootstrap peers it joined by, to let go of once it knows enough
+    /// others.
+    let_go: Vec<PeerId>,
 }
 
 impl Amino {
@@ -556,12 +564,40 @@ impl Amino {
             announced_at: None,
             announced_of: None,
             serving: false,
+            keep_peers_in: None,
+            let_go: Vec::new(),
         };
         if !bootstrap.is_empty() {
             // Joining the DHT, which the behaviour does again now and then
             let _ = amino.swarm.behaviour_mut().kad.bootstrap();
         }
         amino
+    }
+
+    /// Keep the routing table's peers in a repo for next time, and let go
+    /// of these bootstrap peers once it knows enough others (see `peers`).
+    pub fn keep_peers(&mut self, repo: std::path::PathBuf, let_go: Vec<PeerId>) {
+        self.keep_peers_in = Some(repo);
+        self.let_go = let_go;
+    }
+
+    /// Let go of the bootstrap peers if it knows enough others, and keep
+    /// what it knows for next time, unless it knows nothing yet.
+    fn tend_peers(&mut self) {
+        let Some(repo) = self.keep_peers_in.clone() else {
+            return;
+        };
+        let kad = &mut self.swarm.behaviour_mut().kad;
+        let kept = peers::worth_keeping(kad);
+        let others = kept.iter().filter(|addr| !matches!(addr.iter().last(), Some(Protocol::P2p(peer)) if self.let_go.contains(&peer))).count();
+        if others >= peers::ENOUGH {
+            for peer in self.let_go.drain(..) {
+                kad.remove_peer(&peer);
+            }
+        }
+        if !kept.is_empty() && let Err(e) = peers::save(&repo, &kept) {
+            eprintln!("amino: its peers couldn't be kept for next time: {e}");
+        }
     }
 
     /// Ask these routers (`https://…`) who provides what a fetch gets
@@ -702,6 +738,7 @@ impl Amino {
                         self.announced_at = Some(Instant::now());
                         self.announced_of = generation;
                         self.announce();
+                        self.tend_peers();
                     }
                 },
                 event = self.swarm.select_next_some() => {
@@ -1402,8 +1439,10 @@ pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multi
                 // router of the real one's unless told to
                 let routers = routers.unwrap_or_else(|| if bootstrap.is_none() { routers::ROUTERS.iter().map(|&router| router.to_owned()).collect() } else { Vec::new() });
                 let bootstrap = bootstrap.unwrap_or_else(|| BOOTSTRAP.iter().filter_map(|addr| addr.parse().ok()).collect());
+                let (joining_by, let_go) = peers::joining_by(&repo, bootstrap);
                 let (transport, relayed) = transport(&key)?;
-                let mut amino = Amino::new(transport, Some(relayed), &key, Catalog::open_repo(&repo)?, &bootstrap);
+                let mut amino = Amino::new(transport, Some(relayed), &key, Catalog::open_repo(&repo)?, &joining_by);
+                amino.keep_peers(repo.clone(), let_go);
                 // A config that won't read is said so by the node
                 amino.cooperate(crate::config::Config::load(&repo).ok().and_then(|config| config.node.cooperative).unwrap_or(crate::config::COOPERATIVE));
                 amino.route_by(routers);
@@ -1432,6 +1471,7 @@ pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multi
 }
 
 mod inbound;
+mod peers;
 pub mod routers;
 
 #[cfg(test)]
