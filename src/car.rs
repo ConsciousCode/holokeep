@@ -224,7 +224,8 @@ pub struct Exported {
     /// Blocks of older versions of anchors, or reported lost, that aren't here
     /// to write.
     pub unreadable: u64,
-    /// The user's root key, sealed, written after them.
+    /// The user's root key sealed, and any key it committed to as the
+    /// next, written after them.
     pub sealed: u64,
 }
 
@@ -284,7 +285,8 @@ pub fn export_with_claims(catalog: &crate::store::Catalog, root: &Link, with: Wi
         if seals.is_empty() {
             return Err(io::Error::other("this repo has no sealed root key to write"));
         }
-        seals
+        // And the key to succeed it, sealed, so a rotation can follow
+        seals.into_iter().chain(catalog.next_seals().map_err(io::Error::other)?).collect()
     } else {
         Vec::new()
     };
@@ -337,7 +339,10 @@ pub fn export_with_claims(catalog: &crate::store::Catalog, root: &Link, with: Wi
         seen.insert(cid.to_bytes());
         sealed = sealed.saturating_add(1);
     }
-    let about: Vec<Link> = blocks.iter().chain(&unreadable).chain(&seal_cids).cloned().collect();
+    let mut about: Vec<Link> = blocks.iter().chain(&unreadable).chain(&seal_cids).cloned().collect();
+    if sealed_root {
+        about.extend(catalog.commitments().map_err(io::Error::other)?);
+    }
     let claims = catalog.claims_on(&keys_of(&about)?).map_err(io::Error::other)?;
     let mut written = 0u64;
     for (cid, data) in &claims {

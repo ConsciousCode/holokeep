@@ -82,6 +82,8 @@ h serve add --persist "$anchor" fixture >/dev/null
 # This device named, and another of the user's, by its peer ID
 h node name fixture-device >/dev/null
 named=$(h node name --peer "$(peer third)" fixture-third)
+# The root committed to the key to succeed it, sealed under a recovery code
+HK_PASSPHRASE=fixture h device recovery >/dev/null 2>&1
 
 mkdir -p "$out"
 cp -a "$repo/." "$out/"

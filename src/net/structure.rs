@@ -371,4 +371,19 @@ mod tests {
         let unplaced: Wants = serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(&Wants::unplaced()).expect("cbor")).expect("read");
         assert!(unplaced.is_unplaced());
     }
+
+    /// A commitment to a next root key reaches every member, holding
+    /// nothing of the user's yet, as a certificate does: it links to a key,
+    /// which as an identity CID is anyone's to link to.
+    #[test]
+    fn every_member_wants_a_commitment_to_a_next_key() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut ours, theirs) = (Catalog::open_repo(&dir.path().join("ours")).expect("open"), Catalog::open_repo(&dir.path().join("theirs")).expect("open"));
+        let root = ours.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+        let next = ours.batch(|repo| repo.commit_next(&root, b"code", crate::keys::Cost::NONE)).expect("commit");
+        let committed = crate::claim::Claim::Next(crate::claim::Next::new(next).expect("next")).cid();
+        let noticed = notices(&ours, std::slice::from_ref(&committed)).expect("notices");
+        let wanted: Vec<Vec<u8>> = noticed.iter().flat_map(|notice| answer(&theirs, notice).expect("answer").want).map(|cid| cid.to_vec()).collect();
+        assert_eq!(wanted, vec![committed.to_bytes()]);
+    }
 }

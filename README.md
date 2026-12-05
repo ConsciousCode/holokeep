@@ -546,7 +546,8 @@ Checklist:
   - [ ] Shared anchors, deliberately: documents several users write to
   - [ ] Adding files and reading as another account through the daemon, with the files passed as descriptors so the daemon reads only what the user can
   - [x] Changing the passphrase: the root and vault sealed again, the old seals retired everywhere once the retraction reaches them (`hk device passphrase`; unit tests `a_new_passphrase_retires_the_old_seal` and `a_new_passphrase_seals_the_vault_again`, and the mesh tests' `passphrase`: the old one refused on both machines, the new one taken, then changed back)
-  - [ ] Committing to the next root key, sealed under a recovery code (KERI's pre-rotation)
+  - [x] Committing to the next root key, once, sealed under a recovery code (KERI's pre-rotation): a `next` claim the root signs, brought by tickets and `--sealed-root` backups (`hk device recovery`; unit test `the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code`, and the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
+  - [ ] Which commitment counts when a copy of the root makes a rival one on a fork of its chain: the user's devices as witnesses, each signing the first it hears of
   - [ ] Rotating the root key: the user named by their first, the old root's signatures counting up to a cutoff
   - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
   - [x] Proving and checking block access tokens
@@ -649,6 +650,9 @@ $hk device grant /serve/shell <device>...  # give devices a shell on your machin
 $hk device log <peer-id>            # a device's chain of signs: CID, the one before, when, how many claims
 $hk device revoke <peer-id> [--until <sign-cid>|<secs>]  # revoke a device, with the passphrase; what it
                                     # signed up to that sign still counts (HK_PASSPHRASE, if set, is the passphrase)
+$hk device passphrase               # change the passphrase; the old one opens nothing once the others hear
+$hk device recovery [--check]       # commit the root, once, to the key to succeed it, sealed under a recovery
+                                    # code printed once; --check says whether a code opens it
 $hk node run [--listen <addr>] [--copies n]  # run in the mesh (default /ip4/0.0.0.0/tcp/4011),
                                     # trickling copies to members until it takes n failures to lose each
 $hk node peers                      # members, and which are connected

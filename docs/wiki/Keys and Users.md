@@ -158,28 +158,60 @@ has. That needs a new root key (see [[#Root key rotation]]).
 
 ## Root key rotation
 
-Not yet implemented; this is the plan. A user would stay named by their first
-root key forever, as KERI and `did:plc` name an identity, and grants, the root
-anchor and accounts would keep that name. The key that speaks for them would be
-found by following rotations from the first:
+The commitment and recovery code below are implemented; rotating is not yet.
+A user stays named by their first root key forever, as KERI and `did:plc` name
+an identity, and grants, the root anchor and accounts keep that name. The key
+that speaks for them would be found by following rotations from the first.
 
-- **Pre-rotation.** Each root key commits, in a claim it signs, to the hash of
-  the next key, without saying what it is. A rotation counts only if that next
-  key signs it, and it commits to the one after. Someone holding the current
-  root key can sign with it, but can't rotate.
-- **The next key** is sealed under a **recovery code**, not the passphrase, so
-  that knowing the passphrase isn't enough to rotate. The code is random,
-  about 128 bits, shown once, and kept off the machines. Later, friends could
-  hold the sealed next key, which is only ciphertext to them, and shares of the
-  code (any k of n).
-- **What still counts.** A rotation names the last of the old root's signatures
-  it trusts, as revoking a device does. What the old root signed up to there
-  counts, and nothing after. Device certificates it signed before stay, so
-  every device and everything they signed still counts: nothing is signed
-  again. A forked chain names a signature for each fork.
+### The next key
 
-Every machine works out the same answer, whatever order claims arrive in, since
-a rotation names its cutoff by hash.
+`hk device recovery` asks for the passphrase, then:
+
+1. Makes a new key, the one to succeed the root.
+2. Seals it under a new **recovery code**, not the passphrase, so knowing the
+   passphrase isn't enough to rotate. The code is 160 random bits, written as
+   32 letters and digits in eight groups of four (case, spaces and dashes
+   don't matter when it's typed back). The sealed block says `what: "next"`,
+   and is kept as the sealed root is: revoking a device keeps it if only that
+   device did.
+3. Commits the root to the new key: a `next` claim naming it, which the root
+   key signs (see [[Claims]]). It reaches every member as a certificate does,
+   since it links to a key, and tickets and `hk dag export --sealed-root`
+   bring the commitment and the sealed key along.
+4. Prints the code once, on stdout. It's to be written down and kept off the
+   user's machines.
+
+It's done once. A second commitment is refused, and a tomb of one says
+nothing: if a root could change its commitment, so could a copy of it. So a
+lost code can't be replaced short of rotating, which needs it. `hk device
+recovery --check` asks for the code (or takes `HK_RECOVERY_CODE`) and says
+whether it opens the key committed to, changing nothing. `hk device list`
+shows the next key on the user's line, and warns if the root has committed more
+than once, which only a copy of the root key would do.
+
+The commitment names the key, not its hash as KERI's does. KERI hides the next
+key so that no one could work out its secret from it before it's used, should
+ed25519 ever be broken that way. Here the sealed block names the key in the
+clear, as it's bound to it, so a hash in the commitment would hide nothing.
+
+### Rotating (planned)
+
+- A rotation counts only if the key committed to signs it, and it commits to
+  the one after. Someone holding the current root key can sign with it, but
+  can't rotate.
+- **What still counts.** A rotation names the last of the old root's
+  signatures it trusts, as revoking a device does. What the old root signed up
+  to there counts, and nothing after. Device certificates it signed before
+  stay, so every device and everything they signed still counts: nothing is
+  signed again. A forked chain names a signature for each fork.
+- **An open question:** which commitment counts if a copy of the root makes a
+  rival one. It can't come after the real one on the same chain of signs, but
+  it can start a fork of the chain from before it. KERI's answer is witnesses,
+  who keep the first commitment they see; here the user's devices could be the
+  witnesses, each signing the first commitment it hears of and never another.
+
+Every machine would work out the same answer, whatever order claims arrive in,
+since a rotation names its cutoff by hash.
 
 ## Accounts
 

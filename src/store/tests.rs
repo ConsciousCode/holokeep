@@ -2736,6 +2736,58 @@ fn a_new_passphrase_retires_the_old_seal() {
     assert!(repo.root(b"correct horse").is_err());
 }
 
+/// The root commits once to the key to succeed it, sealed with a
+/// recovery code: a commitment by any other key isn't one, a tomb doesn't
+/// withdraw it, and its seal stays kept whoever kept it is revoked.
+#[test]
+fn the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code() {
+    use crate::keys::Cost;
+    let scratch = Scratch::new("next-key");
+    let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    assert!(repo.commitments().expect("commitments").is_empty());
+    assert!(repo.next_key(b"code").is_err(), "nothing committed to");
+
+    let next = repo.batch(|repo| repo.commit_next(&root, b"the code", Cost::NONE)).expect("commit");
+    assert_ne!(next, root.id());
+    assert_eq!(repo.commitments().expect("commitments"), std::slice::from_ref(&next));
+    assert_eq!(repo.next_key(b"the code").expect("opens").id(), next);
+    assert!(repo.next_key(b"correct horse").is_err(), "the passphrase doesn't open it");
+    assert!(repo.root(b"the code").is_err(), "nor the code the root");
+    assert!(repo.batch(|repo| repo.commit_next(&root, b"another code", Cost::NONE)).is_err(), "once");
+
+    // Said by a device, it's no commitment; tombed, it's one still
+    let other = crate::keys::Key::generate().expect("key");
+    let device = repo.signer().expect("signer").clone();
+    let by_device = Claim::Next(crate::claim::Next::new(other.id()).expect("next"));
+    repo.put_block(&by_device.block(), CidVersion::V1).expect("put");
+    sign(&repo, &device, &by_device.cid());
+    let committed = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
+    repo.put_claim(&Claim::Tomb(crate::claim::Tomb::new([committed.cid()]).expect("tomb"))).expect("tomb");
+    assert_eq!(repo.commitments().expect("commitments"), std::slice::from_ref(&next));
+
+    // Kept only by a device that's revoked: kept still
+    let [(seal, _)] = <[_; 1]>::try_from(repo.next_seals().expect("seals")).expect("one seal");
+    let claims = repo.claims().expect("claims");
+    for keep in claims.keeps_of(seal.multihash()).expect("keeps") {
+        repo.put_claim(&Claim::Tomb(crate::claim::Tomb::new([keep]).expect("tomb"))).expect("tomb");
+    }
+    let lost = crate::keys::Key::generate().expect("key");
+    repo.certify(&root, &lost.id()).expect("certify");
+    let keep = Claim::Keep(crate::claim::Keep::new([seal.clone()]).expect("keep").again(1));
+    repo.put_block(&keep.block(), CidVersion::V1).expect("put");
+    sign(&repo, &lost, &keep.cid());
+    assert!(claims.kept(seal.multihash()).expect("kept"));
+    repo.revoke(&root, &lost.id(), None).expect("revoke");
+    assert!(claims.kept(seal.multihash()).expect("kept"), "kept again by the revoker");
+
+    // A copy of the root committing again is seen
+    let forged = Claim::Next(crate::claim::Next::new(other.id()).expect("next"));
+    repo.put_block(&forged.block(), CidVersion::V1).expect("put");
+    sign(&repo, &root, &forged.cid());
+    assert_eq!(repo.commitments().expect("commitments").len(), 2);
+}
+
 #[test]
 fn a_root_anchor_is_the_devices_then_the_users_naming_the_same() {
     let scratch = Scratch::new("root-anchor");
@@ -3290,6 +3342,15 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 
 /// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
 /// still opens, upgraded in place, with all it had.
+/// A repo an older build made can hold a commitment to a next root key.
+fn holds_a_commitment_now(repo: &Catalog, name: &str) {
+    let (root, next) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key").id());
+    let commitment = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
+    repo.put_block(&commitment.block(), CidVersion::V1).expect("put");
+    sign(repo, &root, &commitment.cid());
+    assert_eq!(repo.claims().expect("claims").commitments(&root.id()).expect("commitments"), vec![next], "{name}");
+}
+
 #[test]
 fn repos_earlier_builds_made_still_open() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
@@ -3388,6 +3449,7 @@ fn repos_earlier_builds_made_still_open() {
         let device = crate::keys::Key::generate().expect("key").id();
         repo.name_device(&device, "later").expect("name");
         assert!(repo.device_names().expect("names").contains(&(device, "later".to_owned())), "{name}");
+        holds_a_commitment_now(&repo, &name);
         // And older ones can make things public now, all they link to
         repo.publish(&expect["tree"], crate::claim::Public::ANNOUNCE).expect("publish");
         assert!(repo.is_public(&expect["big"]).expect("public"), "{name}: what the tree links to, made public after it was here");

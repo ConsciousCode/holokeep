@@ -5,7 +5,8 @@
 //! retracts; and, for who may say so, `Sign`, a key's signature of a
 //! claim, and `Device`, which a user's root key signs to say a node's key
 //! acts for it (see `keys`). And `Lost`, a report that blocks couldn't be
-//! found; and `Grant`, which gives or takes away what users and machines
+//! found; and `Next`, which a user's root key signs to name the key to
+//! succeed it; and `Grant`, which gives or takes away what users and machines
 //! may do in a mesh (see `grants`). And `Same`, which says its targets
 //! are the same, read through a lens (see `same`). And `Public`, which
 //! says its targets and what they link to may be given to anyone who
@@ -120,6 +121,21 @@ pub struct Sign {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     /// Sorted by CID bytes and distinct.
+    target: Vec<Link>,
+}
+
+/// "The target, a key, is the one to succeed whoever signs this": a
+/// commitment, when a user's root key signs it, to the key a rotation of
+/// the root must be signed by, as KERI's pre-rotation commits.
+///
+/// Made once, as a root's first act or soon after: someone holding a copy
+/// of the root can sign a commitment of their own, but not before the one
+/// made already, and a commitment is never withdrawn, a tomb of it saying
+/// nothing. The key it names is sealed under a recovery code, kept off the
+/// user's machines, so the passphrase alone can't rotate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Next {
+    /// The one key.
     target: Vec<Link>,
 }
 
@@ -245,6 +261,7 @@ pub enum Claim {
     Tomb(Tomb),
     Sign(Sign),
     Device(Device),
+    Next(Next),
     Lost(Lost),
     Grant(Grant),
     Serve(Serve),
@@ -425,6 +442,18 @@ impl Device {
     }
 
     pub fn target(&self) -> &[Link] { &self.target }
+}
+
+impl Next {
+    /// A commitment to a key, if it is one.
+    pub fn new(key: Link) -> Option<Self> {
+        crate::keys::is_key(&key).then(|| Self { target: vec![key] })
+    }
+
+    pub fn target(&self) -> &[Link] { &self.target }
+
+    /// The key it names.
+    pub fn key(&self) -> Option<&Link> { self.target.first() }
 }
 
 impl Serve {
@@ -670,6 +699,7 @@ impl Claim {
             Self::Tomb(tomb) => tomb.target(),
             Self::Sign(sign) => sign.signs(),
             Self::Device(device) => device.target(),
+            Self::Next(next) => next.target(),
             Self::Lost(lost) => lost.target(),
             Self::Grant(grant) => grant.target(),
             Self::Serve(serve) => serve.target(),
@@ -688,6 +718,7 @@ impl Claim {
             Self::Tomb(_) => "tomb",
             Self::Sign(_) => "sign",
             Self::Device(_) => "device",
+            Self::Next(_) => "next",
             Self::Lost(_) => "lost",
             Self::Grant(_) => "grant",
             Self::Serve(_) => "serve",
@@ -729,6 +760,7 @@ impl Claim {
             Self::Tomb(_) => ("tomb", BTreeMap::new()),
             Self::Sign(sign) => return Ipld::Map(sign.fields()),
             Self::Device(_) => ("device", BTreeMap::new()),
+            Self::Next(_) => ("next", BTreeMap::new()),
             Self::Lost(lost) => ("lost", BTreeMap::from([("at".to_owned(), Ipld::Integer(lost.at.into()))])),
             Self::Grant(grant) => {
                 let strings = |commands: &[String]| Ipld::List(commands.iter().cloned().map(Ipld::String).collect());
@@ -896,6 +928,10 @@ impl Claim {
                 Self::Sign(Sign::from_parts(target.clone(), by, u64::try_from(at).ok()?, prev, sig)?)
             },
             "device" => Self::Device(Device::new(target.clone())?),
+            "next" => match target.as_slice() {
+                [key] => Self::Next(Next::new(key.clone())?),
+                _ => return None,
+            },
             "grant" => Self::Grant(parse_grant(&mut map, target.clone())?),
             "serve" => Self::Serve(parse_serve(&mut map, &target)?),
             "same" => {
@@ -1153,6 +1189,21 @@ mod tests {
             assert_eq!(Claim::parse(claim.block().data()).as_ref(), Some(claim));
         }
         assert_ne!(named.cid(), again.cid());
+    }
+
+    #[test]
+    fn a_next_claim_names_one_key_and_dissolves() {
+        let key = crate::keys::Key::generate().expect("key").id();
+        assert!(Next::new(cid(b"not a key")).is_none());
+        let next = Claim::Next(Next::new(key.clone()).expect("next"));
+        assert_eq!(Claim::parse(next.block().data()).as_ref(), Some(&next));
+        assert!(next.dissolves(), "small enough");
+        // Two keys are no commitment
+        let other = crate::keys::Key::generate().expect("key").id();
+        let mut two = set([key, other]);
+        two.sort_by_key(Link::to_bytes);
+        let two = BTreeMap::from([("claim".to_owned(), Ipld::String("next".into())), ("target".to_owned(), links(&two))]);
+        assert!(Claim::parse(&dagcbor::to_vec(&Ipld::Map(two)).expect("encode")).is_none());
     }
 
     #[test]

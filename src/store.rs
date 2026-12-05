@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 17;
+pub const SCHEMA: i64 = 18;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1234,6 +1234,75 @@ impl Catalog {
         Ok(found)
     }
 
+    /// Commit the user's root key, once, to the key to succeed it: a new
+    /// key, sealed with a recovery code in a block kept as the sealed root
+    /// is, and a next claim naming it, which the root signs (see
+    /// `claim::Next`). Returns the new key's name.
+    pub fn commit_next(&self, root: &crate::keys::Key, code: &[u8], cost: crate::keys::Cost) -> Result<Link> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        if !claims.commitments(&root.id())?.is_empty() {
+            return Err(Error::User("the root key has committed to the key to succeed it already: that's done once, and only a rotation commits again".into()));
+        }
+        let next = crate::keys::Key::generate()?;
+        let block = crate::keys::Sealed::seal_with(&next, Some(crate::keys::NEXT), &[], code, cost)?.block();
+        self.put_block(&block, CidVersion::V1)?;
+        self.keep(&crate::cid::AnyCid::V1(block.cid().clone()))?;
+        let claim = Claim::Next(crate::claim::Next::new(next.id()).ok_or(Error::NoClaims)?);
+        self.put_block(&claim.block(), CidVersion::V1)?;
+        self.sign_with(root, [claim.cid()])?;
+        Ok(next.id())
+    }
+
+    /// The keys the user's root key has committed to as the one to succeed
+    /// it: one, or none yet; more is a copy of the root at work.
+    pub fn commitments(&self) -> Result<Vec<Link>> {
+        let Some(user) = self.user()? else {
+            return Ok(Vec::new());
+        };
+        self.claims.as_ref().ok_or(Error::NoClaims)?.commitments(&user)
+    }
+
+    /// The keys the user's root key has committed to, sealed with the
+    /// recovery code, wherever they're here, by CID.
+    pub fn next_seals(&self) -> Result<Vec<(Link, crate::keys::Sealed)>> {
+        let mut found = Vec::new();
+        for key in self.commitments()? {
+            for source in self.backrefs(key.multihash())? {
+                if let Some(cid) = self.cid_of(source.as_ref())?
+                    && let Some(block) = self.get_block(&cid)?
+                    && let Some(sealed) = crate::keys::Sealed::parse(block.data())
+                    && *sealed.key() == key
+                    && sealed.what() == Some(crate::keys::NEXT)
+                {
+                    found.push((cid, sealed));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The key to succeed the user's root key, opened with the recovery
+    /// code.
+    pub fn next_key(&self, code: &[u8]) -> Result<crate::keys::Key> {
+        let seals = self.next_seals()?;
+        if seals.is_empty() {
+            return Err(Error::User(if self.commitments()?.is_empty() {
+                "the root key hasn't committed to a key to succeed it: `hk device recovery` does".into()
+            } else {
+                "the key the root committed to isn't here, sealed".into()
+            }));
+        }
+        seals.iter()
+            .find_map(|(_, sealed)| sealed.open_with(code).filter(|(_, more)| more.is_empty()).map(|(key, _)| key))
+            .ok_or_else(|| Error::User("that's not the recovery code".into()))
+    }
+
+    /// The user's keys sealed here, root and next, which are kept whatever
+    /// else is, by CID.
+    fn sealed_keys(&self) -> Result<Vec<Link>> {
+        Ok(self.seals()?.into_iter().chain(self.next_seals()?).map(|(cid, _)| cid).collect())
+    }
+
     /// Every user's root key sealed here, whoever's user this repo is: as
     /// when it's been brought in a CAR, for a repo with no devices left.
     pub fn sealed_roots(&self) -> Result<Vec<crate::keys::Sealed>> {
@@ -1463,7 +1532,7 @@ impl Catalog {
         let count = orphans.len();
         self.sign_with(key, orphans)?;
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
-        for (seal, _) in self.seals()? {
+        for seal in self.sealed_keys()? {
             if !claims.kept(seal.multihash())? {
                 self.keep(&seal)?;
             }
@@ -1495,13 +1564,14 @@ impl Catalog {
 
     /// The claims which stop counting if a device's revoked trusting these
     /// signs: signed by it alone, not among what's trusted, nor what keeps the
-    /// sealed root or the root anchor, which are kept regardless. What
+    /// sealed root, the sealed next key or the root anchor, which are kept
+    /// regardless. What
     /// routes an anchor to it stops counting whatever's trusted.
     pub fn revocation_costs(&self, device: &Link, trusted: &[Link]) -> Result<Vec<Claim>> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         let node = crate::machine::node_of(device);
         let trusted: std::collections::HashSet<Vec<u8>> = self.trusted_alone(device, trusted)?.iter().filter(|cid| !self.serves_node(cid, &node)).map(Link::to_bytes).collect();
-        let mut always: std::collections::HashSet<Vec<u8>> = self.seals()?.iter().map(|(cid, _)| cid.multihash().to_bytes()).collect();
+        let mut always: std::collections::HashSet<Vec<u8>> = self.sealed_keys()?.iter().map(|cid| cid.multihash().to_bytes()).collect();
         always.extend(self.root_anchor()?.map(|root| root.multihash().to_bytes()));
         let mut costs = Vec::new();
         for cid in claims.signed_alone_by(device)? {

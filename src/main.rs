@@ -1008,6 +1008,17 @@ enum DeviceCommand {
     /// already, as on a lost device or another machine's volumes, still
     /// open with it
     Passphrase,
+    /// Commit the user's root key, with their passphrase, to a new key to
+    /// succeed it, sealed under a recovery code, printed once: write it
+    /// down and keep it off these machines. Rotating the root will take
+    /// that key, so a copy of the root or the passphrase can't. Made once:
+    /// a lost code can't be replaced, short of rotating
+    Recovery {
+        /// Ask for the code, or take `HK_RECOVERY_CODE`, and say whether
+        /// it opens the key committed to, making nothing
+        #[arg(long)]
+        check: bool,
+    },
     /// Give devices, with the user's passphrase, what only the user's root
     /// key may give them in the user's name: /serve/shell, a shell on the
     /// user's machines, or /serve, every such service. A device holds none
@@ -2221,11 +2232,13 @@ fn root_key(repo: &Catalog, dir: &Path) -> anyhow::Result<holokeep::keys::Key> {
 }
 
 /// The blocks a ticket brings a joiner: every certificate and revocation,
-/// signed, and the user's root key sealed, with what keeps it.
+/// signed, the user's root key sealed, with what keeps it, and the key
+/// committed to as the next, sealed, with the commitment.
 #[cfg(feature = "net")]
 fn user_blocks(repo: &Catalog) -> anyhow::Result<Vec<Vec<u8>>> {
-    let seals: Vec<Link> = repo.seals()?.into_iter().map(|(cid, _)| cid).collect();
+    let seals: Vec<Link> = repo.seals()?.into_iter().chain(repo.next_seals()?).map(|(cid, _)| cid).collect();
     let keys: Vec<Vec<u8>> = repo.devices()?.iter().map(|(device, _)| device.multihash().to_bytes())
+        .chain(repo.commitments()?.iter().map(|next| next.multihash().to_bytes()))
         .chain(seals.iter().map(|cid| cid.multihash().to_bytes()))
         .collect();
     let about = holokeep::net::structure::backrefs(repo, keys.iter().map(Vec::as_slice))?;
@@ -3119,7 +3132,12 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::List => {
             let user = repo.user()?.context("this repo has no user: it makes one when it invites a node to its mesh")?;
             let sealed = if repo.seals()?.is_empty() { "\tno sealed root here" } else { "" };
-            out!("user\t{}{sealed}", keys::peer_id(&user));
+            let next = match repo.commitments()?.as_slice() {
+                [] => "\tno next key".to_owned(),
+                [next] => format!("\tnext {}", keys::peer_id(next)),
+                more => format!("\tnext {}: committed more than once, so a copy of the root key has signed", more.iter().map(keys::peer_id).collect::<Vec<_>>().join(" ")),
+            };
+            out!("user\t{}{sealed}{next}", keys::peer_id(&user));
             let me = repo.signer().map(Key::id);
             #[cfg(feature = "net")]
             let served = devices_served(dir, &repo, &user)?;
@@ -3166,7 +3184,31 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         },
         DeviceCommand::Revoke { peer, until, dry_run, yes } => revoke_device(dir, &repo, &peer, &until, dry_run, yes)?,
         DeviceCommand::Passphrase => change_passphrase(dir, &mut repo)?,
+        DeviceCommand::Recovery { check } => recovery(dir, &mut repo, check)?,
     }
+    Ok(())
+}
+
+/// Commit to the next root key, or check the recovery code: see
+/// `DeviceCommand::Recovery`.
+fn recovery(dir: &Path, repo: &mut Catalog, check: bool) -> anyhow::Result<()> {
+    use holokeep::keys::{self, Cost};
+    if check {
+        let code = match std::env::var("HK_RECOVERY_CODE") {
+            Ok(code) => zeroize::Zeroizing::new(code),
+            Err(_) => zeroize::Zeroizing::new(rpassword::prompt_password("recovery code: ")?),
+        };
+        let next = repo.next_key(keys::recovery_secret(&code).as_bytes())?;
+        out!("opens\t{}", keys::peer_id(&next.id()));
+        return Ok(());
+    }
+    anyhow::ensure!(repo.commitments()?.is_empty(), "the root key has committed to the key to succeed it already: `hk device recovery --check` checks its code");
+    let root = root_key(repo, dir)?;
+    let code = keys::recovery_code()?;
+    let next = repo.batch(|repo| repo.commit_next(&root, keys::recovery_secret(&code).as_bytes(), Cost::RECOMMENDED))?;
+    eprintln!("committed the root key to {}, the key to succeed it, sealed under this recovery code:", keys::peer_id(&next));
+    out!("{}", *code);
+    eprintln!("write it down and keep it off these machines: it's shown this once, can't be made again, and rotating the root takes it");
     Ok(())
 }
 

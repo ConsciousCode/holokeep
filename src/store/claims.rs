@@ -367,7 +367,7 @@ const SCHEMA: &str =
          CREATE TABLE IF NOT EXISTS claims (
              id INTEGER PRIMARY KEY,
              claim INTEGER UNIQUE REFERENCES multihashes (id),
-             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name'))
+             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next'))
          );
          -- Every claim's targets, which every type has.
          CREATE TABLE IF NOT EXISTS claim_targets (
@@ -859,6 +859,24 @@ impl ClaimStore {
         rows.into_iter().map(|(prefix, multihash, ok)| Ok((link(&prefix, &multihash)?, ok))).collect()
     }
 
+    /// The keys a root key has committed to as the one to succeed it:
+    /// those next claims it signed name, tombed or not, since a commitment
+    /// isn't withdrawn. More than one is a copy of the root at work.
+    pub fn commitments(&self, root: &Link) -> Result<Vec<Link>> {
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = self.db.conn()
+            .prepare_cached(
+                "SELECT DISTINCT t.prefix, m.multihash FROM claims n
+                 JOIN claim_targets t ON t.claim = n.id JOIN multihashes m ON m.id = t.target JOIN claim_keys nk ON nk.claim = n.id
+                 WHERE n.kind = 'next' AND EXISTS (
+                     SELECT 1 FROM claim_targets st JOIN sign_claims sg ON sg.id = st.claim JOIN multihashes b ON b.id = sg.by
+                     WHERE st.target = nk.key AND b.multihash = ?1
+                 ) ORDER BY m.multihash",
+            )?
+            .query_map([root.multihash().to_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(|(prefix, multihash)| link(&prefix, &multihash)).collect()
+    }
+
     /// The claims shared with a user, as `Catalog::as_guest` says, by
     /// multihash: sets and serve claims that count in views of anchors they
     /// may read, and those for their own views; tombs of those on anchors
@@ -1145,6 +1163,9 @@ impl ClaimStore {
             "device" => crate::claim::Device::new(self.targets(id)?)
                 .map(Claim::Device)
                 .ok_or_else(|| Error::Invalid { store: NAME, reason: "a device claim of no keys".into() }),
+            "next" => self.targets(id)?.into_iter().next().and_then(crate::claim::Next::new)
+                .map(Claim::Next)
+                .ok_or_else(|| Error::Invalid { store: NAME, reason: "a next claim of no key".into() }),
             "lost" => {
                 let at: i64 = self.db.conn().prepare_cached("SELECT at FROM lost_claims WHERE id = ?1")?.query_row([id], |row| row.get(0))?;
                 crate::claim::Lost::new(self.targets(id)?, u64::try_from(at).unwrap_or_default())
@@ -1629,7 +1650,7 @@ impl ClaimStore {
                 )?
                 .query_row(params![target, prefix, public.mode(), i64::try_from(public.n()).unwrap_or(i64::MAX)], |r| r.get(0))
                 .optional()?,
-            Claim::Keep(_) | Claim::Tomb(_) | Claim::Device(_) => {
+            Claim::Keep(_) | Claim::Tomb(_) | Claim::Device(_) | Claim::Next(_) => {
                 let (n, copies) = match claim {
                     Claim::Keep(keep) => (keep.n(), keep.copies().unwrap_or_default()),
                     _ => (0, 0),
@@ -2461,7 +2482,7 @@ impl ClaimStore {
 /// constraint, which doesn't touch how rows are stored, is rewritten in
 /// place, as `SQLite` documents for such changes.
 fn widen_kinds(db: &Db) -> Result<()> {
-    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name'))";
+    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next'))";
     let conn = db.conn();
     let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'claims'", [], |row| row.get(0))?;
     if sql.contains(KINDS) {

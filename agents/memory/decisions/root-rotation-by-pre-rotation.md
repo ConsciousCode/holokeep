@@ -1,6 +1,6 @@
 ---
 name: root-rotation-by-pre-rotation
-description: "how the root key will rotate: the user named by their first root key forever; KERI pre-rotation, the next key committed by hash and sealed under a recovery code (friends later); the old root's signatures count up to a named cutoff, nothing re-signed; the passphrase change is separate and done"
+description: "how the root key will rotate (commitment done in 0.4.0, fork rule open): the user named by their first root key forever; KERI pre-rotation, the next key committed by hash and sealed under a recovery code (friends later); the old root's signatures count up to a named cutoff, nothing re-signed; the passphrase change is separate and done"
 kind: decision
 date: 2026-12-05
 status: accepted
@@ -42,4 +42,15 @@ anchor, so no super-root is needed (the user had wondered).
 
 **How to apply.** The passphrase change (0.3.4, `hk device passphrase`)
 retires old seals: a seal every keep of which a counting tomb retracts.
-Next: the commitment and recovery code; then rotation itself.
+The commitment is done (0.4.0, `hk device recovery`): a `next` claim the
+root signs, naming the key itself, not its hash, since the sealed block
+names it in the clear anyway (bound to it). Once only; a tomb doesn't
+withdraw it; revoking keeps its seal as it keeps the sealed root.
+
+**Open, for the user, before rotation:** a copy of the root can fork its
+chain from before the commitment and commit to a key of its own. Our
+identifier is the root key, not a hash of an inception event as KERI's
+is, so the first commitment can't be told from a rival by the claims
+alone. Proposed: devices as KERI's witnesses, each signing the first
+commitment it hears of and never another; the one the most devices
+certified before the fork signed counts.

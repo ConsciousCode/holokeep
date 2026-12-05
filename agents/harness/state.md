@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-03
+modified: 2026-12-05
 metadata:
   type: project
 ---
@@ -74,8 +74,11 @@ git and in the watch.
     account, the anchors the device served, `machines/`, hosts and open
     sessions (0.3.3, [[judged-once-at-connect]]).
     `hk device passphrase` seals the root and vault again and retires
-    the old seals (0.3.4). Next: the commitment to the next root key
-    under a recovery code, then rotation ([[root-rotation-by-pre-rotation]]).
+    the old seals (0.3.4). `hk device recovery` commits the root, once,
+    to the next key, sealed under a recovery code (0.4.0, SCHEMA 18, a
+    `next` claim). Open before rotation: which commitment counts when a
+    copy of the root forks its chain and commits too; proposed devices as
+    witnesses ([[root-rotation-by-pre-rotation]]). Then rotation.
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's

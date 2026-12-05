@@ -123,3 +123,30 @@ the sealed root. Revocation stops it *acting*; it doesn't make it
 a thief's copy of the sealed root opens with the old passphrase forever.
 Real protection there is rotating the root key, a much bigger thing.
 Worth telling the user plainly before we start on the passphrase.
+
+## 2026-12-05, the next key
+
+**Where KERI doesn't carry over.** Writing the commitment, I hit what the
+plan glossed: KERI's identifier is a hash of its inception event, which
+holds the first commitment, so no rival inception can share the name.
+Ours is the root key itself. A thief with a copy of the root can fork its
+sign chain from before our commitment and commit to their own key, and
+nothing in the claims says which came first. The `prev` chain gives order
+*within* a chain, not between forks. So the commitment shipped, and the
+rule for which one counts is a question for the user before rotation.
+Devices as witnesses feels right: they hear the honest one first, since
+it's made before any theft, and a thief's own devices weren't certified
+before the fork.
+
+**A fix I didn't need.** I made commitments "everyone wants" in notices,
+then the mesh test passed without it, and so did a unit test of
+`answer`. I read `held` rather than guess: a key is an identity CID,
+and `holds` calls any identity CID that isn't a dissolved claim held. So
+anything linking to a key, certificates included, goes everywhere
+already. Took it out. Glad the mutation habit caught it before it became
+a moving part with no reason to exist.
+
+**Hash or key.** The plan said commit to the next key's hash. But the
+sealed block names its key in the clear, bound into the AEAD, so a hash
+in the claim hides nothing. Said so in the wiki rather than pretending.
+

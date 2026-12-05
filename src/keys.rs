@@ -171,6 +171,25 @@ pub fn verify(id: &Link, message: &[u8], signature: &[u8]) -> bool {
     key.verify(message, &signature).is_ok()
 }
 
+/// What a sealed key says it is when it's the one to succeed a root key
+/// (see `claim::Next`), sealed with a recovery code.
+pub const NEXT: &str = "next";
+
+/// A new recovery code: 160 random bits, as 32 letters and digits in eight
+/// groups of four, for a person to write down.
+pub fn recovery_code() -> io::Result<Zeroizing<String>> {
+    let bytes = Zeroizing::new(random::<20>()?);
+    let encoded = Zeroizing::new(multibase::Base::Base32Lower.encode(bytes.as_ref()));
+    let groups: Vec<&str> = encoded.as_bytes().chunks(4).filter_map(|group| std::str::from_utf8(group).ok()).collect();
+    Ok(Zeroizing::new(groups.join("-")))
+}
+
+/// A recovery code as it's sealed with: as written, but for case, spaces
+/// and dashes.
+pub fn recovery_secret(code: &str) -> Zeroizing<String> {
+    Zeroizing::new(code.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_lowercase()).collect())
+}
+
 /// How costly a passphrase is to guess at: argon2id's memory, in KiB,
 /// its passes, and its lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,6 +405,18 @@ mod tests {
         assert_eq!((opened.id(), more.as_slice()), (key.id(), &[7u8; 32][..]));
         assert!(Sealed { what: Some("other".into()), ..parsed }.open_with(b"correct horse").is_none());
         assert!(Sealed::parse(crate::claim::Claim::Tomb(crate::claim::Tomb::new([key.id()]).unwrap()).block().data()).is_none());
+    }
+
+    #[test]
+    fn a_recovery_code_is_eight_groups_written_however() {
+        let code = recovery_code().unwrap();
+        let groups: Vec<&str> = code.split('-').collect();
+        assert_eq!(groups.len(), 8);
+        assert!(groups.iter().all(|group| group.len() == 4 && group.chars().all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))), "{}", *code);
+        assert_ne!(*recovery_code().unwrap(), *code);
+        let secret = recovery_secret(&code);
+        assert_eq!(secret.len(), 32);
+        assert_eq!(*recovery_secret(&format!(" {} ", code.to_uppercase().replace('-', " "))), *secret);
     }
 
     #[cfg(feature = "net")]

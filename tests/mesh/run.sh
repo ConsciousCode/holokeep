@@ -567,6 +567,23 @@ scenario_passphrase() {
     wait_for "two to hear it's changed back" sh_on two 'HK_PASSPHRASE=mesh-test hk volume seal'
 }
 
+# The root commits once to the key to succeed it, sealed under a recovery code
+# printed once; the commitment and the sealed key reach the other member, where
+# the code opens it and nothing else does
+recovery_code=
+scenario_recovery() {
+    local next
+    recovery_code=$(on one hk device recovery 2>/dev/null) || fail "one couldn't commit to a next key"
+    [ -n "$recovery_code" ] || fail "no recovery code printed"
+    next=$(on one hk device list | sed -n 1p | grep -o 'next [^	]*') || fail "the next key isn't listed"
+    ! on one hk device recovery >/dev/null 2>&1 || fail "committed a second time"
+    sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check" | grep '^opens' >/dev/null || fail "the code doesn't open the next key on one"
+    ! sh_on one 'HK_RECOVERY_CODE=wrong hk device recovery --check' >/dev/null 2>&1 || fail "a wrong code opened the next key"
+    ! sh_on one 'HK_RECOVERY_CODE=mesh-test hk device recovery --check' >/dev/null 2>&1 || fail "the passphrase opened the next key"
+    wait_for "two to hear of the next key" sh_on two "hk device list | sed -n 1p | grep -F '$next' >/dev/null"
+    wait_for "the code to open the next key on two" sh_on two "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check"
+}
+
 # Every device gone, a new machine with a backup and the passphrase is the user
 # again, and has the soup; without the passphrase it's only got ciphertext
 scenario_restore() {
@@ -581,6 +598,10 @@ scenario_restore() {
     [ "$(on phoenix hk device restore | cut -f2)" = "$user" ] || fail "not the same user"
     [ "$(on phoenix hk anchor root | sed -n 1p)" = "$root" ] || fail "not the same root"
     on phoenix hk device list | grep "certified	this node" >/dev/null || fail "this node isn't certified"
+    # The backup brought the key committed to as the next, sealed
+    if [ -n "$recovery_code" ]; then
+        sh_on phoenix "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check" >/dev/null || fail "the backup didn't bring the next key"
+    fi
     mount_up phoenix
     local page
     page=$(sh_on one 'cat /soup/wiki/page.md')
@@ -1253,7 +1274,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"
