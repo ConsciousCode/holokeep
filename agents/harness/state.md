@@ -64,9 +64,13 @@ git and in the watch.
     700; a file's mode only matters if nothing above it is closed
     (`src/private.rs`). A device gets a shell only once the user's root
     key gives it `/serve/shell` (`hk device grant`, `invite --grant`;
-    [[serve-grants-by-root]], 0.3.0); refused with EPERM till then. Next:
-    tunnels (`/serve/tunnel`). Not yet: PAM sessions, guests' machines by
-    name.
+    [[serve-grants-by-root]], 0.3.0); refused with EPERM till then.
+    Tunnels to a machine's own ports (`tunnel = true`, `hk tunnel`,
+    `/serve/tunnel`, 0.3.2), served by the shell's server. A member from
+    before grants takes up its user's; revoking a device takes its
+    /mesh/machine (0.3.1). Not yet: PAM sessions, guests' machines by
+    name, tunnels to other hosts, an audit of what else revocation
+    misses (serve claims naming a revoked node?).
     DIDs, ACL inheritance and global permissions wait on what shells and
     shared anchors show is wanted.
   - `hk account ls` lists a repo's accounts (2026-12-03). Ender's

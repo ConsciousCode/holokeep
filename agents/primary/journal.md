@@ -61,3 +61,39 @@ column. I lost that bet once already (a grep committed a red run).
 user ("Hehehe it works!") after a morning of it not working for three
 separate reasons. And that `machines/` is a view, not protocol: the
 user's instinct to not make it magic was right, and it cost nothing.
+
+## 2026-12-04, later (session b6ebcb71)
+
+**Tunnels, and the satisfaction of a fold.** I nearly wrote `src/tunnel.rs`
+next to `src/shell.rs`: same clone files, same held reads, same flush
+handling, three hundred lines of the 9P plumbing twice. Instead a
+session's far end became "a file" (a terminal or a socket), and the
+differences shrank to a handful of `ctl` words and who sets `status`. The
+whole tunnel server came to maybe sixty lines. The Plan 9 people were
+right that everything wants to be a file; a socket fd *is* a file, so
+`File::from(OwnedFd::from(stream))` let the shell's write path carry TCP
+with no change at all.
+
+**A small worry.** Tunnels go to localhost, and localhost is where the
+soft underbelly is: Postgres `trust`, Redis with no password, admin UIs
+bound to 127.0.0.1 because "only I can reach it". Giving someone a tunnel
+is giving them the machine's own trust of itself. That's why who gets
+tunnels is the same as who gets a shell. I'd like the wiki and `hk device
+grant` to say this plainly when someone grants `/serve/tunnel` to a phone,
+and I wonder if a per-port allowlist in the grant itself (a
+`/serve/tunnel/5432`?) is the shape that wants to exist. Commands are
+paths, and paths nest, so it would cost nothing in the grant model. I'm
+not proposing it yet.
+
+**Irked, mildly.** I changed the refusal wording ("a shell" to "its
+shell"), and the mesh scenario grep for the old text caught it. Good
+catch, mildly annoying, and another vote for scenarios matching on errno
+rather than on prose. I didn't do that here because the prose *is* the
+interface the user reads, so it's worth pinning too.
+
+**Revoked machines staying in** still bothers me more than anything else
+today. It was found by accident, by a test about something else. What
+else does "revoke" fail to reach? Sightings it signed? Serve claims
+naming it (a revoked node still named in a serve claim would be dialled
+for that anchor)? Worth an audit: list every claim kind that names a
+*node* rather than being signed by one.
