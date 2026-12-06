@@ -144,6 +144,14 @@ pub trait Said {
     fn runs_as(&self) -> &str;
 }
 
+/// An entry of `[[user]]` as it's judged: by the user it names.
+struct SaidAs(Option<Link>, String);
+
+impl Said for SaidAs {
+    fn key(&self) -> Option<Link> { self.0.clone() }
+    fn runs_as(&self) -> &str { &self.1 }
+}
+
 /// Who `user` acts as here, of `accounts` and what `said` entries say, in a
 /// repo `owner` owns, on a host of `passwd`'s users.
 pub fn runs_as(user: &Link, accounts: &[Account], said: &[impl Said], owner: u32, passwd: &Passwd) -> RunsAs {
@@ -180,7 +188,12 @@ pub fn runs_as(user: &Link, accounts: &[Account], said: &[impl Said], owner: u32
 pub fn here(dir: &Path, catalog: &Catalog, user: &Link) -> crate::store::Result<RunsAs> {
     use std::os::unix::fs::MetadataExt as _;
     let accounts = catalog.claims().map(crate::store::ClaimStore::accounts).transpose()?.unwrap_or_default();
-    let said = crate::config::Config::load(dir).map(|config| config.user).unwrap_or_default();
+    // An entry naming a root key names the user its first event names
+    let mut said = Vec::new();
+    for entry in crate::config::Config::load(dir).map(|config| config.user).unwrap_or_default() {
+        let key = entry.key().map(|key| catalog.claims().map(|claims| claims.user_of_root(&key)).transpose().map(|user| user.flatten().unwrap_or(key))).transpose()?;
+        said.push(SaidAs(key, entry.runs_as));
+    }
     // Not knowing who owns it, it's no one's to say root of
     let owner = std::fs::metadata(dir.join("blocks.db")).map_or(u32::MAX, |meta| meta.uid());
     Ok(runs_as(user, &accounts, &said, owner, &Passwd::host()))

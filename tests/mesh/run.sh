@@ -117,7 +117,8 @@ mount_up() {
 invite() {
     local from=$1 to=$2 peer ticket
     peer=$(on "$to" hk node id)
-    ticket=$(on "$from" hk node invite "$peer" 2>/dev/null)
+    # What it says kept, as the first prints the user's recovery code
+    ticket=$(sh_on "$from" "hk node invite '$peer' 2>>/tmp/invite.log")
     on "$to" hk node join "$ticket" >/dev/null
 }
 
@@ -227,7 +228,9 @@ scenario_shell() {
     sh_on two "printf '[[user]]\nkey = \"$user\"\nas = \"dana\"\n' >> ~/.holokeep/config.toml"
     out=$(on one hk shell "$anchor" 'id -un; id -Gn; pwd; hostname') || fail "one couldn't run a command on two's shell"
     [ "$out" = "$(printf 'dana\ndana crew\n/home/dana\ntwo')" ] || fail "the command didn't run as dana on two: $out"
-    # Two keeps a shell of its own, named in its machine anchor
+    # Two keeps a shell of its own, named in its machine anchor; named two
+    # again, as `names` leaves it nameless
+    on two hk node name two >/dev/null
     wait_for "one to reach two's shell by two's name" sh_on one "hk shell two true"
     [ "$(on one hk shell two id -un)" = dana ] || fail "two's own shell isn't dana's to one's user"
     [ "$(on one hk shell /soup/machines/two/shell hostname)" = two ] || fail "one couldn't reach two's shell by its path"
@@ -567,16 +570,19 @@ scenario_passphrase() {
     wait_for "two to hear it's changed back" sh_on two 'HK_PASSPHRASE=mesh-test hk volume seal'
 }
 
-# The root commits once to the key to succeed it, sealed under a recovery code
-# printed once; the commitment and the sealed key reach the other member, where
-# the code opens it and nothing else does
+# The user's named by a first event, which the first invite made, committing
+# the root to the key to succeed it, sealed under a recovery code printed once;
+# that reaches the other member, where the code opens it and nothing else does
 recovery_code=
 scenario_recovery() {
-    local next
-    recovery_code=$(on one hk device recovery 2>/dev/null) || fail "one couldn't commit to a next key"
-    [ -n "$recovery_code" ] || fail "no recovery code printed"
+    local next user root
+    recovery_code=$(sh_on one "sed -n '/recovery code/{n;p;q}' /tmp/invite.log")
+    [ -n "$recovery_code" ] || fail "the first invite printed no recovery code"
+    ! on one hk device recovery >/dev/null 2>&1 || fail "named by a first event a second time"
     next=$(on one hk device list | sed -n 1p | grep -o 'next [^	]*') || fail "the next key isn't listed"
-    ! on one hk device recovery >/dev/null 2>&1 || fail "committed a second time"
+    user=$(on one hk device list | sed -n 1p | cut -f2)
+    root=$(on one hk device list | sed -n 1p | grep -o 'root [^	]*') || fail "the root key isn't listed"
+    [ "root $user" != "$root" ] || fail "the user's named by their root key"
     sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check" | grep '^opens' >/dev/null || fail "the code doesn't open the next key on one"
     ! sh_on one 'HK_RECOVERY_CODE=wrong hk device recovery --check' >/dev/null 2>&1 || fail "a wrong code opened the next key"
     ! sh_on one 'HK_RECOVERY_CODE=mesh-test hk device recovery --check' >/dev/null 2>&1 || fail "the passphrase opened the next key"
@@ -703,14 +709,15 @@ scenario_fork_merge() {
 scenario_accounts() {
     local accounts vault two_peer
     accounts=$(on one hk account ls)
-    grep -q "^0	root, the repo's owner	.*	main	[0-9]*	" <<<"$accounts" || fail "one doesn't list its own account in the main mesh: $accounts"
+    # Main among its meshes, as `revoke` leaves it in work too
+    grep -q "^0	root, the repo's owner	.*	main[^	]*	[0-9]*	" <<<"$accounts" || fail "one doesn't list its own account in the main mesh: $accounts"
     grep -q "^4000000001	served for someone not on this host	.*	main	[0-9]*	" <<<"$accounts" || fail "one doesn't list ezra's account, served in the main mesh: $accounts"
-    machine keeper
+    machine vaulter
     two_peer=$(on two hk node id)
     vault=$(on two hk protect id)
-    on keeper hk node invite "$two_peer" --mesh friends --protected --device "$vault" >/dev/null 2>&1 || fail "the keeper couldn't make a protected mesh"
-    accounts=$(on keeper hk account ls)
-    grep -q "^3221225472	a friend's vault, held here	.*	friends	0	" <<<"$accounts" || fail "the keeper doesn't list the friend's vault it holds: $accounts"
+    on vaulter hk node invite "$two_peer" --mesh friends --protected --device "$vault" >/dev/null 2>&1 || fail "the vaulter couldn't make a protected mesh"
+    accounts=$(on vaulter hk account ls)
+    grep -q "^3221225472	a friend's vault, held here	.*	friends	0	" <<<"$accounts" || fail "the vaulter doesn't list the friend's vault it holds: $accounts"
     # Who each user acts as on one: its owner is root, which no account
     # makes anyone, so nobody, till root's own config says; ezra, no user
     # of one's host, nobody

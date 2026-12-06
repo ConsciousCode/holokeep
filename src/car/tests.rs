@@ -195,7 +195,7 @@ fn link_of(block: &Block) -> Link {
 fn whats_said_of_a_dag_goes_with_it() {
     let scratch = Scratch::new("car-claims");
     let mut here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let mut fresh = same_user(&scratch, "fresh", &here, &user);
     let root = tree(&mut here);
     let tag = crate::claim::tag("music").expect("tag");
@@ -269,7 +269,7 @@ fn an_anchors_claims_come_with_it_not_its_value() {
 fn anchors_are_followed_to_what_they_are_and_were() {
     let scratch = Scratch::new("car-anchors");
     let mut here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let mut fresh = same_user(&scratch, "fresh", &here, &user);
     let mut whole = same_user(&scratch, "whole", &here, &user);
     let named = here.new_anchor().expect("anchor");
@@ -324,7 +324,8 @@ fn anchors_are_followed_to_what_they_are_and_were() {
 fn a_user_is_restored_from_a_car_and_a_passphrase() {
     let scratch = Scratch::new("car-restore");
     let mut here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let user = here.found_user(b"correct horse", crate::keys::Cost::NONE).expect("found").id();
+    here.found_user(b"correct horse", crate::keys::Cost::NONE).expect("found");
+    let user = here.user().expect("user").expect("a user");
     let root = tree(&mut here);
     let music = crate::claim::tag("music").expect("tag");
     here.tag(&root, &music).expect("tag");
@@ -333,7 +334,7 @@ fn a_user_is_restored_from_a_car_and_a_passphrase() {
 
     let mut car = Vec::new();
     let exported = export_with_claims(&here, &root, WithClaims { history: false, sealed_root: true }, &mut car).expect("export");
-    assert_eq!(exported.sealed, 1);
+    assert_eq!(exported.sealed, 2, "the root, and the next key sealed with the recovery code");
     assert!(car.len() > plain.len());
 
     let mut there = Catalog::open_repo(&scratch.path().join("there")).expect("catalog");

@@ -51,6 +51,15 @@ git and in the watch.
     the disk (the user's daemon). Which of its two asserts failed, and
     the numbers, weren't kept: next time, loop it alone and under the
     full suite and log free, stored and capacity at each step.
+  - The mesh scenario `lost` flakes at "one's node to report it", on
+    0.4.1 too (2026-12-05: failed run 1 of the suite up to `lost` on the
+    old build, as on 0.5.0, about half the full runs). Seen in kept
+    containers: two and three (from `copies`, both at the default
+    `--copy-loss`) hold `too`, the in-place block one keeps with
+    `--copies 1` at `--copy-loss 0.000000001`, so one trims its own (14
+    B) and the scan finds nothing lost. Either members shouldn't take a
+    copy a `--copies 1` keep doesn't want, or the step's premise needs
+    every member's copy-loss. Hunt it next.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],
@@ -76,9 +85,14 @@ git and in the watch.
     `hk device passphrase` seals the root and vault again and retires
     the old seals (0.3.4). `hk device recovery` commits the root, once,
     to the next key, sealed under a recovery code (0.4.0, SCHEMA 18, a
-    `next` claim), by the next key's hidden name (sha2-256, 0.4.1). Next:
-    the user named by their inception's hash, by one migration
-    ([[user-named-by-inception]]); then rotation. Amino keeps its peers
+    `next` claim), by the next key's hidden name (sha2-256, 0.4.1). A
+    user is named by their first event, a `user` claim (0.5.0, SCHEMA
+    19, [[user-named-by-inception]]): new users from the first invite,
+    which prints the code; older ones by `hk device recovery`, once,
+    each machine taking the name up as it hears. Root keys stand for
+    their user, so nothing moved. Ender's repo is still named by its
+    root key until the user runs `hk device recovery`. Next: rotation.
+    Amino keeps its peers
     and joins by bootstrap peers only while too few were kept
     ([[bootstrap-peers-to-join-only]], 0.4.1).
     DIDs, ACL inheritance and global permissions wait on what shells and

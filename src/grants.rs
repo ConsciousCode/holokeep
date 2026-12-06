@@ -84,6 +84,8 @@ pub struct Signed {
     pub cid: Link,
     pub grant: Grant,
     pub by: Vec<Link>,
+    /// The keys that signed it, and the users whose root key is among
+    /// them, who count as having signed it with their own.
     pub keys: Vec<Link>,
 }
 

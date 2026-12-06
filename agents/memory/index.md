@@ -63,8 +63,9 @@ become. Add a line to the right index for each new note.
 - [machine-anchors](decisions/machine-anchors.md): accepted, done: a machine's anchor derived from its key names its shell; `machines/` is a mount view, not protocol; `hk shell <name>`
 - [serve-grants-by-root](decisions/serve-grants-by-root.md): accepted, done: a shell needs `/serve/shell` given to the device by the user's root key alone; closed until given
 - [root-rotation-by-pre-rotation](decisions/root-rotation-by-pre-rotation.md): accepted, partly superseded by user-named-by-inception; commitment built, rotation not: KERI pre-rotation, next key under a recovery code; old signatures count to a cutoff
-- [user-named-by-inception](decisions/user-named-by-inception.md): accepted, not built: a user named by their inception's hash, by one migration; no witnesses; next key committed by hidden name
+- [user-named-by-inception](decisions/user-named-by-inception.md): accepted, built in 0.5.0: a user named by their first event's hash; root keys stand for their user, so naming moves nothing; no witnesses; next key committed by hidden name
 - [bootstrap-peers-to-join-only](decisions/bootstrap-peers-to-join-only.md): Amino joins by kept peers, bootstrap peers only while too few, dropped once 20 others; hashed (RSA/ECDSA) peers never kept
+- [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
 
 ## Lessons
 
@@ -90,11 +91,15 @@ become. Add a line to the right index for each new note.
 - [relays-carry-almost-nothing](lessons/relays-carry-almost-nothing.md): Kubo relays punch through, they don't carry
 - [kademlia-drops-a-timed-out-provide](lessons/kademlia-drops-a-timed-out-provide.md): provide again at the next look
 - [podman-networks-route-through-the-host](lessons/podman-networks-route-through-the-host.md): filter addresses in tests
+- [a-new-name-no-member-could-place](lessons/a-new-name-no-member-could-place.md): a renamed user stalled the mesh; rehearse identity changes from the old build
+- [scenarios-run-by-name-hid-their-order](lessons/scenarios-run-by-name-hid-their-order.md): run the whole mesh suite when scenario steps change
 
 ## Episodes
 
 - [2026-12-01-structure-and-superblocks](../primary/episodes/2026-12-01-structure-and-superblocks.md): placement per volume, structure copies, superblocks, this directory
 - [2026-12-03-logo](../primary/episodes/2026-12-03-logo.md): first logo drafts for holokeep and data soup
+- [2026-12-03-bittorrent](../primary/episodes/2026-12-03-bittorrent.md): a talk about bridging BitTorrent
+- [2026-12-05-users-named-by-first-events](../primary/episodes/2026-12-05-users-named-by-first-events.md): the recovery code, hidden next key, Amino's kept peers, and users named by first events (0.4.0 to 0.5.0)
 
 ## Always recalled
 

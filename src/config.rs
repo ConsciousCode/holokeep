@@ -115,7 +115,7 @@ pub struct User {
 
 impl crate::runas::Said for User {
     fn key(&self) -> Option<crate::model::Link> {
-        crate::keys::from_peer_id(&self.key)
+        crate::keys::user_from_peer_id(&self.key)
     }
 
     fn runs_as(&self) -> &str {
@@ -454,8 +454,8 @@ impl Config {
         }
         let mut keys = std::collections::HashSet::new();
         for user in &config.user {
-            let Some(key) = crate::keys::from_peer_id(&user.key) else {
-                return Err(format!("[[user]]: {:?} isn't a key's peer ID", user.key));
+            let Some(key) = crate::keys::user_from_peer_id(&user.key) else {
+                return Err(format!("[[user]]: {:?} isn't a user's peer ID", user.key));
             };
             if !keys.insert(crate::cid::CidRef::to_bytes(&key)) {
                 return Err(format!("[[user]]: {} is said twice", user.key));

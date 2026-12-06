@@ -1205,9 +1205,15 @@ impl Node {
             } else {
                 self.others.iter().find(|(uid, _)| *uid == local.uid).map(|(_, key)| key)
             };
-            if let Some(key) = key {
-                who.push((user.to_bytes(), key.id().to_bytes()));
-                keys.push((user, key));
+            let Some(key) = key else {
+                continue;
+            };
+            // A user named by a first event is named by their root keys
+            // too, for members yet to hear of it, or too old to follow it
+            let roots = self.catalog.claims().map(|claims| claims.roots_of(&user)).transpose()?.unwrap_or_default();
+            for name in std::iter::once(user.clone()).chain(roots.into_iter().filter(|root| *root != user)) {
+                who.push((name.to_bytes(), key.id().to_bytes()));
+                keys.push((name, key));
             }
         }
         if who == self.told.0 {
@@ -1236,9 +1242,11 @@ impl Node {
         let locals = self.locals()?;
         let mut users = std::collections::BTreeSet::new();
         for host in hosts.hosts() {
-            let Some((user, device)) = host.verify(&peer) else {
+            let Some((said, device)) = host.verify(&peer) else {
                 continue;
             };
+            // A root key stands for the user whose first event it signed
+            let user = self.catalog.claims().map(|claims| claims.user_of_root(&said)).transpose()?.flatten().unwrap_or(said);
             let certified = if let Some(local) = locals.iter().find(|local| local.user.as_ref() == Some(&user)) {
                 self.catalog.viewing(local.uid, |catalog| catalog.claims().map_or(Ok(false), |claims| claims.authorized(&device)))??
             } else {
@@ -1315,6 +1323,13 @@ impl Node {
     /// each the time.
     pub fn announce(&mut self) -> Result<()> {
         self.measure_clocks();
+        // A user named by a root key, whose first event has arrived, takes
+        // up the name it gives
+        if self.catalog.take_up_names()?
+            && let Some(user) = self.catalog.user()?
+        {
+            eprintln!("the user's named by a first event now, as {}", crate::keys::peer_id(&user));
+        }
         // A device revoked since is a client no more, hosts no one, and
         // has no session open of what it was let in to as them
         self.reload_clients()?;

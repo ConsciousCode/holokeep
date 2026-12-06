@@ -148,6 +148,31 @@ pub fn hidden(id: &Link) -> Option<Link> {
     Some(AnyCid::V1(block.cid().clone()))
 }
 
+/// The name of the user whose first event is this claim (see
+/// `claim::User`): its multihash under the `libp2p-key` codec, written as
+/// a key's name, as a peer ID, wherever a user's is.
+pub fn user_name(event: &Link) -> Link {
+    let hash = event.multihash();
+    AnyCid::V1(Cidv1::new(LIBP2P_KEY_CODEC, Multihash::new(hash.code(), crate::multihash::Spill::Heap(hash.digest_ref().to_vec().into()))))
+}
+
+/// A user's name or a key's from a peer ID: a key, or a user named by
+/// their first event (see `user_name`).
+pub fn user_from_peer_id(peer: &str) -> Option<Link> {
+    from_peer_id(peer).or_else(|| {
+        let (_, multihash) = multibase::decode(format!("z{peer}")).ok()?;
+        let hash = Multihash::<Vec<u8>>::decode(&multihash).ok()?;
+        (hash.code() == MultihashFunc::Sha2_256.value())
+            .then(|| AnyCid::V1(Cidv1::new(LIBP2P_KEY_CODEC, Multihash::new(hash.code(), crate::multihash::Spill::Heap(hash.into_digest().into())))))
+    })
+}
+
+/// Whether a CID names a user: a key, or a user named by their first event
+/// (see `user_name`), as a key's hidden name is written.
+pub fn is_user(id: &Link) -> bool {
+    is_key(id) || is_hidden(id)
+}
+
 /// Whether a CID is a key's hidden name (see `hidden`).
 pub fn is_hidden(id: &Link) -> bool {
     id.codec() == LIBP2P_KEY_CODEC && id.hashcode() == MultihashFunc::Sha2_256.value()
@@ -188,7 +213,7 @@ pub fn verify(id: &Link, message: &[u8], signature: &[u8]) -> bool {
 }
 
 /// What a sealed key says it is when it's the one to succeed a root key
-/// (see `claim::Next`), sealed with a recovery code.
+/// (see `claim::User`), sealed with a recovery code.
 pub const NEXT: &str = "next";
 
 /// A new recovery code: 160 random bits, as 32 letters and digits in eight

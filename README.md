@@ -547,8 +547,8 @@ Checklist:
   - [ ] Shared anchors, deliberately: documents several users write to
   - [ ] Adding files and reading as another account through the daemon, with the files passed as descriptors so the daemon reads only what the user can
   - [x] Changing the passphrase: the root and vault sealed again, the old seals retired everywhere once the retraction reaches them (`hk device passphrase`; unit tests `a_new_passphrase_retires_the_old_seal` and `a_new_passphrase_seals_the_vault_again`, and the mesh tests' `passphrase`: the old one refused on both machines, the new one taken, then changed back)
-  - [x] Committing to the next root key, once, by its hidden name (sha2-256 of the public key, so unseen till used and its kind fixed), sealed under a recovery code (KERI's pre-rotation): a `next` claim the root signs, brought by tickets and `--sealed-root` backups (`hk device recovery`; unit test `the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code`, and the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
-  - [ ] A user named by the hash of their inception (first key and commitment), not their root key, so a copy of the root can't make a rival commitment under the same name: a one-time migration of what names the user
+  - [x] Committing to the next root key, once, by its hidden name (sha2-256 of the public key, so unseen till used and its kind fixed), sealed under a recovery code (KERI's pre-rotation), in the user's first event, brought by tickets and `--sealed-root` backups (the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
+  - [x] A user named by the hash of their first event (a `user` claim: first root key and the commitment), not their root key, so a copy of the root can't make a rival commitment under the same name; root keys stand for their user, so naming an older user moves nothing (`hk device recovery`; unit tests `a_user_founded_now_is_named_by_a_first_event` and `a_user_named_by_their_root_key_is_named_by_a_first_event_once`, the mesh tests' `recovery`, and a rehearsal from a 0.4.1 mesh, where the other machine took the name up)
   - [ ] Rotating the root key: the user named by their first, the old root's signatures counting up to a cutoff
   - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
   - [x] Proving and checking block access tokens
@@ -652,8 +652,9 @@ $hk device log <peer-id>            # a device's chain of signs: CID, the one be
 $hk device revoke <peer-id> [--until <sign-cid>|<secs>]  # revoke a device, with the passphrase; what it
                                     # signed up to that sign still counts (HK_PASSPHRASE, if set, is the passphrase)
 $hk device passphrase               # change the passphrase; the old one opens nothing once the others hear
-$hk device recovery [--check]       # commit the root, once, to the key to succeed it, sealed under a recovery
-                                    # code printed once; --check says whether a code opens it
+$hk device recovery [--check]       # name a user made before 0.5.0 by a first event, committing the root to the
+                                    # key to succeed it under a recovery code printed once; --check says whether
+                                    # a code opens it (users made now get theirs at the first invite)
 $hk node run [--listen <addr>] [--copies n]  # run in the mesh (default /ip4/0.0.0.0/tcp/4011),
                                     # trickling copies to members until it takes n failures to lose each
 $hk node peers                      # members, and which are connected

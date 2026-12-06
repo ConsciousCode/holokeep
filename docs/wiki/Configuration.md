@@ -154,7 +154,7 @@ adds to, or overrides, what the repo's accounts say (see
 
 | Key   | Type   | Meaning                                                                 |
 | ----- | ------ | ----------------------------------------------------------------------- |
-| `key` | string | The user's root key, as a peer ID (`hk whoami` prints it as `user`).    |
+| `key` | string | The user, as a peer ID (`hk whoami` prints it as `user`), or their root key. |
 | `as`  | string | One of this machine's users, by login name or uid.                      |
 
 A key may appear only once. An entry naming root (`as = "root"` or `"0"`) counts only in

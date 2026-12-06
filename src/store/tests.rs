@@ -589,7 +589,7 @@ fn a_scan_finds_what_went_without_being_let_go() {
 fn whats_authorized_is_kept_up_however_claims_arrive() {
     let scratch = Scratch::new("claims-authorized");
     let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let others: Vec<crate::keys::Key> = (0..3).map(|_| crate::keys::Key::generate().expect("key")).collect();
     for other in &others {
         here.certify(&root, &other.id()).expect("certify");
@@ -637,7 +637,7 @@ fn whats_authorized_is_kept_up_however_claims_arrive() {
 fn revoking_a_forked_key_keeps_what_its_told_and_says_what_it_wont() {
     let scratch = Scratch::new("revoke-forked");
     let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let (seal, _) = repo.seals().expect("seals").into_iter().next().expect("a seal");
     let root_anchor = repo.root_anchor().expect("root").expect("root");
     let old = crate::keys::Key::generate().expect("key");
@@ -692,7 +692,7 @@ fn revoking_a_forked_key_keeps_what_its_told_and_says_what_it_wont() {
 fn what_others_sign_or_was_retracted_is_no_cost_of_revoking() {
     let scratch = Scratch::new("revoke-shared");
     let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let old = crate::keys::Key::generate().expect("key");
     repo.certify(&root, &old.id()).expect("certify");
     let (shared, retracted) = (raw(b"shared"), raw(b"retracted"));
@@ -2684,8 +2684,8 @@ fn a_repo_has_no_user_until_it_founds_one_with_a_sealed_root() {
     assert!(claims.signed_by(&keep, &device).expect("signed"));
     assert!(claims.kept(block.cid().multihash()).expect("kept"), "no user, so taken at its word");
 
-    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found");
-    assert_eq!(repo.user().expect("user"), Some(root.id()));
+    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found").0;
+    assert_eq!(repo.user().expect("user"), Some(repo.first().expect("first").expect("a first event").name()));
     assert_eq!(repo.devices().expect("devices"), [(device.clone(), true)]);
     assert!(claims.kept(block.cid().multihash()).expect("kept"), "signed by a device the user certified");
     // The root is kept sealed, and only sealed
@@ -2699,7 +2699,7 @@ fn a_repo_has_no_user_until_it_founds_one_with_a_sealed_root() {
     // The same user, and the same device, next time
     let repo = Catalog::open_repo(scratch.path()).expect("open");
     assert_eq!(repo.signer().expect("signer").id(), device);
-    assert_eq!(repo.user().expect("user"), Some(root.id()));
+    assert_eq!(repo.user().expect("user"), Some(repo.speaks_for(&root).expect("user")));
     assert_eq!(repo.root(b"correct horse").expect("root").id(), root.id());
 }
 
@@ -2711,7 +2711,7 @@ fn a_new_passphrase_retires_the_old_seal() {
     use crate::keys::Cost;
     let scratch = Scratch::new("new-passphrase");
     let mut repo = Catalog::open_repo(scratch.path()).expect("open");
-    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found").0;
     let [(old, _)] = <[_; 1]>::try_from(repo.seals().expect("seals")).expect("one seal");
     // Other devices kept the seal too: one lost later, one revoked already,
     // whose keep counts for nothing now, but is a keep all the same
@@ -2736,56 +2736,95 @@ fn a_new_passphrase_retires_the_old_seal() {
     assert!(repo.root(b"correct horse").is_err());
 }
 
-/// The root commits once to the key to succeed it, sealed with a
-/// recovery code: a commitment by any other key isn't one, a tomb doesn't
-/// withdraw it, and its seal stays kept whoever kept it is revoked.
+/// A user made now is named by a first event, through which the root
+/// speaks, committed to a next key sealed with the recovery code.
 #[test]
-fn the_root_commits_once_to_the_next_key_sealed_with_a_recovery_code() {
+fn a_user_founded_now_is_named_by_a_first_event() {
     use crate::keys::Cost;
-    let scratch = Scratch::new("next-key");
+    let scratch = Scratch::new("first-event");
     let mut repo = Catalog::open_repo(scratch.path()).expect("open");
-    let root = repo.found_user(b"correct horse", Cost::NONE).expect("found");
-    assert!(repo.commitments().expect("commitments").is_empty());
-    assert!(repo.next_key(b"code").is_err(), "nothing committed to");
-
-    let next = repo.batch(|repo| repo.commit_next(&root, b"the code", Cost::NONE)).expect("commit");
-    assert!(crate::keys::is_hidden(&next), "the key's not shown");
-    assert_eq!(repo.commitments().expect("commitments"), std::slice::from_ref(&next));
-    assert_eq!(crate::keys::hidden(&repo.next_key(b"the code").expect("opens").id()).as_ref(), Some(&next));
-    assert!(repo.next_key(b"correct horse").is_err(), "the passphrase doesn't open it");
-    assert!(repo.root(b"the code").is_err(), "nor the code the root");
-    assert!(repo.batch(|repo| repo.commit_next(&root, b"another code", Cost::NONE)).is_err(), "once");
-
-    // Said by a device, it's no commitment; tombed, it's one still
-    let other = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
-    let device = repo.signer().expect("signer").clone();
-    let by_device = Claim::Next(crate::claim::Next::new(other.clone()).expect("next"));
-    repo.put_block(&by_device.block(), CidVersion::V1).expect("put");
-    sign(&repo, &device, &by_device.cid());
-    let committed = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
-    repo.put_claim(&Claim::Tomb(crate::claim::Tomb::new([committed.cid()]).expect("tomb"))).expect("tomb");
-    assert_eq!(repo.commitments().expect("commitments"), std::slice::from_ref(&next));
-
-    // Kept only by a device that's revoked: kept still
-    let [(seal, _)] = <[_; 1]>::try_from(repo.next_seals().expect("seals")).expect("one seal");
+    let device = repo.signer().expect("signer").id();
+    let (root, code) = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    let user = repo.user().expect("user").expect("a user");
+    let first = repo.first().expect("first").expect("a first event");
+    assert_eq!((user.clone(), first.root()), (first.name(), Some(&root.id())));
+    assert_ne!(user, root.id(), "named by the event, not the key");
+    assert_eq!(repo.root_keys().expect("roots"), vec![root.id()]);
     let claims = repo.claims().expect("claims");
-    for keep in claims.keeps_of(seal.multihash()).expect("keeps") {
-        repo.put_claim(&Claim::Tomb(crate::claim::Tomb::new([keep]).expect("tomb"))).expect("tomb");
-    }
-    let lost = crate::keys::Key::generate().expect("key");
-    repo.certify(&root, &lost.id()).expect("certify");
-    let keep = Claim::Keep(crate::claim::Keep::new([seal.clone()]).expect("keep").again(1));
-    repo.put_block(&keep.block(), CidVersion::V1).expect("put");
-    sign(&repo, &lost, &keep.cid());
-    assert!(claims.kept(seal.multihash()).expect("kept"));
-    repo.revoke(&root, &lost.id(), None).expect("revoke");
-    assert!(claims.kept(seal.multihash()).expect("kept"), "kept again by the revoker");
+    assert!(claims.authorizes(&user, &root.id()).expect("root") && claims.authorizes(&user, &device).expect("device"));
+    assert_eq!(claims.users_of(&root.id()).expect("users"), { let mut both = vec![root.id(), user]; both.sort_by_key(Link::to_bytes); both });
+    assert_eq!(repo.root(b"correct horse").expect("root").id(), root.id(), "sealed as before");
+    assert_eq!(repo.root_anchor().expect("anchor"), Some(crate::claim::root_anchor(&root.id()).expect("anchor")), "the root key's");
+    // The next key, hidden, opens with the code alone
+    let secret = crate::keys::recovery_secret(&code);
+    assert_eq!(crate::keys::hidden(&repo.next_key(secret.as_bytes()).expect("opens").id()).as_ref(), Some(first.next()));
+    assert!(repo.next_key(b"correct horse").is_err());
+    assert!(repo.batch(|repo| repo.name_user(&root, b"another", Cost::NONE)).is_err(), "named once");
+}
 
-    // A copy of the root committing again is seen
-    let forged = Claim::Next(crate::claim::Next::new(other).expect("next"));
-    repo.put_block(&forged.block(), CidVersion::V1).expect("put");
-    sign(&repo, &root, &forged.cid());
-    assert_eq!(repo.commitments().expect("commitments").len(), 2);
+/// A user named by their root key, as every one made before first events
+/// was, is named by one once: what they and their devices signed counts as
+/// before, their root anchor stays, and another account of theirs takes
+/// the name up, unless the root has a second first event, a copy at work.
+#[test]
+fn a_user_named_by_their_root_key_is_named_by_a_first_event_once() {
+    use crate::keys::Cost;
+    let scratch = Scratch::new("named-by-key");
+    let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+    let device = repo.signer().expect("signer").id();
+    // As found_user made users before
+    let root = crate::keys::Key::generate().expect("key");
+    repo.set_user(&root.id()).expect("user");
+    repo.certify(&root, &device).expect("certify");
+    repo.keep_root().expect("keep");
+    repo.seal(&root, b"correct horse", Cost::NONE).expect("seal");
+    let anchor = repo.root_anchor().expect("anchor").expect("one");
+    let named = link(&raw(b"named"));
+    repo.set_anchor(&anchor, &named).expect("set");
+    let tagged = raw(b"tagged");
+    repo.batch(|repo| repo.tag(&link(&tagged), &tag("kept")).map(drop)).expect("tag");
+    // Another account here, of the same user, and a mesh the root founded
+    repo.claims().expect("claims").set_user(4_000_000_000, &root.id()).expect("account");
+    let genesis = repo.found_grants(&root).expect("grants");
+    let laptop = crate::keys::Key::generate().expect("key").id();
+    let shell = crate::grants::serve_command("shell").expect("command");
+    repo.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), std::slice::from_ref(&shell), &[]).expect("serve");
+
+    let user = repo.batch(|repo| repo.name_user(&root, b"code", Cost::NONE)).expect("named");
+    assert_eq!(repo.user().expect("user"), Some(user.clone()));
+    assert_ne!(user, root.id());
+    assert!(repo.batch(|repo| repo.name_user(&root, b"again", Cost::NONE)).is_err(), "once");
+    let claims = repo.claims().expect("claims");
+    assert_eq!(claims.account(4_000_000_000).expect("account").and_then(|account| account.user), Some(user.clone()), "taken up");
+    assert!(claims.authorizes(&user, &device).expect("device"), "certified by the root, which speaks for the user");
+    assert_eq!(repo.root_anchor().expect("anchor"), Some(anchor.clone()), "the root key's still");
+    assert_eq!(repo.anchor_value(&anchor).expect("value"), Some(named));
+    assert_eq!(claims.tags(tagged.cid().multihash()).expect("tags"), [tag("kept")], "what the device said counts as before");
+    assert_eq!(repo.root(b"correct horse").expect("root").id(), root.id());
+    // The mesh the root founded is the user's, as is what it gave devices
+    let state = repo.grant_state(&genesis).expect("state").expect("a mesh");
+    assert_eq!(state.founder(), &user);
+    assert!(state.holds(&user, crate::grants::USER) && state.serves(&user, &laptop, &shell));
+    // Revoking still takes the root, and the device goes
+    let other = crate::keys::Key::generate().expect("key");
+    repo.certify(&root, &other.id()).expect("certify");
+    assert!(claims.authorizes(&user, &other.id()).expect("other"));
+    repo.revoke(&root, &other.id(), None).expect("revoke");
+    assert!(!claims.authorizes(&user, &other.id()).expect("revoked"));
+
+    // A copy of a root that makes a second first event: neither's taken up
+    let copied = crate::keys::Key::generate().expect("key");
+    for n in 0..2u8 {
+        let next = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
+        let first = Claim::User(crate::claim::User::new(copied.id(), next).expect("user"));
+        repo.put_block(&first.block(), CidVersion::V1).expect("put");
+        sign(&repo, &copied, &first.cid());
+        let _ = n;
+    }
+    claims.set_user(4_000_000_001, &copied.id()).expect("account");
+    repo.take_up_names().expect("take up");
+    assert_eq!(claims.account(4_000_000_001).expect("account").and_then(|account| account.user), Some(copied.id()), "two first events: neither");
+    assert_eq!(claims.user_of_root(&copied.id()).expect("user"), None, "it stands for neither");
 }
 
 #[test]
@@ -2799,7 +2838,7 @@ fn a_root_anchor_is_the_devices_then_the_users_naming_the_same() {
     let named = link(&raw(b"named"));
     repo.set_anchor(&before, &named).expect("set");
 
-    let user = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let user = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let after = repo.root_anchor().expect("root").expect("root");
     assert_eq!(after, crate::claim::root_anchor(&user.id()).expect("root"), "the user's, so every device's");
     assert_ne!(after, before);
@@ -3214,8 +3253,8 @@ fn accounts_see_what_counts_for_them_and_collecting_respects_them_all() {
     repo.unkeep(&link(&b)).expect("unkeep");
     assert!(!referenced(&repo, &b));
     // Bob makes a mesh of his own: what he said still counts for him
-    let root = repo.found_user(b"bob's", Cost::NONE).expect("found");
-    assert_eq!(repo.user().expect("user"), Some(root.id()));
+    let root = repo.found_user(b"bob's", Cost::NONE).expect("found").0;
+    assert_eq!(repo.user().expect("user"), Some(repo.speaks_for(&root).expect("user")));
     assert_eq!(tags(&repo, &a), [tag("bob")]);
     assert_eq!(repo.devices().expect("devices"), [(bobs.id(), true)]);
     repo.act_for(me, owner).expect("act");
@@ -3342,13 +3381,16 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 
 /// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
 /// still opens, upgraded in place, with all it had.
-/// A repo an older build made can hold a commitment to a next root key.
-fn holds_a_commitment_now(repo: &Catalog, name: &str) {
-    let (root, next) = (crate::keys::Key::generate().expect("key"), crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden"));
-    let commitment = Claim::Next(crate::claim::Next::new(next.clone()).expect("next"));
-    repo.put_block(&commitment.block(), CidVersion::V1).expect("put");
-    sign(repo, &root, &commitment.cid());
-    assert_eq!(repo.claims().expect("claims").commitments(&root.id()).expect("commitments"), vec![next], "{name}");
+/// A repo an older build made can hold a user's first event now.
+fn holds_a_first_event_now(repo: &Catalog, name: &str) {
+    let root = crate::keys::Key::generate().expect("key");
+    let first = crate::claim::User::new(root.id(), crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden")).expect("user");
+    let claim = Claim::User(first.clone());
+    repo.put_block(&claim.block(), CidVersion::V1).expect("put");
+    sign(repo, &root, &claim.cid());
+    let claims = repo.claims().expect("claims");
+    assert_eq!(claims.firsts(&root.id()).expect("firsts"), vec![first.clone()], "{name}");
+    assert_eq!(claims.roots_of(&first.name()).expect("roots"), vec![root.id()], "{name}");
 }
 
 #[test]
@@ -3449,7 +3491,7 @@ fn repos_earlier_builds_made_still_open() {
         let device = crate::keys::Key::generate().expect("key").id();
         repo.name_device(&device, "later").expect("name");
         assert!(repo.device_names().expect("names").contains(&(device, "later".to_owned())), "{name}");
-        holds_a_commitment_now(&repo, &name);
+        holds_a_first_event_now(&repo, &name);
         // And older ones can make things public now, all they link to
         repo.publish(&expect["tree"], crate::claim::Public::ANNOUNCE).expect("publish");
         assert!(repo.is_public(&expect["big"]).expect("public"), "{name}: what the tree links to, made public after it was here");
@@ -3652,13 +3694,14 @@ fn grants_count_where_theyre_sent_with_their_certificates() {
     use crate::grants::{MACHINE, USER};
     let scratch = Scratch::new("grants");
     let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = here.found_grants(&root).expect("found");
+    let user = here.user().expect("user").expect("a user");
     let (ezra, machine) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key"));
     let recognized = here.grant(&genesis, &[ezra.id()], &[USER.to_owned()], &[]).expect("grant");
     here.grant(&genesis, &[machine.id()], &[MACHINE.to_owned()], &[]).expect("grant");
     let state = here.grant_state(&genesis).expect("state").expect("a mesh");
-    assert_eq!(state.founder(), &root.id());
+    assert_eq!(state.founder(), &user, "the user the root speaks for");
     assert!(state.counts(&recognized) && state.holds(&ezra.id(), USER) && state.holds(&machine.id(), MACHINE));
     assert_eq!(state.heads().len(), 1, "each after the last");
 
@@ -3698,7 +3741,7 @@ fn revoking_a_device_keeps_the_grants_it_made_before_the_cutoff() {
     use crate::grants::{MACHINE, USER};
     let scratch = Scratch::new("grants-revoked");
     let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = here.found_grants(&root).expect("found");
     let old = crate::keys::Key::generate().expect("key");
     here.certify(&root, &old.id()).expect("certify");
@@ -3751,15 +3794,16 @@ fn a_mesh_users_devices_are_known_where_they_have_no_account() {
     use crate::grants::USER;
     let scratch = Scratch::new("grants-devices");
     let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = here.found_grants(&root).expect("found");
+    let user = here.user().expect("user").expect("a user");
     let [ezra, phone, lost] = [(); 3].map(|()| crate::keys::Key::generate().expect("key"));
     here.grant(&genesis, &[ezra.id()], &[USER.to_owned()], &[]).expect("grant");
     here.certify(&ezra, &phone.id()).expect("certify");
     here.certify(&ezra, &lost.id()).expect("certify");
     here.revoke(&ezra, &lost.id(), None).expect("revoke");
     let state = here.grant_state(&genesis).expect("state").expect("a mesh");
-    assert!(state.users().contains(&ezra.id()) && state.users().contains(&root.id()));
+    assert!(state.users().contains(&ezra.id()) && state.users().contains(&user));
     let grants: Vec<Link> = state.grants().cloned().collect();
 
     let there = |name: &str, users: &[Link]| {
@@ -3784,7 +3828,7 @@ fn an_anchor_is_served_as_it_may_be_set() {
     use crate::grants::USER;
     let scratch = Scratch::new("anchor-served");
     let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = repo.found_grants(&root).expect("found");
     let (owner, me) = (repo.signer().expect("signer").clone(), repo.uid());
     let bob = me.wrapping_add(1);
@@ -3823,8 +3867,9 @@ fn a_user_lets_another_read_then_write_their_view_of_an_anchor() {
     use crate::grants::{READ, USER, WRITE};
     let scratch = Scratch::new("anchor-shared");
     let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = repo.found_grants(&root).expect("found");
+    let user = repo.user().expect("user").expect("a user");
     let (owner, me) = (repo.signer().expect("signer").clone(), repo.uid());
     let bob = me.wrapping_add(1);
     let (bobs, bob_root) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key"));
@@ -3842,7 +3887,7 @@ fn a_user_lets_another_read_then_write_their_view_of_an_anchor() {
     }
     let anchor = repo.new_anchor().expect("anchor");
     repo.set_anchor(&anchor, &link(&one)).expect("set");
-    let view = crate::claim::view(&anchor, &root.id()).expect("view");
+    let view = crate::claim::view(&anchor, &user).expect("view");
     assert_eq!(repo.anchor_value(&view).expect("value"), Some(link(&one)), "a user's view of their own anchor is it");
 
     as_bob(&mut repo);
@@ -3879,7 +3924,7 @@ fn a_user_lets_another_read_then_write_their_view_of_an_anchor() {
     repo.grant_on(&genesis, &anchor, &[bob_root.id()], &[], &[WRITE.to_owned()], std::slice::from_ref(&set)).expect("grant");
     as_bob(&mut repo);
     assert!(repo.set_anchor(&view, &link(&three)).is_err());
-    let late = crate::claim::Set::new([anchor.clone()], link(&three), 4_000_000_000).expect("set").after(Some(vec![set])).for_view(Some(root.id()));
+    let late = crate::claim::Set::new([anchor.clone()], link(&three), 4_000_000_000).expect("set").after(Some(vec![set])).for_view(Some(user));
     repo.put_claim(&Claim::Set(late)).expect("put");
     assert_eq!(repo.anchor_value(&view).expect("value"), Some(link(&two)));
     as_owner(&mut repo);
@@ -3900,7 +3945,7 @@ fn a_guest_sees_only_whats_shared_with_them() {
     use crate::grants::{READ, USER};
     let scratch = Scratch::new("guest");
     let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = repo.found_grants(&root).expect("found");
     let ezra = crate::keys::Key::generate().expect("key");
     repo.grant(&genesis, &[ezra.id()], &[USER.to_owned()], &[]).expect("grant");
@@ -3948,8 +3993,9 @@ fn a_visitors_own_sets_count_while_it_may_write() {
     use crate::grants::{READ, WRITE};
     let scratch = Scratch::new("visitor-writes");
     let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
-    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = repo.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = repo.found_grants(&root).expect("found");
+    let user = repo.user().expect("user").expect("a user");
     let visitor = crate::keys::Key::generate().expect("key");
     let (one, two, three) = (raw(b"one"), raw(b"two"), raw(b"three"));
     for block in [&one, &two, &three] {
@@ -3959,7 +4005,7 @@ fn a_visitors_own_sets_count_while_it_may_write() {
     let first = repo.set_anchor(&anchor, &link(&one)).expect("set");
     let mut last_sign = None;
     let mut visitor_sets = |value: &Block, prev: Vec<Link>, at: u64| {
-        let set = Claim::Set(crate::claim::Set::new([anchor.clone()], link(value), at).expect("set").after(Some(prev)).for_view(Some(root.id())));
+        let set = Claim::Set(crate::claim::Set::new([anchor.clone()], link(value), at).expect("set").after(Some(prev)).for_view(Some(user.clone())));
         let sign = Claim::Sign(crate::claim::Sign::new(&visitor, [set.cid()], last_sign.clone(), at).expect("sign"));
         repo.put_block(&set.block(), CidVersion::V1).expect("put");
         repo.put_block(&sign.block(), CidVersion::V1).expect("put");
@@ -4065,7 +4111,7 @@ fn a_whole_cid_is_read_through_a_layout_members_say_it_is_the_same_as() {
     use std::sync::{Arc, Mutex};
     let scratch = Scratch::new("same-fetched");
     let mut here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let user = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     // The user, and the certificates saying this device is theirs
     let keys: Vec<Block> = here.keys().expect("keys")
         .into_iter()
@@ -4515,8 +4561,9 @@ fn claims_are_collected_once_theres_nothing_left_theyre_about() {
 fn devices_are_given_the_shell_by_their_users_root_key_alone() {
     let scratch = Scratch::new("device-grants");
     let here = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
-    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+    let root = here.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
     let genesis = here.found_grants(&root).expect("found");
+    let user = here.user().expect("user").expect("a user");
     let me = here.signer().expect("signer").id();
     let (laptop, phone) = (crate::keys::Key::generate().expect("key").id(), crate::keys::Key::generate().expect("key").id());
     let shell = crate::grants::serve_command("shell").expect("command");
@@ -4524,11 +4571,11 @@ fn devices_are_given_the_shell_by_their_users_root_key_alone() {
     let given = here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), std::slice::from_ref(&shell), &[]).expect("grant");
     // This device, certified, signs one as the user, for the phone
     let state = here.grant_state(&genesis).expect("state").expect("a mesh");
-    let forged = crate::claim::Grant::new([phone.clone()], Some(root.id()), [shell.clone()], [], [], state.heads()).expect("grant");
+    let forged = crate::claim::Grant::new([phone.clone()], Some(user.clone()), [shell.clone()], [], [], state.heads()).expect("grant");
     here.put_claim(&crate::claim::Claim::Grant(forged)).expect("put");
     let state = here.grant_state(&genesis).expect("state").expect("a mesh");
-    assert!(state.serves(&root.id(), &laptop, &shell));
-    assert!(!state.serves(&root.id(), &phone, &shell) && !state.serves(&root.id(), &me, &shell), "{me} signed it, not the root");
+    assert!(state.serves(&user, &laptop, &shell));
+    assert!(!state.serves(&user, &phone, &shell) && !state.serves(&user, &me, &shell), "{me} signed it, not the root");
 
     // Elsewhere, by what's sent
     let grants: Vec<Link> = state.grants().cloned().collect();
@@ -4538,8 +4585,8 @@ fn devices_are_given_the_shell_by_their_users_root_key_alone() {
         there.put_block(&crate::claim::Claim::parse(&data).expect("a claim").block(), CidVersion::V1).expect("put");
     }
     let state = there.grant_state(&genesis).expect("state").expect("a mesh");
-    assert!(state.serves(&root.id(), &laptop, &shell) && !state.serves(&root.id(), &phone, &shell));
+    assert!(state.serves(&user, &laptop, &shell) && !state.serves(&user, &phone, &shell));
     // Taken away
     here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), &[], std::slice::from_ref(&shell)).expect("grant");
-    assert!(!here.grant_state(&genesis).expect("state").expect("a mesh").serves(&root.id(), &laptop, &shell));
+    assert!(!here.grant_state(&genesis).expect("state").expect("a mesh").serves(&user, &laptop, &shell));
 }

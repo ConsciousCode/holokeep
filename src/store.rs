@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 18;
+pub const SCHEMA: i64 = 19;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1046,9 +1046,15 @@ impl Catalog {
 
     /// The root anchor of who this acts for, the top of what they've
     /// named: their user's, or until there's one, their device's.
+    ///
+    /// A user named by a first event has the root anchor of its first root
+    /// key, which no rotation changes, and which the key had before it.
     pub fn root_anchor(&self) -> Result<Option<Link>> {
         let key = match self.account()?.and_then(|account| account.acts_for().cloned()) {
-            Some(key) => key,
+            Some(key) => match self.claims.as_ref().map(|claims| claims.first_event(&key)).transpose()?.flatten() {
+                Some(first) => first.root().cloned().unwrap_or(key),
+                None => key,
+            },
             None => match &self.signer {
                 Some(signer) => signer.id(),
                 None => return Ok(None),
@@ -1159,27 +1165,95 @@ impl Catalog {
     }
 
     /// Make a user for this repo, as a mesh is made: a new root key, which
-    /// certifies this device, sealed with a passphrase. Returns the root,
-    /// which is nowhere else unsealed.
+    /// certifies this device, sealed with a passphrase, and the user's
+    /// first event, naming them, committed to a next key sealed with a new
+    /// recovery code (see `name_user`). Returns the root, which is nowhere
+    /// else unsealed, and the code, which is nowhere else at all.
     ///
     /// What the repo's root anchor was, the new user's is: what it named
     /// before it was in a mesh, it still names. (A repo joining a mesh
     /// can't do the same, the user's root being whatever the mesh says.)
-    pub fn found_user(&self, passphrase: &[u8], cost: crate::keys::Cost) -> Result<crate::keys::Key> {
+    pub fn found_user(&self, passphrase: &[u8], cost: crate::keys::Cost) -> Result<(crate::keys::Key, zeroize::Zeroizing<String>)> {
         let device = self.signer.as_ref().ok_or_else(|| Error::User("this repo has no key to sign with".into()))?.id();
         if self.user()?.is_some() {
             return Err(Error::User("this repo has a user already".into()));
         }
         let named = self.root_anchor()?.map(|anchor| self.anchor_value(&anchor)).transpose()?.flatten();
         let root = crate::keys::Key::generate()?;
-        self.set_user(&root.id())?;
+        let code = crate::keys::recovery_code()?;
+        let user = self.first_event(&root, crate::keys::recovery_secret(&code).as_bytes(), cost)?;
+        self.set_user(&user)?;
         self.certify(&root, &device)?;
         if let (Some(value), Some(anchor)) = (named, self.root_anchor()?) {
             self.set_anchor(&anchor, &value)?;
         }
         self.keep_root()?;
         self.seal(&root, passphrase, cost)?;
-        Ok(root)
+        Ok((root, code))
+    }
+
+    /// A user's first event, from their root key: a next key, sealed with
+    /// the recovery code in a block kept as the sealed root is, and a user
+    /// claim naming the root and the next by its hidden name, which the
+    /// root signs (see `claim::User`). Returns the user it names.
+    fn first_event(&self, root: &crate::keys::Key, code: &[u8], cost: crate::keys::Cost) -> Result<Link> {
+        let next = crate::keys::Key::generate()?;
+        let hidden = crate::keys::hidden(&next.id()).ok_or(Error::NoClaims)?;
+        let block = crate::keys::Sealed::seal_hidden(&next, crate::keys::NEXT, code, cost)?.block();
+        self.put_block(&block, CidVersion::V1)?;
+        self.keep(&crate::cid::AnyCid::V1(block.cid().clone()))?;
+        let first = crate::claim::User::new(root.id(), hidden).ok_or(Error::NoClaims)?;
+        let claim = Claim::User(first.clone());
+        self.put_block(&claim.block(), CidVersion::V1)?;
+        self.sign_with(root, [claim.cid()])?;
+        Ok(first.name())
+    }
+
+    /// Name the user by a first event in place of their root key, once:
+    /// the root speaks for them as before, through the event, so nothing
+    /// it or their devices signed is signed again; each account of theirs
+    /// here takes the new name, and their other machines do once they hear
+    /// (see `take_up_names`). Their root anchor stays, as it's the root
+    /// key's. Returns the new name.
+    pub fn name_user(&self, root: &crate::keys::Key, code: &[u8], cost: crate::keys::Cost) -> Result<Link> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        let user = self.user()?.ok_or_else(|| Error::User("this repo has no user".into()))?;
+        if user != root.id() {
+            return Err(Error::User(if claims.first_event(&user)?.is_some() {
+                "the user's named by a first event already, committed to the key to succeed the root: only a rotation commits again".into()
+            } else {
+                "that's not the user's root key".into()
+            }));
+        }
+        if !claims.firsts(&root.id())?.is_empty() {
+            return Err(Error::User("the root key has a first event already, which the user takes up".into()));
+        }
+        let named = self.first_event(root, code, cost)?;
+        self.take_up_names()?;
+        Ok(named)
+    }
+
+    /// Have each account here whose user is a root key take up the name of
+    /// the user its first event names, if exactly one does: as on the
+    /// user's other machines, once they've heard of it. Two first events
+    /// of one key are a copy of it at work, and neither is taken up. Says
+    /// whether any account was renamed.
+    pub fn take_up_names(&self) -> Result<bool> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        let mut renamed = false;
+        for account in claims.accounts()? {
+            let Some(user) = account.user.filter(crate::keys::is_key) else {
+                continue;
+            };
+            if let [first] = claims.firsts(&user)?.as_slice() {
+                claims.set_user(account.uid, &first.name())?;
+                renamed = true;
+            }
+        }
+        if renamed {
+            self.refresh_acting()?;
+        }
+        Ok(renamed)
     }
 
     /// Seal the user's root key with a passphrase, as a block this repo
@@ -1221,54 +1295,45 @@ impl Catalog {
         };
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         let mut found = Vec::new();
-        for source in self.backrefs(user.multihash())? {
-            if let Some(cid) = self.cid_of(source.as_ref())?
-                && let Some(block) = self.get_block(&cid)?
-                && let Some(sealed) = crate::keys::Sealed::parse(block.data())
-                && *sealed.key() == user
-                && !claims.retired(cid.multihash())?
-            {
-                found.push((cid, sealed));
+        for root in claims.roots_of(&user)? {
+            for source in self.backrefs(root.multihash())? {
+                if let Some(cid) = self.cid_of(source.as_ref())?
+                    && let Some(block) = self.get_block(&cid)?
+                    && let Some(sealed) = crate::keys::Sealed::parse(block.data())
+                    && *sealed.key() == root
+                    && sealed.what().is_none()
+                    && !claims.retired(cid.multihash())?
+                {
+                    found.push((cid, sealed));
+                }
             }
         }
         Ok(found)
     }
 
-    /// Commit the user's root key, once, to the key to succeed it: a new
-    /// key, sealed with a recovery code in a block kept as the sealed root
-    /// is, and a next claim naming it, which the root signs (see
-    /// `claim::Next`). Returns the new key's hidden name.
-    pub fn commit_next(&self, root: &crate::keys::Key, code: &[u8], cost: crate::keys::Cost) -> Result<Link> {
-        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
-        if !claims.commitments(&root.id())?.is_empty() {
-            return Err(Error::User("the root key has committed to the key to succeed it already: that's done once, and only a rotation commits again".into()));
-        }
-        let next = crate::keys::Key::generate()?;
-        let hidden = crate::keys::hidden(&next.id()).ok_or(Error::NoClaims)?;
-        let block = crate::keys::Sealed::seal_hidden(&next, crate::keys::NEXT, code, cost)?.block();
-        self.put_block(&block, CidVersion::V1)?;
-        self.keep(&crate::cid::AnyCid::V1(block.cid().clone()))?;
-        let claim = Claim::Next(crate::claim::Next::new(hidden.clone()).ok_or(Error::NoClaims)?);
-        self.put_block(&claim.block(), CidVersion::V1)?;
-        self.sign_with(root, [claim.cid()])?;
-        Ok(hidden)
-    }
-
-    /// The keys the user's root key has committed to as the one to succeed
-    /// it, by hidden name: one, or none yet; more is a copy of the root at
-    /// work.
-    pub fn commitments(&self) -> Result<Vec<Link>> {
+    /// The keys the user's root speaks through: the user itself, if it's a
+    /// key, and the key their first event names, if they're named by one.
+    pub fn root_keys(&self) -> Result<Vec<Link>> {
         let Some(user) = self.user()? else {
             return Ok(Vec::new());
         };
-        self.claims.as_ref().ok_or(Error::NoClaims)?.commitments(&user)
+        self.claims.as_ref().ok_or(Error::NoClaims)?.roots_of(&user)
     }
 
-    /// The keys the user's root key has committed to, sealed with the
-    /// recovery code, wherever they're here, by CID.
+    /// The user's first event, if they're named by one.
+    pub fn first(&self) -> Result<Option<crate::claim::User>> {
+        let Some(user) = self.user()? else {
+            return Ok(None);
+        };
+        self.claims.as_ref().ok_or(Error::NoClaims)?.first_event(&user)
+    }
+
+    /// The key the user's first event committed to as the next root, sealed
+    /// with the recovery code, wherever it's here, by CID.
     pub fn next_seals(&self) -> Result<Vec<(Link, crate::keys::Sealed)>> {
         let mut found = Vec::new();
-        for key in self.commitments()? {
+        if let Some(first) = self.first()? {
+            let key = first.next().clone();
             for source in self.backrefs(key.multihash())? {
                 if let Some(cid) = self.cid_of(source.as_ref())?
                     && let Some(block) = self.get_block(&cid)?
@@ -1288,8 +1353,8 @@ impl Catalog {
     pub fn next_key(&self, code: &[u8]) -> Result<crate::keys::Key> {
         let seals = self.next_seals()?;
         if seals.is_empty() {
-            return Err(Error::User(if self.commitments()?.is_empty() {
-                "the root key hasn't committed to a key to succeed it: `hk device recovery` does".into()
+            return Err(Error::User(if self.first()?.is_none() {
+                "the user isn't named by a first event, so the root key hasn't committed to a key to succeed it: `hk device recovery` does".into()
             } else {
                 "the key the root committed to isn't here, sealed".into()
             }));
@@ -1334,13 +1399,24 @@ impl Catalog {
         let root = seals.iter()
             .find_map(|sealed| sealed.open(passphrase))
             .ok_or_else(|| Error::User("that's not the passphrase of any root key here".into()))?;
-        if self.user()?.is_some_and(|user| user != root.id()) {
+        let user = self.speaks_for(&root)?;
+        if self.user()?.is_some_and(|had| had != user) {
             return Err(Error::User("this repo has another user".into()));
         }
         self.certify(&root, &device)?;
-        self.join_user(&root.id())?;
+        self.join_user(&user)?;
         self.keep_root()?;
-        Ok(root.id())
+        Ok(user)
+    }
+
+    /// The user a root key speaks for: the one its first event names, if
+    /// one does, or else the key itself, as users were named before.
+    pub fn speaks_for(&self, root: &crate::keys::Key) -> Result<Link> {
+        let named = match &self.claims {
+            Some(claims) => claims.user_of_root(&root.id())?,
+            None => None,
+        };
+        Ok(named.unwrap_or_else(|| root.id()))
     }
 
     /// The user's root key, unsealed with its passphrase.
@@ -1366,7 +1442,8 @@ impl Catalog {
     /// Found a mesh's grants with the user's root key: the first grant,
     /// giving the user `/`, which names the mesh. Returns its CID.
     pub fn found_grants(&self, root: &crate::keys::Key) -> Result<Link> {
-        let grant = crate::claim::Grant::new([root.id()], None, ["/".to_owned()], [], [], []).ok_or(Error::NoClaims)?;
+        let founder = self.speaks_for(root)?;
+        let grant = crate::claim::Grant::new([founder], None, ["/".to_owned()], [], [], []).ok_or(Error::NoClaims)?;
         let claim = Claim::Grant(grant);
         self.put_block(&claim.block(), CidVersion::V1)?;
         self.sign_with(root, [claim.cid()])?;
@@ -1378,11 +1455,17 @@ impl Catalog {
     pub fn grant_state(&self, genesis: &Link) -> Result<Option<crate::grants::State>> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         let mut signed = Vec::new();
-        for (cid, grant, keys) in claims.grants()? {
+        for (cid, grant, mut keys) in claims.grants()? {
             let mut by = Vec::new();
+            let mut roots_of = Vec::new();
             for key in &keys {
                 by.extend(claims.users_of(key)?);
+                roots_of.extend(claims.user_of_root(key)?);
             }
+            // A root key stands for the user whose first event speaks
+            // through it, named or signing: as the user's own key did
+            keys.extend(roots_of);
+            let grant = grant.standing_for(|link| claims.user_of_root(link).ok().flatten());
             signed.push(crate::grants::Signed { cid, grant, by, keys });
         }
         Ok(crate::grants::State::new(genesis, signed))
@@ -1474,7 +1557,7 @@ impl Catalog {
         if let Some(command) = add.iter().chain(del).find(|command| !crate::claim::covers(crate::grants::SERVE, command)) {
             return Err(Error::User(format!("{command} isn't a device's to hold in its user's name: those are under {}", crate::grants::SERVE)));
         }
-        let user = root.id();
+        let user = self.speaks_for(root)?;
         let grant = crate::claim::Grant::new(devices.iter().cloned(), Some(user), add.iter().cloned(), del.iter().cloned(), [], state.heads())
             .ok_or_else(|| Error::User("a grant names devices, and commands given or taken away, not both".into()))?;
         let claim = Claim::Grant(grant);

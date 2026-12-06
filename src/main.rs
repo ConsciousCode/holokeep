@@ -1008,11 +1008,13 @@ enum DeviceCommand {
     /// already, as on a lost device or another machine's volumes, still
     /// open with it
     Passphrase,
-    /// Commit the user's root key, with their passphrase, to a new key to
-    /// succeed it, sealed under a recovery code, printed once: write it
-    /// down and keep it off these machines. Rotating the root will take
-    /// that key, so a copy of the root or the passphrase can't. Made once:
-    /// a lost code can't be replaced, short of rotating
+    /// Name a user named by their root key by a first event instead, with
+    /// their passphrase, committing the root to a new key to succeed it,
+    /// sealed under a recovery code, printed once: write it down and keep
+    /// it off these machines. Rotating the root will take that key, so a
+    /// copy of the root or the passphrase can't. Users made now are named
+    /// so from the start. Made once: a lost code can't be replaced, short
+    /// of rotating
     Recovery {
         /// Ask for the code, or take `HK_RECOVERY_CODE`, and say whether
         /// it opens the key committed to, making nothing
@@ -1585,11 +1587,11 @@ fn runs_as(dir: &Path, user: Option<&str>) -> anyhow::Result<()> {
     let repo = open_repo(Some(dir.to_path_buf()))?;
     let passwd = holokeep::runas::Passwd::host();
     let users: Vec<Link> = if let Some(user) = user {
-        vec![holokeep::keys::from_peer_id(user).context("not a key's peer ID")?]
+        vec![holokeep::keys::user_from_peer_id(user).context("not a user's peer ID")?]
     } else {
         let accounts = repo.claims().context("the repo has no claims")?.accounts()?;
         let said = holokeep::config::Config::load(dir)?.user;
-        let mut users: Vec<Link> = accounts.into_iter().filter_map(|account| account.user.or(account.device)).chain(said.iter().filter_map(|entry| holokeep::keys::from_peer_id(&entry.key))).collect();
+        let mut users: Vec<Link> = accounts.into_iter().filter_map(|account| account.user.or(account.device)).chain(said.iter().filter_map(|entry| holokeep::keys::user_from_peer_id(&entry.key))).collect();
         users.sort_by_key(holokeep::keys::peer_id);
         users.dedup();
         users
@@ -1756,10 +1758,10 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
         Command::Anchor(AnchorCommand::Show { anchor }) => ask(&connect()?, &["anchor", "show", &anchor.to_string()])?,
         // A visitor passes on what it may as itself
         Command::Anchor(AnchorCommand::Share { anchor, who, commands, lasting }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
-            out!("{}", connect()?.share_own(&anchor, &key_named(&who)?, &anchor_commands(&commands)?, &[], ending(lasting))?);
+            out!("{}", connect()?.share_own(&anchor, &user_named(&who)?, &anchor_commands(&commands)?, &[], ending(lasting))?);
         },
         Command::Anchor(AnchorCommand::Unshare { anchor, who, commands }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
-            out!("{}", connect()?.share_own(&anchor, &key_named(&who)?, &[], &anchor_commands(&commands)?, None)?);
+            out!("{}", connect()?.share_own(&anchor, &user_named(&who)?, &[], &anchor_commands(&commands)?, None)?);
         },
         Command::Node(NodeArgs { command: NodeCommand::Invite { visitor: true, .. }, .. }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
             out!("{}", holokeep::net::thin::visitor_ticket(dir)?.unwrap_or_default());
@@ -2238,7 +2240,7 @@ fn root_key(repo: &Catalog, dir: &Path) -> anyhow::Result<holokeep::keys::Key> {
 fn user_blocks(repo: &Catalog) -> anyhow::Result<Vec<Vec<u8>>> {
     let seals: Vec<Link> = repo.seals()?.into_iter().chain(repo.next_seals()?).map(|(cid, _)| cid).collect();
     let keys: Vec<Vec<u8>> = repo.devices()?.iter().map(|(device, _)| device.multihash().to_bytes())
-        .chain(repo.commitments()?.iter().map(|next| next.multihash().to_bytes()))
+        .chain(repo.root_keys()?.iter().map(|root| root.multihash().to_bytes()))
         .chain(seals.iter().map(|cid| cid.multihash().to_bytes()))
         .collect();
     let about = holokeep::net::structure::backrefs(repo, keys.iter().map(Vec::as_slice))?;
@@ -2304,13 +2306,16 @@ fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, 
         root_key(&repo, dir)?
     } else {
         let passphrase = passphrase(true)?;
-        let root = repo.batch(|repo| repo.found_user(passphrase.as_bytes(), holokeep::keys::Cost::RECOMMENDED))?;
-        eprintln!("made a user for this mesh, {}: its root key is sealed with the passphrase, in the mesh", holokeep::keys::peer_id(&root.id()));
+        let (root, code) = repo.batch(|repo| repo.found_user(passphrase.as_bytes(), holokeep::keys::Cost::RECOMMENDED))?;
+        let user = repo.user()?.context("no user made")?;
+        eprintln!("made a user for this mesh, {}: its root key is sealed with the passphrase, in the mesh", holokeep::keys::peer_id(&user));
+        eprintln!("its recovery code, which rotating the root key will take, shown this once: write it down and keep it off these machines:");
+        eprintln!("{}", *code);
         root
     };
     repo.batch(|repo| repo.certify(&root, &device))?;
     let grants = invite_grants(place, uid, &root, &peer, (&device, given))?;
-    let user = root.id();
+    let user = repo.user()?.context("no user")?;
     let blocks = user_blocks(&repo)?;
     // A running node hears of the new member, or, if it was alone, joins
     // the mesh it's in now; then where it listens is what the ticket says
@@ -2324,12 +2329,14 @@ fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, 
     Ok(())
 }
 
-/// The blocks a client's ticket brings it: every certificate and
-/// revocation of its user, signed. Not the user's root key, even sealed: a
-/// client only signs.
+/// The blocks a client's ticket brings it: its user's first event, and
+/// every certificate and revocation of theirs, signed. Not the user's root
+/// key, even sealed: a client only signs.
 #[cfg(feature = "net")]
 fn client_blocks(repo: &Catalog) -> anyhow::Result<Vec<Vec<u8>>> {
-    let keys: Vec<Vec<u8>> = repo.devices()?.iter().map(|(device, _)| device.multihash().to_bytes()).collect();
+    let keys: Vec<Vec<u8>> = repo.devices()?.iter().map(|(device, _)| device.multihash().to_bytes())
+        .chain(repo.root_keys()?.iter().map(|root| root.multihash().to_bytes()))
+        .collect();
     let about = holokeep::net::structure::backrefs(repo, keys.iter().map(Vec::as_slice))?;
     about.iter()
         .map(|cid| Ok(repo.get_block(cid)?.with_context(|| format!("{cid} went missing"))?.into_data().into_vec()))
@@ -2475,6 +2482,8 @@ fn recover(dir: &Path, me: u32, sealed: &[Vec<u8>]) -> anyhow::Result<()> {
         return Ok(());
     }
     let device = repo.signer().context("no key to sign with")?.id();
+    // Named by the root key till the user's first event arrives from the
+    // mesh, when it's taken up (see `Catalog::take_up_names`)
     repo.batch(|repo| {
         repo.set_user(&root.id())?;
         repo.certify(&root, &device)?;
@@ -2488,9 +2497,11 @@ fn recover(dir: &Path, me: u32, sealed: &[Vec<u8>]) -> anyhow::Result<()> {
                 repo.keep(&holokeep::cid::AnyCid::V1(block.cid().clone()))?;
             }
         }
+        repo.take_up_names()?;
         anyhow::Ok(())
     })?;
-    eprintln!("recovered user {}, which certifies this node", holokeep::keys::peer_id(&root.id()));
+    let user = repo.user()?.unwrap_or_else(|| root.id());
+    eprintln!("recovered user {}, which certifies this node", holokeep::keys::peer_id(&user));
     Ok(())
 }
 
@@ -2854,6 +2865,13 @@ fn node_service(place: &holokeep::net::mesh::Place) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A user, by peer ID or CID: a key, or a name a first event gives.
+fn user_named(text: &str) -> anyhow::Result<Link> {
+    holokeep::keys::user_from_peer_id(text)
+        .or_else(|| text.parse::<Link>().ok().filter(holokeep::keys::is_user))
+        .with_context(|| format!("not a user, by peer ID or CID: {text}"))
+}
+
 /// A user's or machine's key, by peer ID or CID.
 fn key_named(text: &str) -> anyhow::Result<Link> {
     holokeep::keys::from_peer_id(text)
@@ -2927,7 +2945,8 @@ fn found_grants(place: &holokeep::net::mesh::Place, repo: &mut Catalog, root: &h
     use holokeep::grants::{MACHINE, USER};
     let members = holokeep::net::daemon::members(place)?;
     anyhow::ensure!(members.genesis()?.is_none(), "this mesh has grants already");
-    anyhow::ensure!(repo.user()?.as_ref() == Some(&root.id()), "the mesh's grants are founded by its owner's user");
+    let founder = repo.speaks_for(root)?;
+    anyhow::ensure!(repo.user()?.as_ref() == Some(&founder), "the mesh's grants are founded by its owner's user");
     let me = holokeep::net::mesh::node_key(&place.repo)?.public().to_peer_id();
     let mut machines = vec![peer_key(&me)?];
     for peer in members.list()?.into_keys() {
@@ -2948,7 +2967,7 @@ fn found_grants(place: &holokeep::net::mesh::Place, repo: &mut Catalog, root: &h
         anyhow::Ok(genesis)
     })?;
     members.set_genesis(&genesis)?;
-    eprintln!("who's in this mesh is kept as grants from now on, founded by {}", holokeep::keys::peer_id(&root.id()));
+    eprintln!("who's in this mesh is kept as grants from now on, founded by {}", holokeep::keys::peer_id(&founder));
     Ok(genesis)
 }
 
@@ -2985,8 +3004,9 @@ fn invite_grants(place: &holokeep::net::mesh::Place, uid: u32, root: &holokeep::
         if !state.holds(&machine, MACHINE) {
             owner.grant(&genesis, std::slice::from_ref(&machine), &[MACHINE.to_owned()], &[])?;
         }
-        if uid != owner.uid() && !state.holds(&root.id(), USER) {
-            owner.grant(&genesis, &[root.id()], &[USER.to_owned()], &[])?;
+        let user = owner.speaks_for(root)?;
+        if uid != owner.uid() && !state.holds(&user, USER) {
+            owner.grant(&genesis, &[user], &[USER.to_owned()], &[])?;
         }
         if !given.is_empty() {
             owner.grant_devices(root, &genesis, std::slice::from_ref(device), given, &[])?;
@@ -3040,11 +3060,11 @@ fn grant(place: &holokeep::net::mesh::Place, command: GrantCommand) -> anyhow::R
     match command {
         GrantCommand::Init => {},
         GrantCommand::Add { who, commands: given } => {
-            out!("{}", repo.grant(&genesis, &[key_named(&who)?], &commands(given)?, &[])?);
+            out!("{}", repo.grant(&genesis, &[user_named(&who)?], &commands(given)?, &[])?);
             reload(place)?;
         },
         GrantCommand::Rm { who, commands: taken } => {
-            out!("{}", repo.grant(&genesis, &[key_named(&who)?], &[], &commands(taken)?)?);
+            out!("{}", repo.grant(&genesis, &[user_named(&who)?], &[], &commands(taken)?)?);
             reload(place)?;
         },
         GrantCommand::Ls => {
@@ -3132,12 +3152,11 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::List => {
             let user = repo.user()?.context("this repo has no user: it makes one when it invites a node to its mesh")?;
             let sealed = if repo.seals()?.is_empty() { "\tno sealed root here" } else { "" };
-            let next = match repo.commitments()?.as_slice() {
-                [] => "\tno next key".to_owned(),
-                [next] => format!("\tnext {next}"),
-                more => format!("\tnext {}: committed more than once, so a copy of the root key has signed", more.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")),
-            };
-            out!("user\t{}{sealed}{next}", keys::peer_id(&user));
+            let named = repo.first()?.map_or_else(
+                || "\tnamed by its root key".to_owned(),
+                |first| format!("\troot {}\tnext {}", first.root().map(keys::peer_id).unwrap_or_default(), first.next()),
+            );
+            out!("user\t{}{sealed}{named}", keys::peer_id(&user));
             let me = repo.signer().map(Key::id);
             #[cfg(feature = "net")]
             let served = devices_served(dir, &repo, &user)?;
@@ -3203,11 +3222,12 @@ fn recovery(dir: &Path, repo: &mut Catalog, check: bool) -> anyhow::Result<()> {
         out!("opens");
         return Ok(());
     }
-    anyhow::ensure!(repo.commitments()?.is_empty(), "the root key has committed to the key to succeed it already: `hk device recovery --check` checks its code");
+    anyhow::ensure!(repo.first()?.is_none(), "the user's named by a first event already, committed to the key to succeed the root: `hk device recovery --check` checks its code");
     let root = root_key(repo, dir)?;
     let code = keys::recovery_code()?;
-    let next = repo.batch(|repo| repo.commit_next(&root, keys::recovery_secret(&code).as_bytes(), Cost::RECOMMENDED))?;
-    eprintln!("committed the root key to the key to succeed it, {next} by its hidden name, sealed under this recovery code:");
+    let user = repo.batch(|repo| repo.name_user(&root, keys::recovery_secret(&code).as_bytes(), Cost::RECOMMENDED))?;
+    eprintln!("named the user {} by a first event, in place of their root key, which speaks for them as before; the other machines take the name up once they hear", keys::peer_id(&user));
+    eprintln!("committed the root key to the key to succeed it, sealed under this recovery code:");
     out!("{}", *code);
     eprintln!("write it down and keep it off these machines: it's shown this once, can't be made again, and rotating the root takes it");
     Ok(())
@@ -3428,7 +3448,7 @@ fn share(dir: Option<&PathBuf>, repo: &Catalog, anchor: &Link, who: &str, comman
     let place = holokeep::net::mesh::Place::main(&repo_dir(dir.cloned())?);
     let genesis = holokeep::net::daemon::members(&place)?.genesis()?.context("the mesh has no grants: `hk node grant init` first")?;
     let commands = anchor_commands(commands)?;
-    let who = key_named(who)?;
+    let who = user_named(who)?;
     let cid = if give {
         repo.grant_on_until(&genesis, anchor, std::slice::from_ref(&who), &commands, &[], &[], until)?
     } else {
@@ -4414,7 +4434,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
     match command {
         AnchorCommand::New => out!("{}", repo.new_anchor()?),
         AnchorCommand::View { anchor, owner } => {
-            let view = holokeep::claim::view(&anchor, &key_named(&owner)?).with_context(|| format!("{anchor} isn't an anchor, or is a view already"))?;
+            let view = holokeep::claim::view(&anchor, &user_named(&owner)?).with_context(|| format!("{anchor} isn't an anchor, or is a view already"))?;
             out!("{view}");
         },
         #[cfg(feature = "net")]

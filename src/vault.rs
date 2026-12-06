@@ -688,7 +688,7 @@ mod tests {
         use crate::keys::Cost;
         let scratch = Scratch::new("vault-reseal");
         let mut repo = Catalog::open_repo(scratch.path()).expect("open");
-        let root = repo.found_user(b"pass", Cost::NONE).expect("user");
+        let root = repo.found_user(b"pass", Cost::NONE).expect("user").0;
         assert!(!reseal(&mut repo, scratch.path(), b"new", Cost::NONE).expect("reseal"), "nothing sealed, nothing sealed again");
         assert!(seal(&mut repo, scratch.path(), b"pass", Cost::NONE).expect("seal"));
         repo.batch(|repo| repo.change_passphrase(&root, b"new", Cost::NONE)).expect("change");
@@ -711,7 +711,7 @@ mod tests {
         use crate::keys::Cost;
         let scratch = Scratch::new("vault-recover");
         let mut repo = Catalog::open_repo(scratch.path()).expect("open");
-        let root = repo.found_user(b"pass", Cost::NONE).expect("user");
+        let root = repo.found_user(b"pass", Cost::NONE).expect("user").0;
         let block = raw(b"precious");
         repo.put_block(&block, CidVersion::V1).expect("put");
         let plain = AnyCid::V1(block.cid().clone());

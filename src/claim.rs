@@ -5,8 +5,8 @@
 //! retracts; and, for who may say so, `Sign`, a key's signature of a
 //! claim, and `Device`, which a user's root key signs to say a node's key
 //! acts for it (see `keys`). And `Lost`, a report that blocks couldn't be
-//! found; and `Next`, which a user's root key signs to name the key to
-//! succeed it; and `Grant`, which gives or takes away what users and machines
+//! found; and `User`, a user's first event, whose hash names them; and
+//! `Grant`, which gives or takes away what users and machines
 //! may do in a mesh (see `grants`). And `Same`, which says its targets
 //! are the same, read through a lens (see `same`). And `Public`, which
 //! says its targets and what they link to may be given to anyone who
@@ -124,24 +124,27 @@ pub struct Device {
     target: Vec<Link>,
 }
 
-/// "The target, a key's hidden name, is the one to succeed whoever signs
-/// this": from a root key, a commitment, as in KERI's pre-rotation.
+/// "The user this claim's hash names speaks first through the target, a
+/// key, and next through the key `next` hides": a user's first event, as
+/// KERI's inception, which the target signs.
 ///
-/// It's the key a rotation of the root must be signed by.
-/// The key's named by hash (see `keys::hidden`), which says what type it
-/// is once it's shown, and nothing before: a key no one's seen can't be
-/// worked out from what's seen of it, should its kind ever be broken that
-/// way, so a rotation can move to another kind of key.
-///
-/// Made once, as a root's first act or soon after: someone holding a copy
-/// of the root can sign a commitment of their own, but not before the one
-/// made already, and a commitment is never withdrawn, a tomb of it saying
-/// nothing. The key it names is sealed under a recovery code, kept off the
-/// user's machines, so the passphrase alone can't rotate.
+/// A user named this way, rather than by their root key, can't be passed as
+/// by someone holding a copy of the root: a first event of their own would
+/// hash to another name. The name is the claim's multihash under the
+/// `libp2p-key` codec (see `User::name`), as a key too long to inline is
+/// named, so it's written wherever a key would be. The key it speaks
+/// through is its *root*; a rotation, signed by the key `next` hides, will
+/// name the next. `next` is a key's hidden name (see `keys::hidden`): seen
+/// by no one till it's used, so no one can work its secret out from it,
+/// should its kind ever be broken that way, and a rotation can move to
+/// another kind. The key it hides is sealed under a recovery code kept off
+/// the user's machines, so the passphrase alone can't rotate. Never
+/// dissolved, as its name is its hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Next {
-    /// The one hidden name.
+pub struct User {
+    /// The one key.
     target: Vec<Link>,
+    next: Link,
 }
 
 /// "As of `at`, in seconds since the epoch, the targets couldn't be found."
@@ -266,7 +269,7 @@ pub enum Claim {
     Tomb(Tomb),
     Sign(Sign),
     Device(Device),
-    Next(Next),
+    User(User),
     Lost(Lost),
     Grant(Grant),
     Serve(Serve),
@@ -449,13 +452,25 @@ impl Device {
     pub fn target(&self) -> &[Link] { &self.target }
 }
 
-impl Next {
-    /// A commitment to a key by its hidden name, if it is one.
-    pub fn new(hidden: Link) -> Option<Self> {
-        crate::keys::is_hidden(&hidden).then(|| Self { target: vec![hidden] })
+impl User {
+    /// A user's first event: their first root key, and the hidden name of
+    /// the next, if they're that.
+    pub fn new(root: Link, next: Link) -> Option<Self> {
+        (crate::keys::is_key(&root) && crate::keys::is_hidden(&next)).then(|| Self { target: vec![root], next })
     }
 
     pub fn target(&self) -> &[Link] { &self.target }
+
+    /// The first root key.
+    pub fn root(&self) -> Option<&Link> { self.target.first() }
+
+    /// The hidden name of the key to succeed it.
+    pub const fn next(&self) -> &Link { &self.next }
+
+    /// The user it names: its multihash, as a key's name.
+    pub fn name(&self) -> Link {
+        crate::keys::user_name(&Claim::User(self.clone()).cid())
+    }
 }
 
 impl Serve {
@@ -669,6 +684,16 @@ impl Grant {
     /// When what it gives goes, if it does.
     pub const fn expires(&self) -> Option<u64> { self.until }
 
+    /// The grant as it's judged, each target, and what it's on, standing
+    /// for whoever `stands_for` says: a root key for the user whose first
+    /// event speaks through it.
+    #[must_use]
+    pub fn standing_for(&self, stands_for: impl Fn(&Link) -> Option<Link>) -> Self {
+        let target = set(self.target.iter().map(|target| stands_for(target).unwrap_or_else(|| target.clone())));
+        let on = self.on.as_ref().map(|on| stands_for(on).unwrap_or_else(|| on.clone()));
+        Self { target, on, ..self.clone() }
+    }
+
     /// Whether what it gives still holds at a time.
     pub fn lasts(&self, now: u64) -> bool {
         self.until.is_none_or(|until| now < until)
@@ -701,7 +726,7 @@ impl Claim {
             Self::Tomb(tomb) => tomb.target(),
             Self::Sign(sign) => sign.signs(),
             Self::Device(device) => device.target(),
-            Self::Next(next) => next.target(),
+            Self::User(user) => user.target(),
             Self::Lost(lost) => lost.target(),
             Self::Grant(grant) => grant.target(),
             Self::Serve(serve) => serve.target(),
@@ -720,7 +745,7 @@ impl Claim {
             Self::Tomb(_) => "tomb",
             Self::Sign(_) => "sign",
             Self::Device(_) => "device",
-            Self::Next(_) => "next",
+            Self::User(_) => "user",
             Self::Lost(_) => "lost",
             Self::Grant(_) => "grant",
             Self::Serve(_) => "serve",
@@ -762,7 +787,7 @@ impl Claim {
             Self::Tomb(_) => ("tomb", BTreeMap::new()),
             Self::Sign(sign) => return Ipld::Map(sign.fields()),
             Self::Device(_) => ("device", BTreeMap::new()),
-            Self::Next(_) => ("next", BTreeMap::new()),
+            Self::User(user) => ("user", BTreeMap::from([("next".to_owned(), Ipld::Link(user.next.clone()))])),
             Self::Lost(lost) => ("lost", BTreeMap::from([("at".to_owned(), Ipld::Integer(lost.at.into()))])),
             Self::Grant(grant) => {
                 let strings = |commands: &[String]| Ipld::List(commands.iter().cloned().map(Ipld::String).collect());
@@ -832,7 +857,7 @@ impl Claim {
     /// Whether the claim is dissolved: one target, and small enough to be
     /// its own CID.
     pub fn dissolves(&self) -> bool {
-        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
+        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_) | Self::User(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
     }
 
     /// The claim as a dag-cbor block: an identity block if it dissolves,
@@ -930,8 +955,8 @@ impl Claim {
                 Self::Sign(Sign::from_parts(target.clone(), by, u64::try_from(at).ok()?, prev, sig)?)
             },
             "device" => Self::Device(Device::new(target.clone())?),
-            "next" => match target.as_slice() {
-                [key] => Self::Next(Next::new(key.clone())?),
+            "user" => match (target.as_slice(), map.remove("next")) {
+                ([root], Some(Ipld::Link(next))) => Self::User(User::new(root.clone(), next)?),
                 _ => return None,
             },
             "grant" => Self::Grant(parse_grant(&mut map, target.clone())?),
@@ -1194,19 +1219,20 @@ mod tests {
     }
 
     #[test]
-    fn a_next_claim_names_one_hidden_key_and_dissolves() {
-        let key = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
-        assert!(Next::new(cid(b"not a key")).is_none());
-        assert!(Next::new(crate::keys::Key::generate().expect("key").id()).is_none(), "a key shown is no commitment");
-        let next = Claim::Next(Next::new(key.clone()).expect("next"));
-        assert_eq!(Claim::parse(next.block().data()).as_ref(), Some(&next));
-        assert!(next.dissolves(), "small enough");
-        // Two keys are no commitment
-        let other = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
-        let mut two = set([key, other]);
-        two.sort_by_key(Link::to_bytes);
-        let two = BTreeMap::from([("claim".to_owned(), Ipld::String("next".into())), ("target".to_owned(), links(&two))]);
-        assert!(Claim::parse(&dagcbor::to_vec(&Ipld::Map(two)).expect("encode")).is_none());
+    fn a_user_claim_names_a_root_and_a_hidden_next_and_is_never_dissolved() {
+        let (root, next) = (crate::keys::Key::generate().expect("key").id(), crate::keys::Key::generate().expect("key").id());
+        let hidden = crate::keys::hidden(&next).expect("hidden");
+        assert!(User::new(root.clone(), next).is_none(), "the next key shown is no commitment");
+        assert!(User::new(hidden.clone(), hidden.clone()).is_none(), "a root's a key");
+        let user = User::new(root.clone(), hidden.clone()).expect("user");
+        let claim = Claim::User(user.clone());
+        assert_eq!(Claim::parse(claim.block().data()).as_ref(), Some(&claim));
+        assert!(!claim.dissolves());
+        // Named by its hash, as a key too long to inline is
+        let name = user.name();
+        assert_eq!(name.multihash(), claim.cid().multihash());
+        assert!(!crate::keys::is_key(&name) && name != root);
+        assert_ne!(User::new(crate::keys::Key::generate().expect("key").id(), hidden).expect("user").name(), name, "another root, another name");
     }
 
     #[test]

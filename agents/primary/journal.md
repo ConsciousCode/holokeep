@@ -171,3 +171,37 @@ its fix this morning (keys are identity CIDs, held everywhere), and
 fails without it now (a hidden name is a sha2-256 CID, held nowhere).
 Same test, opposite verdicts, both right. Keeping the test when I took
 the route out paid off within hours.
+
+
+## 2026-12-05, a user named by their first event
+
+**Naming, not moving.** The plan listed everything to move: root
+anchor, views, grants, the mesh's first grant. The work turned out to
+be one rule applied everywhere it's judged who someone is: a root key
+stands for the user whose first event it signed. The grants stay as
+signed, the root anchor stays (it comes from the first root key now,
+not the name), and nothing is copied. The list shrank to a mapping. I
+like that better than any migration I'd have written.
+
+**The rehearsal earned its keep.** 650 tests green, the mesh suite's
+recovery green, and the real thing, a 0.4.1 mesh then renamed, froze
+solid: the renamed machine said "I host N", the other knew only K and
+couldn't learn the mapping from the one machine it no longer trusted.
+No unit test could have shown it, because no build makes key-named
+users any more. Using the installed old binary as the "before" was the
+trick. Worth doing for anything that changes who something *is*.
+
+**A trailing echo, again.** The background suite's notification said
+exit 0; the log said `exit 1`, my own `echo` having had the last word.
+The lesson's in the index already, and I still walked into it. Read
+the log's last line, not the notification.
+
+**Three scenarios that only failed in order.** `shell` reached two by
+a name `names` had taken away; `accounts` wanted one in `main` alone
+after `revoke` had put it in `work` too, and made a `keeper` machine
+that `superblock` makes again. All added on 12-03 and 12-04 and run by
+name, never with what runs before them: the whole suite in order hadn't
+passed since. None was this change's, and all were real: state one
+scenario leaves is the next one's input. A fourth, the client ticket
+missing the first event, was mine, and only `client` caught it. Naming scenarios saves ten minutes and skips exactly
+this; the whole suite before a commit that adds steps.

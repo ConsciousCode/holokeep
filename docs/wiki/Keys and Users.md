@@ -16,15 +16,27 @@ mode 0600 (readable only by its owner).
 ## Devices and users
 
 - A **device** is a node's key.
-- A **user** is a *root key*. The root key signs only certificates. A
-  certificate is a `device` [[Claims|claim]] that names device keys: signed
-  by the root key, it says those devices act for the user. To revoke a
-  device, the root key signs a `tomb` (retraction) of that claim.
+- A **user** speaks through a *root key*, and is named by their **first
+  event**: a `user` [[Claims|claim]] the root key signs, naming the root and
+  committing it to the key to succeed it (see [[#Root key rotation]]). The
+  user's name is the sha2-256 of that claim, under the `libp2p-key` codec, so
+  it reads like an RSA peer ID (`Qm…`). Users made before 0.5.0 were named by
+  the root key itself, until they're named by a first event once (see [[#A
+  user named by their first event]]).
+- The root key signs only certificates, and the user's first event. A
+  certificate is a `device` claim that names device keys: signed by the root
+  key, it says those devices act for the user. To revoke a device, the root
+  key signs a `tomb` (retraction) of that claim.
 - Devices sign everything else.
 
+Wherever it's judged who signed or what was granted, a root key stands for the
+user whose first event it signed: a grant naming the root key, or signed by
+it, is the user's.
+
 A repo has no user until it creates a mesh (a group of machines that share
-data). The first `hk node invite` generates the root key, which then
-certifies both this device and the one joining. Before that point, claims
+data). The first `hk node invite` generates the root key, signs the user's
+first event with it, prints the recovery code once (on stderr, as the ticket
+is stdout), and certifies both this device and the one joining. Before that point, claims
 are accepted on trust. The node signs them anyway, so that they count (take
 effect) once the user certifies the device. Joining meshes or merging them
 consists of certifying devices; nothing has to be signed again.
@@ -158,26 +170,27 @@ has. That needs a new root key (see [[#Root key rotation]]).
 
 ## Root key rotation
 
-The commitment and recovery code below are implemented; the identifier change
-and rotating are not yet.
+The commitment, the recovery code and naming a user by their first event are
+implemented; rotating is not yet.
 
 ### The next key
 
-`hk device recovery` asks for the passphrase, then:
+When a user is made, or named by their first event (below):
 
-1. Makes a new key, the one to succeed the root.
-2. Seals it under a new **recovery code**, not the passphrase, so knowing the
-   passphrase isn't enough to rotate. The code is 160 random bits, written as
-   32 letters and digits in eight groups of four (case, spaces and dashes
+1. A new key is made, the one to succeed the root.
+2. It's sealed under a new **recovery code**, not the passphrase, so knowing
+   the passphrase isn't enough to rotate. The code is 160 random bits, written
+   as 32 letters and digits in eight groups of four (case, spaces and dashes
    don't matter when it's typed back). The sealed block says `what: "next"`,
    and is kept as the sealed root is: revoking a device keeps it if only that
    device did.
-3. Commits the root to the new key: a `next` claim naming it by its **hidden
-   name**, which the root key signs (see [[Claims]]). Every member wants a
-   `next` claim when it hears of one, whatever it holds, and tickets and
-   `hk dag export --sealed-root` bring the commitment and the sealed key along.
-4. Prints the code once, on stdout. It's to be written down and kept off the
-   user's machines.
+3. The root is committed to the new key: the user's first event, a `user`
+   claim, names it by its **hidden name** (see [[Claims]]). The claim targets
+   the root key, which every member can link to, so it reaches every member,
+   and tickets and `hk dag export --sealed-root` bring it and the sealed key
+   along.
+4. The code is printed once. It's to be written down and kept off the user's
+   machines.
 
 A key's hidden name is the sha2-256 of its public key, protobuf-encoded as
 libp2p encodes it, under the `libp2p-key` codec: the form libp2p gives RSA
@@ -188,39 +201,47 @@ used: should a kind of key ever be broken so that its secret can be worked out
 from its public key, a key no one has seen can't be, and a rotation can move
 to another kind (KERI commits to a digest for the same reason).
 
-It's done once. A second commitment is refused, and a tomb of one says
-nothing: if a root could change its commitment, so could a copy of it. So a
-lost code can't be replaced short of rotating, which needs it. `hk device
-recovery --check` asks for the code (or takes `HK_RECOVERY_CODE`) and says
-whether it opens the key committed to, without saying which key, changing
-nothing. `hk device list` shows the hidden name on the user's line, and warns
-if the root has committed more than once.
+It's done once. A lost code can't be replaced short of rotating, which needs
+it. `hk device recovery --check` asks for the code (or takes
+`HK_RECOVERY_CODE`) and says whether it opens the key committed to, without
+saying which key, changing nothing. `hk device list` shows, on the user's
+line, the root key and the next key's hidden name.
 
-### A user named by their first event (planned)
+### A user named by their first event
 
-A user is named by their root key today. That leaves a gap: someone with a
-copy of the root can't commit after the real commitment on the same chain of
-signs, but they can fork the chain from before it and commit to a key of their
-own, under the same name. KERI closes it by naming an identity by the hash of
-its first event, the *inception*, which holds the first key and the
-commitment to the next. A rival inception hashes to another name, so it's
-another identity, not a rival for this one. Then only the key committed to can
-rotate, a rotation names the last old signature it trusts, and no witnesses are
-needed. Witnesses were weighed and set aside: with two or three machines, a
-stolen one is a third of them, and counting machines invites making more.
+Naming a user by their root key left a gap: someone with a copy of the root
+could fork the chain of signs from before a commitment and commit to a key of
+their own, under the same name. KERI closes it by naming an identity by the
+hash of its first event, the *inception*, which holds the first key and the
+commitment to the next. A rival first event hashes to another name, so it's
+another user, not a rival for this one. Then only the key committed to can
+rotate, and no witnesses are needed. Witnesses were weighed and set aside:
+with two or three machines, a stolen one is a third of them, and counting
+machines invites making more.
 
-The user's first key stays their current one, signing the inception, so device
-certificates and everything devices signed keep counting. What's named by the
-user's key moves to the new name, in a one-time migration made while holokeep
-has only one user:
+`hk device recovery`, for a user named by their root key, asks for the
+passphrase and names them by a first event, once: it makes the next key and
+the code as above, signs the first event with the root, and renames each
+account here of that user. Nothing is signed again, and nothing moves:
 
-- the root anchor, derived from the user's name: a new one, set to what the old
-  one is, as a repo's first user does;
-- views of anchors, each an anchor of the anchor and its owner: new views, set
-  to what the old ones are;
-- grants naming the user, including a mesh's first grant, which names the mesh;
-- `for` in sets and serve claims, accounts, superblocks, and what tickets and
-  backups carry.
+- The root key speaks for the user as before, so device certificates, and
+  everything devices signed, keep counting.
+- Grants naming the root key, the mesh's first grant among them, are judged
+  as naming the user, and those it signed as signed by the user.
+- The root anchor comes from the user's first root key, not their name, so
+  it's the same anchor, with what it had.
+- A `[[user]]` entry in `config.toml` naming the root key names the user.
+- Each machine of the mesh takes the name up for its own accounts of the user
+  once the first event reaches it, at its next announce. Till then, a machine
+  of a named user tells members it hosts them by their root key too, so those
+  yet to hear can place it.
+
+If a root key has signed two first events, a copy of it is at work: neither
+is taken up, and the key stands for no user's name.
+
+Views of anchors are named by their owner, so a view another user was given
+under the root key's name isn't carried over to the new one; holokeep had
+one user when this was made, with none.
 
 ### Rotating (planned)
 
@@ -286,7 +307,7 @@ Besides the host's users, a repo has internal accounts:
 
 ### Who a user is on each machine
 
-A mesh user, identified by its root key (or by its device key before it's in a mesh),
+A mesh user, identified by their name (or by their device key before they're in a mesh),
 acts on each machine as one of that machine's users. Each machine decides this for
 itself, so the same person can be `alice` on one machine and `al` on another:
 
@@ -328,7 +349,7 @@ each other's processes.
 device to invite it. It needs the user's sealed root key to be in the repo,
 for example brought in by `hk dag export --sealed-root`. The command tries
 the passphrase on each user's sealed root found in the repo, signs a
-certificate for this device, and joins that user. It refuses if the repo
+certificate for this device, and joins the user the root speaks for. It refuses if the repo
 already has a different user. The user's other devices remain certified,
 because a lost device can't report itself lost: revoke those yourself with
 `hk device revoke`.
@@ -381,4 +402,4 @@ signed data that's shared (see [[Mesh#Users sharing a mesh]]). Which keys a
 claim counts under is still determined only by the users of the local
 accounts.
 
-Source: `src/keys.rs`, `src/claim.rs` (`Sign`), `src/account.rs`, `src/store/claims.rs`, `src/vault.rs` (`vault_of`, `FRIENDS`), `src/runas.rs`, `src/main.rs` (`accounts`, `runs_as`).
+Source: `src/keys.rs`, `src/claim.rs` (`Sign`, `User`), `src/account.rs`, `src/store/claims.rs`, `src/vault.rs` (`vault_of`, `FRIENDS`), `src/runas.rs`, `src/main.rs` (`accounts`, `runs_as`).

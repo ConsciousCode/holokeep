@@ -2373,7 +2373,7 @@ mod tests {
         save(&soup, &anchor, "page", b"mine");
         // Another device of the user's sets it, as this hasn't
         let mut catalog = Catalog::open_repo(&repo).expect("catalog");
-        let root = catalog.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+        let root = catalog.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
         let other = crate::keys::Key::generate().expect("key");
         catalog.certify(&root, &other.id()).expect("certify");
         let (head, _, at) = catalog.anchor_heads(&anchor).expect("heads").pop().expect("head");
@@ -3288,8 +3288,9 @@ mod tests {
         let scratch = Scratch::new("mount-view");
         let repo = scratch.path().join("repo");
         let mut catalog = Catalog::open_repo(&repo).expect("catalog");
-        let root = catalog.found_user(b"pass", crate::keys::Cost::NONE).expect("found");
+        let root = catalog.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
         let genesis = catalog.found_grants(&root).expect("found");
+        let user = catalog.user().expect("user").expect("a user");
         let bob = catalog.uid().wrapping_add(1);
         let (bobs, bob_root) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key"));
         catalog.certify(&bob_root, &bobs.id()).expect("certify");
@@ -3324,7 +3325,7 @@ mod tests {
             catalog.act_for(bob, key.clone())?;
             Ok(catalog)
         }), None).writable(repo.join("work"));
-        let view = crate::claim::view(&outer, &root.id()).expect("view");
+        let view = crate::claim::view(&outer, &user).expect("view");
         assert_eq!(read(&soup, &format!("anchors/{view}/a")), b"first");
         assert_eq!(read(&soup, &format!("anchors/{view}/in/deep")), b"down", "a mount point in their view is to their view");
         assert_eq!(ino(&soup, &format!("anchors/{outer}/a")).err(), Some(Errno::ENOENT), "bob's own view of it is nothing");

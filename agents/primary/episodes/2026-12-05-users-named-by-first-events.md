@@ -1,0 +1,60 @@
+---
+name: 2026-12-05-users-named-by-first-events
+description: "the recovery code and next-key commitment (0.4.0), hidden by sha2-256, Amino keeping its peers (0.4.1), and a user named by their first event, with the one-time naming of older users (0.5.0)"
+kind: episode
+date: 2026-12-05
+metadata:
+  type: project
+---
+
+Session `b6ebcb71-b473-4354-9509-33398b151b0d` (continued after
+compaction; its start is in [[2026-12-01-trim-scans]]).
+
+**Done.**
+- 0.4.0: `hk device recovery`, committing the root once to a next key
+  sealed under a recovery code. SCHEMA 18, with a fixture.
+- 0.4.1: the commitment by the next key's hidden name (sha2-256 of its
+  protobuf public key), and the sealed block bound to that name. Amino
+  keeps its routing-table peers in `amino-peers` and joins by bootstrap
+  peers only while fewer than 20 are kept; RSA and ECDSA peers are never
+  kept ([[bootstrap-peers-to-join-only]]). Checked live on the DHT.
+- 0.5.0: a user named by their first event, a `user` claim carrying the
+  commitment ([[user-named-by-inception]]). SCHEMA 19, with a fixture.
+  - The first invite names the user so, printing the code.
+  - `hk device recovery` names a key-named user once.
+  - Each machine takes the name up at its announce tick.
+  - Root keys stand for their user in authorization, grants (founder,
+    targets, signers), `[[user]]` entries and hosts, so nothing moved.
+    The root anchor comes from the first root key.
+  - Client tickets bring the first event.
+  - Mesh tests: fixed three ordering bugs left from 12-03 and 12-04
+    (`shell`, `accounts` twice).
+
+**Surprised.**
+- The rehearsal on two throwaway nodes, meshed on the installed 0.4.1
+  and then renamed, froze: neither side could place the other's user
+  ([[a-new-name-no-member-could-place]]). The unit tests and the mesh
+  suite couldn't show it, since no build makes key-named users now.
+- The whole mesh suite in order hadn't passed since 12-03
+  ([[scenarios-run-by-name-hid-their-order]]).
+- A background run's notification said exit 0 while its log said 1:
+  my trailing `echo` again.
+
+**Left open.**
+- `lost` flakes in the full suite, on 0.4.1 as on 0.5.0: two and three
+  take copies of a block one means to hold alone. In state.md.
+- Rotation itself.
+- Views another user was given under a root key's name aren't carried
+  to the new name (none exist).
+- The user still has to install 0.5.0 everywhere and run `hk device
+  recovery` once on ender.
+
+**User decisions.**
+- "Let's do that first" (the commitment before roles).
+- On witnesses: "it would tie us to the possibility of sybil attacks just
+  to avoid a single migration ... and it wouldn't work well for meshes
+  with only a few computers".
+- "1. yes 2. migration 3. yes".
+- On RSA peers: "we can't realistically drop rsa ... maybe a trust
+  penalty?"
+- "All systems go, godspeed".

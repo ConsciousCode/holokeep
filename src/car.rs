@@ -341,7 +341,8 @@ pub fn export_with_claims(catalog: &crate::store::Catalog, root: &Link, with: Wi
     }
     let mut about: Vec<Link> = blocks.iter().chain(&unreadable).chain(&seal_cids).cloned().collect();
     if sealed_root {
-        about.extend(catalog.commitments().map_err(io::Error::other)?);
+        // And the user's first event, about their root key
+        about.extend(catalog.root_keys().map_err(io::Error::other)?);
     }
     let claims = catalog.claims_on(&keys_of(&about)?).map_err(io::Error::other)?;
     let mut written = 0u64;
