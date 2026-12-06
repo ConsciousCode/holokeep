@@ -354,6 +354,24 @@ mod tests {
     }
 
     #[test]
+    fn what_an_overlay_names_by_a_mark_is_held_till_committed() {
+        use crate::block::Block;
+        use crate::cid::{CidRef as _, CidVersion, Cidv1Spec};
+        let scratch = crate::testutil::Scratch::new("collect-mark");
+        let catalog = Catalog::open_repo(scratch.path()).expect("open");
+        let leaf = Block::hash(Cidv1Spec::default(), b"moved in from another anchor".as_slice().into());
+        catalog.put_block(&leaf, CidVersion::V1).expect("put");
+        let key = leaf.cid().multihash();
+        assert!(unreferenced(&catalog, key).expect("judge"), "nothing keeps it");
+        let anchor = catalog.new_anchor().expect("anchor");
+        let path = std::path::Path::new("moved");
+        catalog.set_overlay_mark(&anchor, path, &Some((leaf.cid().clone().into(), 30))).expect("mark");
+        assert!(!unreferenced(&catalog, key).expect("judge"), "named by a mark, it's held");
+        catalog.set_overlay_mark(&anchor, path, &None).expect("gone");
+        assert!(unreferenced(&catalog, key).expect("judge"), "a mark that it's gone holds nothing");
+    }
+
+    #[test]
     fn a_member_keeps_a_tomb_while_it_holds_what_the_tomb_retracts() {
         use crate::block::Block;
         use crate::cid::{CidRef as _, CidVersion, Cidv1Spec};

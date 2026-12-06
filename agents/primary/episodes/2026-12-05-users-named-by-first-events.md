@@ -69,3 +69,22 @@ commit "Mount: hard links as a second name for what a file is now,
 0.5.1". The unit test failed with the fill taken out, so it guards the
 holes a partial file would leave. User: "Yes go ahead and build that,
 maybe then we can worry about hardlinking anchors".
+
+## After: moves between anchors, 0.5.2 and 0.5.3
+
+The user's principle: no faking mutability; a hard link to a file in a
+UnixFS object links to that immutable object, promote to an anchor to
+share writes. Checked their question: EXDEV was our own choice, not
+separate devices (one `st_dev` for the whole mount). 0.5.2 moved mount
+points between anchors as links (`mv` had copied the anchor and emptied
+it) and refused renames over a mount point, a pre-existing bug the new
+test found. 0.5.3 moves anything between anchors as a rename (by mark,
+or the work file moved with `moved_in_place`), hard links across
+anchors, and overlay marks counted as references for collection.
+
+Surprised: the first test of `moved_in_place` passed with it removed,
+since the target's commit imports the file in place again; only a write
+before that commit shows it. The full suite failed `fork_merge`: my
+`edits` steps throttled the wiki's commits. Moved them to anchors of
+their own and added it to the lesson
+scenarios-run-by-name-hid-their-order.

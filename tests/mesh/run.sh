@@ -305,23 +305,33 @@ scenario_edits() {
     sh_on two '! test -e /soup/wiki/turns.md' || fail "one brought it back"
     sh_on one '! test -e /soup/wiki/turns.md' || fail "one still shows it"
     # Hard links moved in, as mv and cp -a keep them, are two names for
-    # what the file was, each written on its own after
-    sh_on one 'mkdir -p /tmp/linked/logs && echo log > /tmp/linked/logs/HEAD && ln /tmp/linked/logs/HEAD /tmp/linked/main && mv /tmp/linked /soup/wiki/' || fail "one couldn't move hard links in"
+    # what the file was, each written on its own after. In an anchor of
+    # their own: writing often to the wiki would slow its commits for what
+    # follows
+    local mounted
+    sh_on one 'mkdir /soup/links && mkdir -p /tmp/linked/logs && echo log > /tmp/linked/logs/HEAD && ln /tmp/linked/logs/HEAD /tmp/linked/main && mv /tmp/linked /soup/links/' || fail "one couldn't move hard links in"
     sh_on one '! test -e /tmp/linked' || fail "mv left what it moved behind"
-    wait_for "two to read both names" holds two /soup/wiki/linked/main log
-    holds two /soup/wiki/linked/logs/HEAD log || fail "two lost the first name"
-    sh_on one 'echo more >> /soup/wiki/linked/main && cp -a /soup/wiki/linked /soup/wiki/copied' || fail "one couldn't cp -a hard links"
-    holds one /soup/wiki/linked/logs/HEAD log || fail "a write to one name showed through the other"
+    wait_for "two to read both names" holds two /soup/links/linked/main log
+    holds two /soup/links/linked/logs/HEAD log || fail "two lost the first name"
+    sh_on one 'echo more >> /soup/links/linked/main && cp -a /soup/links/linked /soup/links/copied' || fail "one couldn't cp -a hard links"
+    holds one /soup/links/linked/logs/HEAD log || fail "a write to one name showed through the other"
     # A mount point mv'd into another anchor is its link moving, not the
     # anchor copied and emptied
-    local mounted
-    sh_on one 'mkdir /soup/moving && echo moved > /soup/moving/f && mkdir /soup/wiki/into'
+    sh_on one 'mkdir /soup/moving && echo moved > /soup/moving/f && mkdir /soup/links/into'
     wait_for "one's new mount point to be committed" sh_on one "hk fs stat /soup/moving | grep -q '^mounts	'"
     mounted=$(sh_on one 'hk fs stat /soup/moving' | sed -n 's/^mounts\t//p')
-    sh_on one 'mv /soup/moving /soup/wiki/into/' || fail "one couldn't mv a mount point into another anchor"
-    wait_for "the moved mount point to name the same anchor" sh_on one "hk fs stat /soup/wiki/into/moving | grep -qx 'mounts	$mounted'"
+    sh_on one 'mv /soup/moving /soup/links/into/' || fail "one couldn't mv a mount point into another anchor"
+    wait_for "the moved mount point to name the same anchor" sh_on one "hk fs stat /soup/links/into/moving | grep -qx 'mounts	$mounted'"
     holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied"
-    wait_for "two to read through the moved mount point" holds two /soup/wiki/into/moving/f moved
+    wait_for "two to read through the moved mount point" holds two /soup/links/into/moving/f moved
+    # So is one in a directory mv'd between anchors, and a hard link
+    # between them names what the file is
+    sh_on one 'mkdir /soup/shelf && mv /soup/links/into /soup/shelf/ && ln /soup/links/linked/main /soup/shelf/main' || fail "one couldn't mv a directory or hard link into another anchor"
+    sh_on one '! test -e /soup/links/into' || fail "mv left the directory behind"
+    wait_for "the mount point mv'd in a directory to name the same anchor" sh_on one "hk fs stat /soup/shelf/into/moving | grep -qx 'mounts	$mounted'"
+    holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied, moved in a directory"
+    wait_for "two to read what was moved and linked" holds two /soup/shelf/into/moving/f moved
+    holds two /soup/shelf/main "$(printf 'log\nmore')" || fail "two didn't read the hard link between anchors"
 }
 
 # Where a block's copies are: here and on the other member, asked or as

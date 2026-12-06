@@ -151,9 +151,10 @@ impl Inodes {
         }
     }
 
-    /// A path of an anchor renamed: the inodes of it and what's under it
-    /// are where they moved to, as the kernel takes them to be.
-    fn renamed(&mut self, anchor: &Link, from: &Path, to: &Path) {
+    /// A path of an anchor renamed, to a path of the same anchor or
+    /// another: the inodes of it and what's under it are where they moved
+    /// to, as the kernel takes them to be.
+    fn renamed(&mut self, anchor: &Link, from: &Path, (other, to): (&Link, &Path)) {
         for (index, inode) in self.all.iter_mut().enumerate() {
             let Inode::Path(at, rel, via) = &*inode else {
                 continue;
@@ -168,7 +169,7 @@ impl Inodes {
             if self.by_key.get(&Self::key(inode)) != Some(&u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1)) {
                 continue;
             }
-            let moved = Inode::Path(at.clone(), if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) }, via.clone());
+            let moved = Inode::Path(other.clone(), if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) }, via.clone());
             self.by_key.remove(&Self::key(inode));
             self.by_key.insert(Self::key(&moved), u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1));
             *inode = moved;
@@ -3185,20 +3186,16 @@ mod tests {
         let projects = soup.mkdir(ROOT, OsStr::new("projects")).expect("mkdir").ino.0;
         soup.mkdir(projects, OsStr::new("full")).expect("mkdir");
         soup.create(ino(&soup, "projects/full").expect("full").ino.0, OsStr::new("f")).expect("create");
-        let (_, fh) = soup.create(ROOT, OsStr::new("notes")).expect("create");
-        soup.release(fh);
         soup.commit();
         let made: Link = String::from_utf8(soup.link(soup.resolve_kept(ROOT, OsStr::new("wiki")).expect("link").ino.0).expect("readlink")).expect("utf-8")
             .strip_prefix("/mnt/soup/anchors/").expect("to an anchor").parse().expect("anchor");
         let was = value(&repo, &made);
 
-        // What would be lost, or would lose it, is refused, and what isn't
-        // a mount point is copied by mv as before
+        // What would be lost, or would lose it, is refused
         assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), projects, OsStr::new("full"), false).err(), Some(Errno::ENOTEMPTY));
         assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), ROOT, OsStr::new("projects"), false).err(), Some(Errno::ENOTEMPTY), "nor another mount point");
         assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), projects, OsStr::new("full"), true).err(), Some(Errno::EEXIST));
         assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), wiki.ino.0, OsStr::new("self"), false).err(), Some(Errno::EINVAL), "into itself");
-        assert_eq!(soup.rename(ROOT, OsStr::new("notes"), projects, OsStr::new("notes"), false).err(), Some(Errno::EXDEV));
 
         // The link moves, and the anchor it names is as it was
         soup.mkdir(projects, OsStr::new("empty")).expect("mkdir");
@@ -3211,7 +3208,70 @@ mod tests {
         let moved = elsewhere.resolve_kept(ino(&elsewhere, "projects").expect("projects").ino.0, OsStr::new("empty")).expect("link");
         assert_eq!(elsewhere.link(moved.ino.0).expect("readlink"), format!("/elsewhere/anchors/{made}").into_bytes(), "kept as a link to it");
         assert_eq!(read(&elsewhere, "projects/empty/page.md"), b"page");
-        assert_eq!(names(&elsewhere, ""), ["cid", "anchors", "tags", "machines", "notes", "projects"]);
+        assert_eq!(names(&elsewhere, ""), ["cid", "anchors", "tags", "machines", "projects"]);
+    }
+
+    #[test]
+    fn whats_moved_or_linked_to_another_anchor_goes_by_block_or_whole() {
+        let scratch = Scratch::new("mount-graft");
+        let (soup, imported, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        let work = scratch.path().join("repo/work");
+        // An anchor as imported, only what it had, mounted beside two of the mount's own
+        soup.symlink(ROOT, OsStr::new("old"), Path::new(&format!("/mnt/soup/anchors/{imported}"))).expect("symlink");
+        let wiki = soup.mkdir(ROOT, OsStr::new("wiki")).expect("mkdir").ino.0;
+        // Big enough to be what backs its blocks, imported in place
+        let big_page = vec![7u8; 300_000];
+        let (_, fh) = soup.create(wiki, OsStr::new("page.md")).expect("create");
+        soup.write(fh, 0, &big_page).expect("write");
+        soup.release(fh);
+        soup.mkdir(wiki, OsStr::new("sub")).expect("mkdir");
+        soup.symlink(ino(&soup, "wiki/sub").expect("sub").ino.0, OsStr::new("m"), Path::new(&format!("/mnt/soup/anchors/{imported}"))).expect("symlink");
+        let projects = soup.mkdir(ROOT, OsStr::new("projects")).expect("mkdir").ino.0;
+        soup.commit();
+        let made: Link = String::from_utf8(soup.link(soup.resolve_kept(ROOT, OsStr::new("wiki")).expect("link").ino.0).expect("readlink")).expect("utf-8")
+            .strip_prefix("/mnt/soup/anchors/").expect("to an anchor").parse().expect("anchor");
+        let (was, imported_was) = (value(&repo, &made), value(&repo, &imported));
+        let old = ino(&soup, "old").expect("old").ino.0;
+
+        // What an anchor had goes by its block, copying nothing
+        soup.rename(old, OsStr::new("dir"), projects, OsStr::new("dir"), false).expect("rename");
+        assert_eq!(read(&soup, "projects/dir/deep/c"), b"sea");
+        assert_eq!(ino(&soup, "old/dir").err(), Some(Errno::ENOENT));
+        let projects_anchor = |soup: &Soup| match soup.inode(projects).expect("inode") { Inode::Path(anchor, ..) => anchor, _ => panic!("an anchor") };
+        assert!(!work.join(projects_anchor(&soup).to_string()).join("dir").exists(), "by a mark alone");
+        // What's in a work directory moves there, and what it was committed as stays whole
+        let on_disk = |anchor: &Link| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(work.join(anchor.to_string()).join("page.md")).expect("page"));
+        let page = on_disk(&made);
+        soup.rename(wiki, OsStr::new("page.md"), projects, OsStr::new("page.md"), false).expect("rename");
+        assert_eq!(on_disk(&projects_anchor(&soup)), page, "moved, not copied");
+        // Written to before it's committed where it's gone, what it was is kept first
+        let fh = soup.open(ino(&soup, "projects/page.md").expect("page").ino.0, true, false).expect("open");
+        soup.write(fh, 0, b"P").expect("write");
+        soup.release(fh);
+        let mut changed_page = big_page.clone();
+        changed_page.splice(..1, *b"P");
+        // A directory with a mount point in it, the mount point a link still
+        soup.rename(wiki, OsStr::new("sub"), projects, OsStr::new("sub"), false).expect("rename");
+        assert_eq!(read(&soup, "projects/sub/m/a"), b"first");
+        // What's open to write isn't moved from under what's writing it
+        let fh = soup.open(ino(&soup, "old/a").expect("a").ino.0, true, false).expect("open");
+        assert_eq!(soup.rename(old, OsStr::new("a"), projects, OsStr::new("a"), false).err(), Some(Errno::EXDEV));
+        soup.release(fh);
+        // A hard link to another anchor names what the file is now
+        soup.hard_link(ino(&soup, "old/a").expect("a").ino.0, projects, OsStr::new("a")).expect("link");
+        soup.commit();
+
+        assert_eq!(value(&repo, &imported), expect_tree(&scratch, &[("a", b"first"), ("big", &vec![3u8; 3_000_000])]));
+        assert!(names(&soup, "wiki").is_empty());
+        assert_eq!(names(&soup, "projects"), ["a", "dir", "page.md", "sub"]);
+        assert_eq!(read(&soup, "projects/page.md"), changed_page);
+        assert_eq!(read(&soup, "projects/a"), b"first");
+        assert_eq!(read(&soup, &format!("cid/{was}/page.md")), big_page, "the wiki's history whole");
+        let link = soup.resolve_kept(ino(&soup, "projects/sub").expect("sub").ino.0, OsStr::new("m")).expect("link");
+        assert_eq!(soup.link(link.ino.0).expect("readlink"), format!("/mnt/soup/anchors/{imported}").into_bytes(), "a mount point still");
+        assert_ne!(value(&repo, &imported), imported_was, "only what was moved from it gone");
+        assert_eq!(read(&soup, &format!("cid/{imported_was}/dir/b")), b"bee");
     }
 
     #[test]

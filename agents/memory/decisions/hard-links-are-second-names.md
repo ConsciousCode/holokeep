@@ -1,6 +1,6 @@
 ---
 name: hard-links-are-second-names
-description: "a hard link in the mount is a second name for what a file is now (its block by a mark, or a copy in the work directory), not a shared inode: later writes don't show through the other name, each counts one link; mount points move between anchors as links"
+description: "a hard link in the mount is a second name for what a file is now (its block by a mark, or a copy in the work directory), not a shared inode: later writes don't show through the other name, each counts one link; moves between anchors are renames, by block or moved work file"
 kind: decision
 date: 2026-12-05
 status: accepted
@@ -42,9 +42,14 @@ as a rename yet, so `mv` copies. 0.5.2 moves a mount point between
 anchors as its link: before, `mv` copied the anchor's tree and then
 emptied the anchor, as `rm -r` would.
 
-**Open.** Files and directories moved between anchors by CID, and hard
-links across anchors the same way; first, a pending mark should hold
-its block till it's committed, as nothing does now.
+0.5.3 moves anything between anchors as a rename (`rename_between`,
+`graft`): what the anchor had with nothing changed under it by a mark,
+work files moved into the other work directory with `moved_in_place`
+(they still back what they were committed as), directories entry by
+entry; open-to-write is `EXDEV`, so `mv` copies. Hard links cross
+anchors the same way, copying work files. Overlay marks count as
+references for collection, so a block named from another anchor is
+held till committed.
 
 **Guard.** The unit test `a_hard_link_is_a_second_name_for_what_a_file_is_now`
 (fails without the fill) and the mesh scenario `edits` (`mv` and

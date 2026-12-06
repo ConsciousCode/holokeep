@@ -61,13 +61,11 @@ Behaviour at a mount point:
   filesystem) unless they've also allowed this user to write it, in which case what's
   written is set for their view. A mount point inside the view refers to *their* view
   of the anchor it names.
-- **Renaming** a mount point renames the link, into another anchor too: the link is
-  made where it's going, then removed from where it was, and the anchor it names is
-  untouched, so `mv` keeps it an anchor. A mount point is shown as the directory it
-  mounts and is never empty, so a rename over one fails with `ENOTEMPTY` rather than
-  dropping its link. Moving anything else between anchors fails with `EXDEV`
-  (cross-device link), and `mv` copies instead. The whole mount is one device: `EXDEV`
-  says only that the move isn't done as a rename yet.
+- **Renaming** a mount point renames the link, into another anchor too, and the
+  anchor it names is untouched, so `mv` keeps it an anchor. A mount point is shown as
+  the directory it mounts and is never empty, so a rename over one fails with
+  `ENOTEMPTY` rather than dropping its link. For moving anything else between
+  anchors, see [[#Writing: overlays]].
 - **`rmdir`** on a mount point removes the link, whatever the anchor contains, like
   unmounting; the anchor is left as it was. `rm -r` removes the anchor's contents
   first, as it would for any directory.
@@ -116,14 +114,24 @@ the soup).
 - **Removals** are recorded as **marks** on paths. Anything the anchor had that it no
   longer shows, because it was removed or renamed away, is marked either as gone or as
   being a block already in the soup. Renaming something large therefore copies nothing.
-- **Hard links** give a file or symlink a second name in the same anchor, so `mv` and
-  `cp -a` can move or copy trees that contain them. If the file is something the anchor
-  already had, the new name is a mark naming the same block, so nothing is copied. If
-  it's in the work directory, it's copied there, after any part still to be copied
-  from the anchor, so the work directory holds both copies.
-  The names don't share later writes, as real hard links would, so each counts one
-  link. A link to another anchor fails with `EXDEV`, as a rename does, and a link in a
-  served anchor fails with `EPERM`.
+- **Moving between anchors** is a rename too. The whole mount is one device, so
+  nothing requires `EXDEV`. What's moved is put where it's going, then removed from
+  where it was, and its anchor's history keeps it:
+  - Something the anchor had, with nothing changed under it, is a mark naming its
+    block, so nothing is copied. A mount point inside it stays a link.
+  - A file or symlink in the work directory is moved into the other anchor's work
+    directory. It still backs the blocks it was committed as, so if it's written to
+    before its new anchor commits, what it was is kept first.
+  - A directory goes entry by entry.
+  - Something that's open for writing fails with `EXDEV`, and `mv` copies it instead,
+    since the file would otherwise move out from under whatever is writing it.
+- **Hard links** give a file or symlink a second name, in the same anchor or another,
+  so `mv` and `cp -a` can move or copy trees that contain them. The new name is what
+  the file is now: a mark naming its block if the anchor had it, otherwise a copy,
+  after any part still to be copied from the anchor. The soup doesn't pretend a file
+  is mutable on its own: the names don't share later writes, so each counts one link.
+  To share writes, make the file an anchor first (`hk fs anchor`) and link to the
+  anchor with a symlink. A link in a served anchor fails with `EPERM`.
 - **Committing.** When a commit is due (see [[#Committing]]), the overlay is imported:
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new
@@ -138,8 +146,8 @@ are preserved elsewhere. This way every value the anchor has ever had stays comp
 while the current value is stored only once, in the work directory. History therefore
 costs only what changed. What happens depends on the change:
 
-- **Moved** within the anchor: the file is still what it was, and it's recorded at its
-  new location. Nothing is copied.
+- **Moved**, within the anchor or to another: the file is still what it was, and it's
+  recorded at its new location. Nothing is copied.
 - **Removed, replaced or emptied**: the file is moved as it is into the shards (the
   repo's directory of block files), to be [[Storage|kept whole]], the same way
   `hk add` keeps a large file, without copying anything. The same is done with

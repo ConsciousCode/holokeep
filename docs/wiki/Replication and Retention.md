@@ -458,6 +458,10 @@ once all of these hold:
 2. since being condemned, every member has answered, and none keeps it; and
 3. nothing here references it even now.
 
+An overlay's marks (see [[Mount#Writing: overlays]]) count as references here. A
+block that a rename or hard link names from another anchor is therefore held until
+the overlay is committed, even if the anchor it came from forgets it meanwhile.
+
 When a block is deleted, the blocks it linked to are then condemned, dated from
 when it was condemned. So a DAG is removed one level per round of answers,
 starting one grace period after its root was condemned, however deep it is.

@@ -28,3 +28,11 @@ or changes scenario steps, or that changes who a user or machine is.
 Fixed in 0.5.0: two names itself again in `shell`, the `main` check
 allows other meshes, and `accounts` calls its machine `vaulter`
 (`friend` was taken too, by `visitor`: grep `machine <name>` first).
+
+**Again in 0.5.3.** New hard-link and move steps in `edits` wrote to
+`/soup/wiki` often enough that its commits were throttled to every 30 s
+("written to often"), and `fork_merge`, three scenarios on, then missed
+its 60 s wait for both sides to agree. Running `write_read edits` by
+name passed; the whole suite caught it. New steps now write to anchors
+of their own (`/soup/links`, `/soup/shelf`): a scenario's writes leave
+a commit rate behind as well as names.

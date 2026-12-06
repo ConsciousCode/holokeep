@@ -1280,49 +1280,72 @@ impl Soup {
     }
 
     /// A hard link, as near as a soup has one: a second name for what a
-    /// file or symlink is now, in the same anchor. What the anchor had is
-    /// named again by its block, copying nothing; what's in the work
-    /// directory is copied, and its blocks are shared once it's committed.
-    /// The two names don't share what's written to them after, so each
-    /// still counts one link.
+    /// file or symlink is now, in its anchor or another. What an anchor had
+    /// is named again by its block, copying nothing; what's in a work
+    /// directory is copied. The two names don't share what's written to
+    /// them after, so each still counts one link: to share writes, a file
+    /// is made an anchor first.
     pub fn hard_link(&self, ino: u64, new_parent: u64, new_name: &OsStr) -> Result<FileAttr, Errno> {
         let Inode::Path(anchor, from, _) = self.inode(ino)? else {
             return Err(Errno::EPERM);
         };
         let (other, to) = self.overlay_of(new_parent)?;
-        if anchor != other {
-            return Err(Errno::EXDEV);
-        }
         let to = to.join(new_name);
         let catalog = self.catalog()?;
-        if self.at(&catalog, &anchor, &to)?.is_some() {
+        if self.at(&catalog, &other, &to)?.is_some() {
             return Err(Errno::EEXIST);
         }
-        let source = self.at(&catalog, &anchor, &from)?.ok_or(Errno::ENOENT)?;
         if self.kind(&catalog, &Inode::Path(anchor.clone(), from.clone(), None))? == Kind::Directory {
             return Err(Errno::EPERM);
         }
-        self.prepare(&catalog, &anchor)?;
-        self.keep_committed(&catalog, &anchor, &to, true)?;
-        catalog.clear_overlay_marks(&anchor, &to).map_err(store_errno)?;
-        match source {
-            At::Base(cid, size) => catalog.set_overlay_mark(&anchor, &to, &Some((cid, size.unwrap_or_default()))).map_err(store_errno)?,
-            At::Work(meta) => {
-                let (work_from, work_to) = (self.work_path(&anchor, &from).ok_or(Errno::EROFS)?, self.work_path(&anchor, &to).ok_or(Errno::EROFS)?);
+        self.prepare(&catalog, &other)?;
+        self.keep_committed(&catalog, &other, &to, true)?;
+        catalog.clear_overlay_marks(&other, &to).map_err(store_errno)?;
+        self.graft(&catalog, (&anchor, &from), (&other, &to), false)?;
+        drop(catalog);
+        self.committer.touched(&other);
+        self.resolve_kept(new_parent, new_name)
+    }
+
+    /// What's at a path of an anchor, as it is now, put at a path of this
+    /// or another anchor where nothing is: what the anchor had, with
+    /// nothing changed under it, by a mark naming its block, so a mount
+    /// point under it too; a file or symlink in the work directory copied,
+    /// or if `moving`, moved there, still what backs what it was committed
+    /// as; a directory entry by entry. A file is filled first from what
+    /// the anchor had, or it would have holes.
+    fn graft(&self, catalog: &Catalog, (anchor, from): (&Link, &Path), (other, to): (&Link, &Path), moving: bool) -> Result<(), Errno> {
+        let work_from = self.work_path(anchor, from).ok_or(Errno::EROFS)?;
+        let work_to = self.work_path(other, to).ok_or(Errno::EROFS)?;
+        match self.at(catalog, anchor, from)?.ok_or(Errno::ENOENT)? {
+            At::Base(cid, size) if !catalog.overlay_marks(anchor).map_err(store_errno)?.keys().any(|path| path != from && path.starts_with(from)) => {
+                catalog.set_overlay_mark(other, to, &Some((cid, size.unwrap_or_default()))).map_err(store_errno)
+            },
+            At::Work(meta) if !meta.is_dir() => {
                 Self::parents(&work_to)?;
-                if meta.file_type().is_symlink() {
-                    std::os::unix::fs::symlink(fs::read_link(&work_from).map_err(|e| io_errno(&e))?, &work_to).map_err(|e| io_errno(&e))?;
+                if !meta.file_type().is_symlink() {
+                    self.filler.fill(catalog, anchor, from, 0, usize::try_from(meta.len()).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;
+                }
+                if moving {
+                    fs::rename(&work_from, &work_to).map_err(|e| io_errno(&e))?;
+                    catalog.moved_in_place(&work_from, &work_to).map_err(store_errno)?;
+                    self.committer.moved(&work_from, &work_to);
+                    Ok(())
+                } else if meta.file_type().is_symlink() {
+                    std::os::unix::fs::symlink(fs::read_link(&work_from).map_err(|e| io_errno(&e))?, &work_to).map_err(|e| io_errno(&e))
                 } else {
-                    // What's still to be copied from what the anchor had is
-                    // copied first, or the copy would have holes
-                    self.filler.fill(&catalog, &anchor, &from, 0, usize::try_from(meta.len()).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;
-                    fs::copy(&work_from, &work_to).map_err(|e| io_errno(&e))?;
+                    fs::copy(&work_from, &work_to).map(drop).map_err(|e| io_errno(&e))
                 }
             },
+            _ => {
+                fs::create_dir_all(&work_to).map_err(|e| io_errno(&e))?;
+                for (name, _) in self.overlay_entries(catalog, anchor, from, &None)? {
+                    let name = OsStr::from_bytes(&name);
+                    self.graft(catalog, (anchor, &from.join(name)), (other, &to.join(name)), moving)?;
+                }
+                Ok(())
+            },
         }
-        drop(catalog);
-        self.committer.touched(&anchor);
-        self.resolve_kept(new_parent, new_name)
     }
 
     /// Mark a path gone if the anchor had anything there, else forget its
@@ -1403,7 +1426,7 @@ impl Soup {
         let (other, to) = self.overlay_of(new_parent)?;
         let (from, to) = (from.join(name), to.join(new_name));
         if anchor != other {
-            return self.rename_mount_point((parent, name, &anchor, &from), (new_parent, new_name, &other, &to), no_replace);
+            return self.rename_between((parent, name, &anchor, &from), (new_parent, new_name, &other, &to), no_replace);
         }
         if from == to {
             return Ok(());
@@ -1450,7 +1473,7 @@ impl Soup {
         // there is replaced, never removed first. The inodes go with it, so
         // nothing's taken for what it replaced.
         let moved_inodes = |inodes: &mut Inodes| {
-            inodes.renamed(&anchor, &from, &to);
+            inodes.renamed(&anchor, &from, (&anchor, &to));
             inodes.via_moved(&(parent, name.as_bytes().to_vec()), &(new_parent, new_name.as_bytes().to_vec()));
         };
         if fs::symlink_metadata(&work_from).is_ok() {
@@ -1486,40 +1509,61 @@ impl Soup {
         Ok(())
     }
 
-    /// Rename a mount point from one anchor to another: the link moves,
-    /// made where it's going before it goes from where it was, and the
-    /// anchor it names is untouched. Anything else between anchors is
-    /// `EXDEV` still, which `mv` copies.
-    fn rename_mount_point(&self, (parent, name, anchor, from): (u64, &OsStr, &Link, &Path), (new_parent, new_name, other, to): (u64, &OsStr, &Link, &Path), no_replace: bool) -> Result<(), Errno> {
-        let catalog = self.catalog()?;
-        let Kind::Symlink(target) = self.kind_kept(&catalog, &Inode::Path(anchor.clone(), from.to_path_buf(), None))? else {
-            return Err(Errno::EXDEV);
-        };
-        if !to_anchor(&target) {
+    /// Rename from one anchor to another: what's there is grafted where
+    /// it's going, moving what's in the work directory and naming the
+    /// rest by its blocks, then goes from where it was, kept in its
+    /// anchor's history. A mount point, there or under it, moves as the
+    /// link it is, the anchor it names untouched. What's open to write
+    /// there is `EXDEV`, which `mv` copies, as it would be moved from under
+    /// what's writing it.
+    fn rename_between(&self, (parent, name, anchor, from): (u64, &OsStr, &Link, &Path), (new_parent, new_name, other, to): (u64, &OsStr, &Link, &Path), no_replace: bool) -> Result<(), Errno> {
+        if self.handles().values().any(|handle| handle.writable && handle.anchor.as_ref() == Some(anchor) && handle.rel.starts_with(from)) {
             return Err(Errno::EXDEV);
         }
+        let catalog = self.catalog()?;
+        let source = self.kind_kept(&catalog, &Inode::Path(anchor.clone(), from.to_path_buf(), None))?;
         // Into the anchor it names, it would be all that reached it
-        if target.strip_prefix(b"/anchors/").and_then(|rest| rest.split(|&byte| byte == b'/').next()) == Some(other.to_string().as_bytes()) {
+        if let Kind::Symlink(target) = &source
+            && target.strip_prefix(b"/anchors/").and_then(|rest| rest.split(|&byte| byte == b'/').next()) == Some(other.to_string().as_bytes())
+        {
             return Err(Errno::EINVAL);
         }
-        // What it replaces must be what a directory can: an empty one
-        let replacing = match self.at(&catalog, other, to)? {
-            None => false,
-            Some(_) if no_replace => return Err(Errno::EEXIST),
-            Some(_) => match self.kind_kept(&catalog, &Inode::Path(other.clone(), to.to_path_buf(), None))? {
-                Kind::Directory if self.overlay_entries(&catalog, other, to, &None)?.is_empty() => true,
-                Kind::Directory => return Err(Errno::ENOTEMPTY),
-                Kind::Symlink(over) if to_anchor(&over) => return Err(Errno::ENOTEMPTY),
-                _ => return Err(Errno::ENOTDIR),
-            },
-        };
-        drop(catalog);
-        if replacing {
-            self.rmdir(new_parent, new_name)?;
+        let directory = source == Kind::Directory || self.mount_point_at(&catalog, anchor, from)?;
+        // What it replaces must be what it could: an empty directory for a
+        // directory, else a file or symlink
+        if self.at(&catalog, other, to)?.is_some() {
+            if no_replace {
+                return Err(Errno::EEXIST);
+            }
+            let replaced = self.kind_kept(&catalog, &Inode::Path(other.clone(), to.to_path_buf(), None))?;
+            match (directory, replaced == Kind::Directory || self.mount_point_at(&catalog, other, to)?) {
+                (true, true) if replaced == Kind::Directory && self.overlay_entries(&catalog, other, to, &None)?.is_empty() => self.rmdir(new_parent, new_name)?,
+                (true, true) => return Err(Errno::ENOTEMPTY),
+                (true, false) => return Err(Errno::ENOTDIR),
+                (false, true) => return Err(Errno::EISDIR),
+                (false, false) => self.unlink(new_parent, new_name)?,
+            }
         }
-        self.symlink(new_parent, new_name, Path::new(OsStr::from_bytes(&target)))?;
-        self.unlink(parent, name)?;
-        self.inodes().via_moved(&(parent, name.as_bytes().to_vec()), &(new_parent, new_name.as_bytes().to_vec()));
+        self.prepare(&catalog, other)?;
+        self.keep_committed(&catalog, other, to, true)?;
+        catalog.clear_overlay_marks(other, to).map_err(store_errno)?;
+        self.graft(&catalog, (anchor, from), (other, to), true)?;
+        self.prepare(&catalog, anchor)?;
+        self.keep_committed(&catalog, anchor, from, true)?;
+        let work_from = self.work_path(anchor, from).ok_or(Errno::EROFS)?;
+        self.moving(&catalog, anchor, from, None, || match fs::symlink_metadata(&work_from) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&work_from),
+            Ok(_) => fs::remove_file(&work_from),
+            Err(_) => Ok(()),
+        })?;
+        Self::gone(&catalog, anchor, from)?;
+        drop(catalog);
+        let mut inodes = self.inodes();
+        inodes.renamed(anchor, from, (other, to));
+        inodes.via_moved(&(parent, name.as_bytes().to_vec()), &(new_parent, new_name.as_bytes().to_vec()));
+        drop(inodes);
+        self.committer.touched(anchor);
+        self.committer.touched(other);
         Ok(())
     }
 

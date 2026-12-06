@@ -2859,8 +2859,12 @@ impl Catalog {
             sources.push("SELECT 1 FROM anchor_history_any WHERE value = ?1".to_owned());
             sources.push("SELECT 1 FROM anchor_history_any WHERE anchor = ?1".to_owned());
         }
+        // What an overlay names by a mark, till it's committed: one from
+        // another anchor is held by nothing else meanwhile. A CID ends in
+        // its multihash
+        sources.push("SELECT 1 FROM overlay_marks WHERE length(cid) >= length(?2) AND substr(cid, length(cid) - length(?2) + 1) = ?2".to_owned());
         let query = sources.iter().map(|source| format!("EXISTS ({source})")).collect::<Vec<_>>().join(" OR ");
-        Ok(conn.prepare_cached(&format!("SELECT {query}"))?.query_row([id], |row| row.get(0))?)
+        Ok(conn.prepare_cached(&format!("SELECT {query}"))?.query_row(params![id, key.to_bytes()], |row| row.get(0))?)
     }
 
     /// Let go of these blocks' copies in the repo's own volumes, structure

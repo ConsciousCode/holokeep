@@ -424,8 +424,8 @@ Checklist:
   - [ ] Times (mtime) per path, outside the DAG, for tools like make
   - [x] Names for anchors: the account's root anchor at the top, a directory made there a new anchor it names by symlink, late bound and per account (`hk anchor root`)
   - [x] Merging a joining repo's root names into the user's, as a head of its own
-  - [x] Hard links: a second name in the same anchor for what a file or symlink is now, by its block or copied, each written on its own after, so `mv` and `cp -a` move trees with them in (the mesh scenario `edits`)
-  - [x] Moving a mount point into another anchor: its link moves and the anchor's untouched, so `mv` keeps it an anchor; no rename over a mount point drops its link (the mesh scenario `edits`)
+  - [x] Hard links: a second name, in its anchor or another, for what a file or symlink is now, by its block or copied, each written on its own after, so `mv` and `cp -a` move trees with them in (the mesh scenario `edits`)
+  - [x] Moving between anchors as a rename: what the anchor had by its block, work files moved still backing their history, mount points as links, the anchors they name untouched; marks hold their blocks till committed; no rename over a mount point drops its link (the mesh scenario `edits`)
   - [x] Mount points: a symlink to an anchor shown as the anchor, a directory of its own wherever it's reached, unless that would loop; directories reached twice are two inodes
   - [x] Committing what's open once it's synced, never a file caught halfway through being written, at a pace that backs off from at once to every 10 min as an anchor's written to often
   - [x] What's set elsewhere shows, and is merged with what's written here, not hidden or undone by it
