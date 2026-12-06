@@ -159,3 +159,32 @@ that won't hold a block (answered: refusers are already passed over;
 mismatched copy-loss is a disagreement about n, not placement).
 
 **Lessons.** [[commits-read-every-work-file]], [[holders-left-unwalked]].
+
+## After compaction (session b6ebcb71-b473-4354-9509-33398b151b0d, 2026-12-06)
+
+**Done.**
+- 0.5.8: `ClaimStore::open` rebuilds `kept_reach` when it finds `authorized`
+  stale, the likeliest cause of the unwalked holders (test
+  `reach_is_walked_again_when_who_is_authorized_is_found_stale_on_opening`,
+  failing without the fix). `hk node doing` renamed `hk node activity`
+  (the user: "rename doing -> activity").
+- 0.5.9: committed files folded out of `work/` into the shards, at the
+  user's word ("work is the directory used for when we don't know the hash
+  yet"; "then work on the new shard/work split"). Test
+  `whats_committed_leaves_the_work_directory_and_is_shown_as_it_was`.
+
+**Surprised.** Marks left by a rename hid committed files once the work
+files that shadowed them were folded out: the fold clears marks first.
+Six mount tests had the old lifecycle built in; one (`reads_go_on...`) now
+passes for a better reason, as a fresh small file needs no database write.
+
+**Decisions.** "Split first, then modes": mode and mtime in UnixFS come
+next; half-built code is in `git stash`. Also, `status` and `activity` stay
+separate commands.
+
+**Lessons.** [[a-question-on-an-unchecked-premise]]: I asked the user to
+choose on the claim that the mount showed work files' mode and mtime; it
+never had. No guard yet.
+
+**Left open.** Modes (stashed); the `lost` flake; theseus's first 0.5.9
+mount folds ~48 GB in the background, worth watching with `hk node activity`.
