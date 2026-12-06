@@ -757,11 +757,11 @@ const PUBLIC_UNITS: &str = "what's public is kept by unit";
 /// The migration walking what each keep and anchor holds, once.
 const KEPT_REACH: &str = "what's kept is kept by holder";
 
-/// Uses noted are written as the catalog's let go of, if they can be at
-/// once.
+/// Uses noted are written as the catalog's let go of, waiting for what's
+/// writing as any write does: there's no later to keep them for.
 impl Drop for Catalog {
     fn drop(&mut self) {
-        let _ = self.write_uses();
+        let _ = self.uses.borrow_mut().flush(&self.db, true);
     }
 }
 
@@ -2668,20 +2668,20 @@ impl Catalog {
         uses.note(cid.multihash().to_bytes(), by);
         if uses.due() {
             // Uses are worth keeping, not failing a read for
-            let _ = uses.flush(&self.db);
+            let _ = uses.flush(&self.db, false);
         }
     }
 
     /// Write the uses noted, if nothing else is writing.
     pub fn write_uses(&self) -> Result<()> {
-        self.uses.borrow_mut().flush(&self.db)
+        self.uses.borrow_mut().flush(&self.db, false)
     }
 
     /// Write the uses noted if they've waited long enough, for a catalog
     /// that's long open, whose uses may stop coming.
     pub fn write_uses_due(&self) -> Result<()> {
         let mut uses = self.uses.borrow_mut();
-        if uses.due() { uses.flush(&self.db) } else { Ok(()) }
+        if uses.due() { uses.flush(&self.db, false) } else { Ok(()) }
     }
 
     /// How long a use takes to fade: the ttl the repo's configured with.

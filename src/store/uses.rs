@@ -152,8 +152,11 @@ impl Uses {
     }
 
     /// Write what's noted, if no one else is writing and `db` isn't in a
-    /// transaction; else keep it for next time.
-    pub fn flush(&mut self, db: &Db) -> Result<()> {
+    /// transaction; else keep it for next time. If there's no next time
+    /// (`last`, as the catalog's let go of), waiting for whatever's
+    /// writing as any write does, or a command's reads would be lost
+    /// whenever the node was writing as it ended.
+    pub fn flush(&mut self, db: &Db, last: bool) -> Result<()> {
         let now = Instant::now();
         self.last.retain(|_, at| now.saturating_duration_since(*at) < GAP);
         if self.pending.is_empty() || !db.conn().is_autocommit() {
@@ -161,7 +164,9 @@ impl Uses {
         }
         let conn = db.conn();
         let wait: i64 = conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
-        conn.busy_timeout(Duration::ZERO)?;
+        if !last {
+            conn.busy_timeout(Duration::ZERO)?;
+        }
         let written = db.atomically(|| write(db, &self.pending, self.life, super::now()));
         conn.busy_timeout(Duration::from_millis(u64::try_from(wait).unwrap_or(0)))?;
         match written {
@@ -365,6 +370,29 @@ mod tests {
             assert_eq!(faded_first, rank(old.0, old.1, life) < rank(new.0, new.1, life), "the same order at {now}");
         }
         assert!(rank(0.0, 0, life).is_finite(), "nothing used is still a rank");
+    }
+
+    #[test]
+    fn whats_noted_is_written_as_the_catalog_goes_though_another_is_writing() {
+        use crate::block::Block;
+        use crate::cid::{CidRef as _, CidVersion, Cidv1Spec};
+        use crate::export::Fetch as _;
+        let scratch = crate::testutil::Scratch::new("uses-last");
+        let catalog = crate::store::Catalog::open_repo(scratch.path()).expect("open");
+        let leaf = Block::hash(Cidv1Spec::default(), b"read by a command".as_slice().into());
+        catalog.put_block(&leaf, CidVersion::V1).expect("put");
+        // A node writing as a command that read something ends
+        let other = rusqlite::Connection::open(scratch.path().join("blocks.db")).expect("open");
+        other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        catalog.fetch(&leaf.cid().clone().into()).expect("read");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.execute_batch("COMMIT").expect("commit");
+        });
+        drop(catalog);
+        writer.join().expect("writer");
+        let catalog = crate::store::Catalog::open_repo(scratch.path()).expect("reopen");
+        assert!((catalog.use_value(leaf.cid().multihash()).expect("value") - 1.0).abs() < 1e-3, "the read is kept, not lost to the writer");
     }
 
     #[test]

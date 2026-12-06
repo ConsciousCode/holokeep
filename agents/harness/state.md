@@ -51,15 +51,16 @@ git and in the watch.
     the disk (the user's daemon). Which of its two asserts failed, and
     the numbers, weren't kept: next time, loop it alone and under the
     full suite and log free, stored and capacity at each step.
-  - The mesh scenario `lost` flakes at "one's node to report it", on
-    0.4.1 too (2026-12-05: failed run 1 of the suite up to `lost` on the
-    old build, as on 0.5.0, about half the full runs). Seen in kept
-    containers: two and three (from `copies`, both at the default
-    `--copy-loss`) hold `too`, the in-place block one keeps with
-    `--copies 1` at `--copy-loss 0.000000001`, so one trims its own (14
-    B) and the scan finds nothing lost. Either members shouldn't take a
-    copy a `--copies 1` keep doesn't want, or the step's premise needs
-    every member's copy-loss. Hunt it next.
+  - The mesh scenario `lost` flaked (about half the full runs, since
+    12-03 or before): it set only one's `--copy-loss` tiny, but each
+    member weighs a copy by its own, so two and three took a copy of
+    `too` and one dropped its own. Fixed 2026-12-06 by giving every
+    member the same copy-loss in the scenario; the wiki says members
+    should agree on it. Three passes in a row up to `lost`.
+  - `cache` failed once (2026-12-06): a command's reads (uses) were
+    lost if the node was writing as it ended, since the last flush, on
+    the catalog's drop, didn't wait. Fixed in 0.5.6: the last flush
+    waits like any write.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],
@@ -105,7 +106,7 @@ git and in the watch.
     commit first (`.commit-now`), so sees what was just written though a
     busy anchor's pace is 120 s. The mount still never tells the kernel
     of outside changes (fuser's notifier unused: the lock on changes
-    could deadlock against it); not needed so far. Next bug: `lost`.
+    could deadlock against it); not needed so far.
     Amino keeps its peers
     and joins by bootstrap peers only while too few were kept
     ([[bootstrap-peers-to-join-only]], 0.4.1).

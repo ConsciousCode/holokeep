@@ -124,6 +124,12 @@ what it says. If it's removed, the last value becomes the mean of the prior, and
 estimation continues from there. So setting it and then removing it resets the
 estimate.
 
+Each member weighs a copy by its own `q`, so members should agree on it. If one
+member's `q` is far below another's, the one with the higher `q` adds a copy that the
+other then finds worthless and drops. The copy moves rather than being added, and
+neither is wrong by its own setting. The mesh scenario `lost` gives every member the
+same `copy-loss` for this reason.
+
 ## Choosing a volume
 
 A node keeps copies only on volumes whose capacity is stated, as `capacity` in
@@ -365,8 +371,10 @@ equals `p / (1 − p)` when nothing is held for the public. See [[Cooperation]].
   is deleted along with the block's last copy here, and a block that comes back
   starts again from nothing.
 - Reads are noted in memory and written out every few seconds and when the catalog
-  is closed. Writing never waits for another writer: whatever can't be written now
-  is written next time.
+  is closed. Until then, writing never waits for another writer: whatever can't be
+  written now is written next time. When the catalog is closed there's no next time,
+  so that last write waits for the lock like any other write. Otherwise a command
+  such as `hk cat` would lose its reads whenever the node was writing as it ended.
 - Uses are never sent to other members, which have no use for them.
 
 ## Cases worth knowing

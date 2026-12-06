@@ -118,3 +118,13 @@ changes, which a request holding a directory lock may wait on.
 Also found: `a_new_repo_keeps_half_the_room…` raced other tests writing
 to the disk (failed once in the full run, passed alone); now measured
 between two looks at what's free.
+
+## After: `lost` and `cache`, 0.5.6 (2026-12-06)
+
+`lost` was the test: its premise (a second copy is worthless) was set on
+one member only, while each weighs a copy by its own copy-loss. Every
+member gets the same copy-loss now; lesson a-premise-one-member-held.
+The full run after found `cache` failing once: a command's uses were
+dropped if the node was writing as the catalog closed, since the last
+flush didn't wait. Fixed in 0.5.6, test mutation-checked. Removed the
+21 containers my KEEP=1 loops left, listed first, by literal name.

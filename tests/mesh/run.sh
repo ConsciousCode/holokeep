@@ -406,12 +406,18 @@ scenario_late_joiner() {
 scenario_lost() {
     # A copy elsewhere of what one keeps once is worth next to nothing, so
     # what one has alone stays that way: with space spare, two would take
-    # a second copy
-    local args
-    args=$(node_args one)
-    node_down one
-    # shellcheck disable=SC2086
-    node_up one $args --copy-loss 0.000000001
+    # a second copy. Every member must think so, as each weighs a copy by
+    # its own copy-loss: one at the default would take a copy, and one
+    # would then drop its own, so nothing would be lost
+    local member
+    local -A was=()
+    for member in one two three; do
+        podman container exists "$run-$member" || continue
+        was[$member]=$(node_args "$member")
+        node_down "$member"
+        # shellcheck disable=SC2086
+        node_up "$member" ${was[$member]} --copy-loss 0.000000001
+    done
     wait_for "one and two to reconnect" sh_on one '! hk node peers | grep -q -- "	-	"'
     sh_on one 'echo "only here" > /tmp/only'
     local cid
@@ -448,9 +454,11 @@ scenario_lost() {
     on one hk dag fetch "$cid" >/dev/null
     ! on one hk lost ls | grep "$cid" >/dev/null || fail "one still says it's lost, having it"
     [ "$(on one hk cat "$cid")" = "only here" ] || fail "it isn't what it was"
-    node_down one
-    # shellcheck disable=SC2086
-    node_up one $args
+    for member in "${!was[@]}"; do
+        node_down "$member"
+        # shellcheck disable=SC2086
+        node_up "$member" ${was[$member]}
+    done
 }
 
 # What's public on one is served over HTTP by two's gateway, which hears
