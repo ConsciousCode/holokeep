@@ -3587,11 +3587,34 @@ fn git_import(repo: Option<PathBuf>, git: &Path, no_keep: bool) -> anyhow::Resul
     })
 }
 
+/// What a running mount has written and not yet committed, committed now,
+/// so `hk fs` sees the soup as the mount shows it, though an anchor written
+/// to often is committed only every two minutes: asked of the mount, which
+/// takes it up at its next tick. Given up on after a while, as the mount may
+/// be of another repo, or what's written may still be open and unsynced.
+fn commit_whats_written(dir: &Path, repo: &Catalog) {
+    if holokeep::fs::mount_points().is_empty() || !repo.mounts().is_ok_and(|mounts| mounts.iter().any(|mount| mount.overlay)) {
+        return;
+    }
+    let asked = dir.join("work").join(holokeep::store::overlay::COMMIT_NOW);
+    if std::fs::write(&asked, b"").is_err() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    while asked.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if asked.exists() {
+        eprintln!("the mount hasn't committed what's written yet, so this may not see it");
+    }
+}
+
 fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     use holokeep::fs;
     let dir = repo_dir(repo)?;
     let mut repo = open_repo(Some(dir.clone()))?;
     fetch_through_node(&mut repo, &dir);
+    commit_whats_written(&dir, &repo);
     let locate = |repo: &Catalog, path: &Path| -> anyhow::Result<fs::Located> { Ok(fs::locate(repo, &fs::soup_path(path))?) };
     match command {
         FsCommand::Stat { paths, copies, ask } => {

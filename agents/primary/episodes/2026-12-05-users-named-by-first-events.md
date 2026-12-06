@@ -104,3 +104,17 @@ within a second is EINVAL; and `hk fs` sees only what's committed, while
 a busy anchor commits only every 120 s. The step now waits 2 s and uses
 a fresh anchor; the run by name had passed three times, the full suite
 failed it twice.
+
+## After: bug catching, 0.5.5 (2026-12-06)
+
+Both bugs from 0.5.4's mesh step fixed: a stale inode of a path that
+became a mount point goes on into the anchor (open to write or read,
+hard link; the link source needed `catch_up` first, which the test
+found), and `hk fs` asks the mount to commit first through a
+`.commit-now` marker, as `hk overlay rm` asks to let go. Kernel
+invalidation left out: the commit and catch-up paths hold the lock on
+changes, which a request holding a directory lock may wait on.
+
+Also found: `a_new_repo_keeps_half_the_room…` raced other tests writing
+to the disk (failed once in the full run, passed alone); now measured
+between two looks at what's free.

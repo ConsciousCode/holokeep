@@ -3406,6 +3406,66 @@ mod tests {
     }
 
     #[test]
+    fn a_file_made_an_anchor_from_outside_is_written_as_the_anchor() {
+        let scratch = Scratch::new("mount-promoted");
+        let (soup, anchor, repo) = writable(&scratch);
+        let a = ino(&soup, &format!("anchors/{anchor}/a")).expect("a").ino.0;
+        let fh = soup.open(a, true, false).expect("open");
+        soup.write(fh, 0, b"F").expect("write");
+        soup.release(fh);
+        soup.commit();
+        // Made an anchor by `hk fs anchor`, while the kernel still has the
+        // inode it looked up, of a path that's a mount point now
+        let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        let located = crate::fs::locate(&catalog, Path::new(&format!("anchors/{anchor}/a"))).expect("locate");
+        let promoted = crate::fs::promote(&mut catalog, &located).expect("promote");
+        drop(catalog);
+        // Linked through the inode as it was, it's the anchor that's linked
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("anchor").ino.0;
+        assert_eq!(soup.hard_link(a, top, OsStr::new("b")).expect("link").kind, FileType::RegularFile);
+        assert_eq!(soup.link(soup.resolve_kept(top, OsStr::new("b")).expect("kept").ino.0).expect("readlink"), format!("/anchors/{promoted}").into_bytes());
+        let fh = soup.open(a, true, false).expect("open, as the anchor it is now");
+        soup.write(fh, 0, b"B").expect("write");
+        soup.release(fh);
+        let fh = soup.open(a, false, false).expect("open to read");
+        assert_eq!(soup.read_handle(fh, 0, 100).expect("handle").expect("read"), b"Birst");
+        soup.release(fh);
+        soup.commit();
+        assert_eq!(value(&repo, &promoted), expect_file(b"Birst"));
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/a")), b"Birst", "through the mount point it is now");
+    }
+
+    #[test]
+    fn whats_written_is_committed_when_asked_whatever_its_pace() {
+        let scratch = Scratch::new("mount-asked");
+        let (soup, anchor, repo) = writable(&scratch);
+        let a = ino(&soup, &format!("anchors/{anchor}/a")).expect("a").ino.0;
+        let write = |data: &[u8]| {
+            let fh = soup.open(a, true, false).expect("open");
+            soup.write(fh, 0, data).expect("write");
+            soup.release(fh);
+        };
+        write(b"F");
+        soup.commit();
+        let first = value(&repo, &anchor);
+        // Just written, so not quiet yet: not due
+        write(b"G");
+        soup.committer.commit(&mut Catalog::open_repo(&repo).expect("catalog"), false);
+        assert_eq!(value(&repo, &anchor), first, "not due by itself");
+        // Asked, it's committed now
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        assert_ne!(value(&repo, &anchor), first);
+        assert_eq!(read(&soup, &format!("cid/{}/a", value(&repo, &anchor))), b"Girst");
+        // What's open and written to since it was synced isn't whole, so waits
+        let fh = soup.open(a, true, false).expect("open");
+        soup.write(fh, 0, b"H").expect("write");
+        let second = value(&repo, &anchor);
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        assert_eq!(value(&repo, &anchor), second, "not whole yet");
+        soup.release(fh);
+    }
+
+    #[test]
     fn a_file_anchor_is_written_and_saved_over() {
         let scratch = Scratch::new("mount-file-anchor");
         let repo = scratch.path().join("repo");

@@ -332,15 +332,12 @@ scenario_edits() {
     holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied, moved in a directory"
     wait_for "two to read what was moved and linked" holds two /soup/shelf/into/moving/f moved
     holds two /soup/shelf/main "$(printf 'log\nmore')" || fail "two didn't read the hard link between anchors"
-    # A hard link to a file anchor is the anchor, whatever it's set to after
-    # In an anchor of its own: links is written to so often by now that
-    # it's committed only every 120 s, and hk fs sees only what's committed
-    sh_on one 'mkdir /soup/notes && echo first > /soup/notes/note.txt'
-    wait_for "one's note to be committed" sh_on one 'hk fs anchor /soup/notes/note.txt'
-    # The kernel keeps what it last looked up for a second, and the mount
-    # doesn't yet tell it of a change made outside it
-    sleep 2
-    sh_on one 'ln /soup/notes/note.txt /soup/shelf/note.txt && echo second >> /soup/notes/note.txt' || fail "one couldn't hard link a file anchor"
+    # A hard link to a file anchor is the anchor, whatever it's set to after.
+    # links is written to so often by now that it's committed only every
+    # 120 s: hk fs asks the mount to commit first, so sees the note at once,
+    # and what the kernel looked up of it before is the anchor it is now
+    sh_on one 'echo first > /soup/links/note.txt && hk fs anchor /soup/links/note.txt' || fail "hk fs didn't see what was just written"
+    sh_on one 'ln /soup/links/note.txt /soup/shelf/note.txt && echo second >> /soup/links/note.txt' || fail "one couldn't hard link a file anchor, or write it once it was one"
     wait_for "two to read the anchor through the link" holds two /soup/shelf/note.txt "$(printf 'first\nsecond')"
 }
 

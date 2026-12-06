@@ -99,14 +99,13 @@ git and in the watch.
     any anchor mounted in it; overlay marks hold their blocks from
     collection till committed. A hard link to a file anchor is a mount
     point (0.5.4). Next, by the user's word: bug catching, then back up
-    to user utilities. First bug: the mount never tells the kernel of a
-    change made outside it (no fuser notifier), so for up to a second
-    (`TTL`) the kernel keeps the old inode. Writing to a file just made
-    an anchor by `hk fs anchor` fails with EINVAL (the old path is a
-    mount point symlink now); the `edits` step sleeps 2 s around it.
-    Second: `hk fs` sees only what's committed, and an anchor written
-    to often is committed only every 5, 30, then 120 s, so `hk fs
-    anchor` on a file just written can fail for two minutes.
+    to user utilities. Fixed in 0.5.5: a stale path inode that's become
+    a mount point (as `hk fs anchor` makes one from outside) goes on into
+    the anchor (`through_mount_point`); `hk fs` asks a running mount to
+    commit first (`.commit-now`), so sees what was just written though a
+    busy anchor's pace is 120 s. The mount still never tells the kernel
+    of outside changes (fuser's notifier unused: the lock on changes
+    could deadlock against it); not needed so far. Next bug: `lost`.
     Amino keeps its peers
     and joins by bootstrap peers only while too few were kept
     ([[bootstrap-peers-to-join-only]], 0.4.1).

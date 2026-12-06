@@ -74,6 +74,11 @@ Behaviour at a mount point:
 - The operating system requires `mkdir` to answer with a directory and `symlink` with
   a symlink, so each answers with what was asked for. The kernel sees what's really
   there on its next lookup, within a second.
+- **Changed from outside**: the mount doesn't tell the kernel of changes made outside
+  it, so for up to a second the kernel keeps the inode it last looked up. If a path,
+  or a directory above it, has become a mount point meanwhile (as `hk fs anchor`
+  makes one), writing, opening or hard linking through that inode goes on into the
+  anchor mounted there, as the path is now.
 
 ## Inodes
 
@@ -313,10 +318,17 @@ the mount. A path may be:
 Paths are followed through mount points, so the item at a path is found in the anchor
 whose directory names it, which is where the mount would write it.
 
+`hk fs` reads what's committed. So that it sees what the mount shows, it first asks a
+running mount to commit what's been written: it leaves a `.commit-now` marker in the
+work directory and waits up to 10 seconds for the mount to remove it. The mount commits
+everything that's whole at its next tick (every 250 ms), whatever pace an anchor that's
+written to often has slowed to (see [[#Committing]]). A file still open with writes not
+yet synced isn't whole, so it waits.
+
 - `hk fs stat <path>…` reports the anchor containing the item and its location within
   it (`at`), its CID and kind, the anchor that a mount point names and that anchor's
-  current value, and the item's tags. It reads what's been committed, so changes the
-  mount hasn't committed yet don't appear. It also accepts `machines/<name>/…`, as
+  current value, and the item's tags. It reads what's been committed, after asking the
+  mount to commit (above). It also accepts `machines/<name>/…`, as
   `anchors/<anchor>/…` of that machine's anchor, and `cid/<cid>/…` and
   `tags/<tag>/<cid>/…`, which belong to no anchor until a path passes through a mount
   point, so only then does it report one. `--copies` adds how safe the data there is, as

@@ -435,11 +435,13 @@ pub struct Committer {
     /// been imported in place. What only reads goes on beside it.
     writing: Mutex<()>,
     stop: AtomicBool,
+    /// Asked to commit what's whole now, whatever its pace (`COMMIT_NOW`).
+    asked: AtomicBool,
 }
 
 impl Committer {
     pub fn new(open: Arc<dyn Fn() -> crate::store::Result<Catalog> + Send + Sync>, filler: Arc<Filler>) -> Self {
-        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writing: Mutex::new(()), stop: AtomicBool::new(false) }
+        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false) }
     }
 
     pub(super) fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -534,12 +536,14 @@ impl Committer {
     }
 
     /// The anchors due to be committed, no longer dirty, with how many
-    /// times each had been written to: every one written to if `all`.
+    /// times each had been written to: every one written to if `all`, and
+    /// every one that's whole if asked.
     fn due(&self, all: bool, now: Instant) -> Vec<(Link, u64)> {
+        let asked = self.asked.load(Ordering::Relaxed);
         let mut written = self.written();
         let mut due = Vec::new();
         for it in written.values_mut() {
-            if it.dirty.is_some() && (all || it.due(now)) {
+            if it.dirty.is_some() && (all || (asked && it.unsynced == 0) || it.due(now)) {
                 it.dirty = None;
                 due.push((it.anchor.clone(), it.changes));
             }
@@ -553,6 +557,15 @@ impl Committer {
     /// imported. What fails is tried again later.
     pub fn commit(&self, catalog: &mut Catalog, all: bool) {
         self.commit_as_of(catalog, all, Instant::now());
+    }
+
+    /// Commit what's whole now, whatever its pace or how lately it was
+    /// written to, as asked (`COMMIT_NOW`): what's open and written to
+    /// since it was synced waits, as it may not be whole.
+    pub(super) fn commit_whole(&self, catalog: &mut Catalog) {
+        self.asked.store(true, Ordering::Relaxed);
+        self.commit(catalog, false);
+        self.asked.store(false, Ordering::Relaxed);
     }
 
     /// Commit what's due as of `now`.
@@ -738,7 +751,8 @@ impl Committer {
             while !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(super::write::TICK);
                 reconciled = reconciled.wrapping_add(1);
-                if !reconciled.is_multiple_of(RECONCILE) && !self.written().values().any(|it| it.dirty.is_some()) && self.filler.partials().is_empty() && self.revisions().is_empty() {
+                let asked = self.filler.work.as_ref().map(|work| work.join(crate::store::overlay::COMMIT_NOW)).filter(|asked| asked.exists());
+                if asked.is_none() && !reconciled.is_multiple_of(RECONCILE) && !self.written().values().any(|it| it.dirty.is_some()) && self.filler.partials().is_empty() && self.revisions().is_empty() {
                     continue;
                 }
                 if catalog.is_none() {
@@ -746,7 +760,12 @@ impl Committer {
                 }
                 if let Some(catalog) = &mut catalog {
                     self.filler.step(catalog, FILLS);
-                    self.commit(catalog, false);
+                    if let Some(asked) = asked {
+                        self.commit_whole(catalog);
+                        let _ = fs::remove_file(asked);
+                    } else {
+                        self.commit(catalog, false);
+                    }
                 }
             }
         });
@@ -859,17 +878,24 @@ impl Soup {
     /// The anchor and path of an inode, to change something there: brought
     /// into step first, so what's changed is measured from what was seen.
     fn overlay_of(&self, ino: u64) -> Result<(Link, PathBuf), Errno> {
-        let (anchor, rel) = match self.inode(ino)? {
+        let (mut anchor, mut rel) = match self.inode(ino)? {
             Inode::Path(anchor, rel, _) if self.work.is_some() => (anchor, rel),
             Inode::Root if self.work.is_some() => (Self::root(&*self.catalog()?)?.ok_or(Errno::EROFS)?, PathBuf::new()),
             _ => return Err(Errno::EROFS),
         };
-        // Another user's view of an anchor, they've not let this one write
-        if !self.catalog()?.may_write(&anchor).map_err(store_errno)? {
-            return Err(Errno::EROFS);
+        loop {
+            // Another user's view of an anchor, they've not let this one write
+            if !self.catalog()?.may_write(&anchor).map_err(store_errno)? {
+                return Err(Errno::EROFS);
+            }
+            self.catch_up(&anchor)?;
+            // What it's now in, as brought into step: each time a path
+            // shorter, so it ends
+            match self.through_mount_point(&*self.catalog()?, &anchor, &rel)? {
+                Some((mounted, rest)) => (anchor, rel) = (mounted, rest),
+                None => return Ok((anchor, rel)),
+            }
         }
-        self.catch_up(&anchor)?;
-        Ok((anchor, rel))
     }
 
     /// An overlay about to be changed, if it's behind what's been set
@@ -1078,7 +1104,14 @@ impl Soup {
             return Ok(self.handle(file, None, PathBuf::new(), write, false));
         }
         if !write {
-            if let Inode::Path(anchor, rel, _) = self.inode(ino)?
+            let inode = match self.inode(ino)? {
+                Inode::Path(anchor, rel, via) => match self.through_mount_point(&*self.catalog()?, &anchor, &rel)? {
+                    Some((mounted, rest)) => Inode::Path(mounted, rest, via),
+                    None => Inode::Path(anchor, rel, via),
+                },
+                inode => inode,
+            };
+            if let Inode::Path(anchor, rel, _) = inode.clone()
                 && let Some(path) = self.work_path(&anchor, &rel)
                 // To write too, as it may be partial, and be replaced while
                 // it's open, when what it's short of can only be filled by this
@@ -1086,7 +1119,7 @@ impl Soup {
             {
                 return Ok(self.handle(file, Some(anchor), rel, false, false));
             }
-            if let Inode::Path(anchor, rel, _) = self.inode(ino)?
+            if let Inode::Path(anchor, rel, _) = inode
                 && let Some((cid, _)) = Self::base_at(&*self.catalog()?, &anchor, &rel)?
             {
                 let fh = self.next_handle.fetch_add(1, Ordering::Relaxed);
@@ -1289,6 +1322,9 @@ impl Soup {
         let Inode::Path(anchor, from, _) = self.inode(ino)? else {
             return Err(Errno::EPERM);
         };
+        // As it is now, set elsewhere or not
+        self.catch_up(&anchor)?;
+        let (anchor, from) = self.through_mount_point(&*self.catalog()?, &anchor, &from)?.unwrap_or((anchor, from));
         let (other, to) = self.overlay_of(new_parent)?;
         let to = to.join(new_name);
         let catalog = self.catalog()?;
@@ -1573,6 +1609,36 @@ impl Soup {
         self.committer.touched(anchor);
         self.committer.touched(other);
         Ok(())
+    }
+
+    /// Where a path of an anchor is now, if it, or a directory above it,
+    /// has become a mount point since the kernel looked it up, as when
+    /// `hk fs anchor` makes it one from outside the mount: the anchor
+    /// mounted there, and the rest of the path in it. The kernel keeps what
+    /// it looked up for a second (`TTL`); meanwhile its inode is the path as
+    /// it is now, not a symlink it never saw.
+    pub(super) fn through_mount_point(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<Option<(Link, PathBuf)>, Errno> {
+        // What's there, and no symlink, has no mount point over it, as
+        // nothing's reached through one in its anchor: so most paths are
+        // looked up once
+        if matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None)), Ok(Kind::File(_) | Kind::Directory)) {
+            return Ok(None);
+        }
+        let mut prefix = PathBuf::new();
+        for (index, part) in rel.components().enumerate() {
+            prefix.push(part);
+            let Ok(Kind::Symlink(target)) = self.kind_kept(catalog, &Inode::Path(anchor.clone(), prefix.clone(), None)) else {
+                continue;
+            };
+            let Some(rest) = target.strip_prefix(b"/anchors/").filter(|_| to_anchor(&target)) else {
+                return Ok(None);
+            };
+            let mut parts = Path::new(OsStr::from_bytes(rest)).components();
+            let mounted = parts.next().and_then(|id| id.as_os_str().to_str()).and_then(|id| id.parse::<Link>().ok()).ok_or(Errno::EIO)?;
+            let below: PathBuf = rel.components().skip(index.saturating_add(1)).collect();
+            return Ok(Some((mounted, parts.as_path().join(below))));
+        }
+        Ok(None)
     }
 
     /// Whether a path of an anchor is a mount point. One is never taken as

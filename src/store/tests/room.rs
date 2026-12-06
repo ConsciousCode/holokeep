@@ -134,22 +134,26 @@ fn a_new_repo_keeps_half_the_room_on_its_filesystem_as_its_config_says() {
     let router = Catalog::open_repo(&repo).expect("open");
     let written = std::fs::read_to_string(repo.join(crate::config::FILE)).expect("config written");
     assert_eq!(written, crate::config::DEFAULT_FILE);
-    let free = free_space(&repo).expect("free");
-    let [filesystem] = router.filesystems().expect("filesystems") else {
-        panic!("one filesystem, the repo's");
-    };
-    assert_eq!(filesystem.names, ["db", "shards"]);
     // Half of what's kept and free, which moves only as the rest of the
-    // disk does; give it a megabyte for what else is writing to it
-    let half = Capacity::Share(0.5).of(free.saturating_add(filesystem.stored()));
-    assert!(filesystem.capacity().abs_diff(half) < 1 << 20, "{} against {half}", filesystem.capacity());
+    // disk does. Other tests write to the disk meanwhile, so it's measured
+    // between two looks at what's free, and is half of something between
+    let measured = |what: &str| {
+        let before = free_space(&repo).expect("free");
+        router.measure().expect("measure");
+        let after = free_space(&repo).expect("free");
+        let [filesystem] = router.filesystems().expect("filesystems") else {
+            panic!("one filesystem, the repo's");
+        };
+        assert_eq!(filesystem.names, ["db", "shards"]);
+        let half = |free: u64| Capacity::Share(0.5).of(free.saturating_add(filesystem.stored()));
+        let (low, high) = (half(before.min(after)), half(before.max(after)));
+        let slack = 1 << 16;
+        assert!((low.saturating_sub(slack)..=high.saturating_add(slack)).contains(&filesystem.capacity()), "{what}: {} against {low}..={high}", filesystem.capacity());
+    };
+    measured("new");
     let leaf = Block::hash(Cidv1Spec::default(), vec![7; 4096].into());
     put(&router, &leaf);
-    router.measure().expect("measure");
-    let [filesystem] = router.filesystems().expect("filesystems") else {
-        panic!("one filesystem");
-    };
-    assert!(filesystem.capacity().abs_diff(half) < 1 << 20, "a leaf kept takes from free what it adds to kept");
+    measured("a leaf kept takes from free what it adds to kept");
 }
 
 #[test]

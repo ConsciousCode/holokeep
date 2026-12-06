@@ -33,6 +33,10 @@ use crate::model::Link;
 /// overlay once nothing of it is open or yet to be committed: this, then
 /// the anchor.
 pub const LET_GO: &str = ".let-go-";
+/// A marker in the work directory asking the mount to commit what's
+/// written now, whatever its pace, of whatever's whole (`hk fs`, which
+/// sees only what's committed). The mount removes it once it has.
+pub const COMMIT_NOW: &str = ".commit-now";
 
 /// An overlay's work directory, as `Catalog::overlays` sees it: facts
 /// about it, each its own, as `hk overlay ls` lists them.
