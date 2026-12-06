@@ -88,14 +88,15 @@ git and in the watch.
     the user agreed ("maybe we should turn it off?"). Theseus was mid-fold
     on 0.5.9. Gone marks are logged with the asking process (0.5.11).
     Shard blobs are 0400 (0.5.10).
-  - Next, as the user ordered ("Split first, then modes"): record files'
-    mode and mtime in UnixFS (Kubo's `--preserve-*`) for overlay commits,
-    make chmod and touch work through the mount, and show them; today
-    every file shows 0644 and the mount's start time. Half-built code is
-    in `git stash` ("modes: UnixFS mode and mtime, half built"):
-    encoding with a test, `Importer::preserve`, re-stamping unchanged
-    roots. The UnixFS row store declines nodes with mode or mtime (no
-    columns); adding columns would be a SCHEMA change.
+  - Modes and mtimes (0.6.0, SCHEMA 20, [[modes-in-unixfs]]): kept on
+    each committed file's root in UnixFS, shown by the mount, set by
+    chmod, touch and create, written out by `hk get`. The first commit
+    on 0.6.0 gives every file in a work directory a new root (same
+    leaves). A mode taking away the owner's read or write is kept as
+    0600. Older builds read the roots; their UnixFS store keeps them as
+    raw blocks. Not yet: `hk add --preserve`, directories' modes, an
+    mtime-only change re-fingerprinting instead of copying the
+    committed blocks out first.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],
