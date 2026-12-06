@@ -94,7 +94,10 @@ git and in the watch.
     ender on 2026-12-05. Next: rotation.
     The mount takes hard links (0.5.1, [[hard-links-are-second-names]]):
     a second name in the same anchor, by block or copy, writes not
-    shared. Next there, if wanted: hard links across anchors.
+    shared. A mount point moves between anchors as its link (0.5.2),
+    where `mv` used to copy the tree and empty the anchor. Next there:
+    files and directories moved between anchors by CID, once a pending
+    mark holds its block.
     Amino keeps its peers
     and joins by bootstrap peers only while too few were kept
     ([[bootstrap-peers-to-join-only]], 0.4.1).

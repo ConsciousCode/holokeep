@@ -312,6 +312,16 @@ scenario_edits() {
     holds two /soup/wiki/linked/logs/HEAD log || fail "two lost the first name"
     sh_on one 'echo more >> /soup/wiki/linked/main && cp -a /soup/wiki/linked /soup/wiki/copied' || fail "one couldn't cp -a hard links"
     holds one /soup/wiki/linked/logs/HEAD log || fail "a write to one name showed through the other"
+    # A mount point mv'd into another anchor is its link moving, not the
+    # anchor copied and emptied
+    local mounted
+    sh_on one 'mkdir /soup/moving && echo moved > /soup/moving/f && mkdir /soup/wiki/into'
+    wait_for "one's new mount point to be committed" sh_on one "hk fs stat /soup/moving | grep -q '^mounts	'"
+    mounted=$(sh_on one 'hk fs stat /soup/moving' | sed -n 's/^mounts\t//p')
+    sh_on one 'mv /soup/moving /soup/wiki/into/' || fail "one couldn't mv a mount point into another anchor"
+    wait_for "the moved mount point to name the same anchor" sh_on one "hk fs stat /soup/wiki/into/moving | grep -qx 'mounts	$mounted'"
+    holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied"
+    wait_for "two to read through the moved mount point" holds two /soup/wiki/into/moving/f moved
 }
 
 # Where a block's copies are: here and on the other member, asked or as

@@ -61,9 +61,13 @@ Behaviour at a mount point:
   filesystem) unless they've also allowed this user to write it, in which case what's
   written is set for their view. A mount point inside the view refers to *their* view
   of the anchor it names.
-- **Renaming** a mount point renames the link. Moving a file across a mount point
-  moves it between anchors, so `rename` fails with `EXDEV` (cross-device link), and
-  `mv` copies instead.
+- **Renaming** a mount point renames the link, into another anchor too: the link is
+  made where it's going, then removed from where it was, and the anchor it names is
+  untouched, so `mv` keeps it an anchor. A mount point is shown as the directory it
+  mounts and is never empty, so a rename over one fails with `ENOTEMPTY` rather than
+  dropping its link. Moving anything else between anchors fails with `EXDEV`
+  (cross-device link), and `mv` copies instead. The whole mount is one device: `EXDEV`
+  says only that the move isn't done as a rename yet.
 - **`rmdir`** on a mount point removes the link, whatever the anchor contains, like
   unmounting; the anchor is left as it was. `rm -r` removes the anchor's contents
   first, as it would for any directory.

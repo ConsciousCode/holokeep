@@ -1401,10 +1401,10 @@ impl Soup {
         }
         let (anchor, from) = self.overlay_of(parent)?;
         let (other, to) = self.overlay_of(new_parent)?;
-        if anchor != other {
-            return Err(Errno::EXDEV);
-        }
         let (from, to) = (from.join(name), to.join(new_name));
+        if anchor != other {
+            return self.rename_mount_point((parent, name, &anchor, &from), (new_parent, new_name, &other, &to), no_replace);
+        }
         if from == to {
             return Ok(());
         }
@@ -1416,6 +1416,10 @@ impl Soup {
         if self.at(&catalog, &anchor, &to)?.is_some() {
             if no_replace {
                 return Err(Errno::EEXIST);
+            }
+            // A mount point's shown as the directory it mounts, never empty
+            if self.mount_point_at(&catalog, &anchor, &to)? {
+                return Err(Errno::ENOTEMPTY);
             }
             let replaced = self.kind(&catalog, &Inode::Path(anchor.clone(), to.clone(), None))?;
             match (source == Kind::Directory, replaced == Kind::Directory) {
@@ -1480,6 +1484,50 @@ impl Soup {
         drop(catalog);
         self.committer.touched(&anchor);
         Ok(())
+    }
+
+    /// Rename a mount point from one anchor to another: the link moves,
+    /// made where it's going before it goes from where it was, and the
+    /// anchor it names is untouched. Anything else between anchors is
+    /// `EXDEV` still, which `mv` copies.
+    fn rename_mount_point(&self, (parent, name, anchor, from): (u64, &OsStr, &Link, &Path), (new_parent, new_name, other, to): (u64, &OsStr, &Link, &Path), no_replace: bool) -> Result<(), Errno> {
+        let catalog = self.catalog()?;
+        let Kind::Symlink(target) = self.kind_kept(&catalog, &Inode::Path(anchor.clone(), from.to_path_buf(), None))? else {
+            return Err(Errno::EXDEV);
+        };
+        if !to_anchor(&target) {
+            return Err(Errno::EXDEV);
+        }
+        // Into the anchor it names, it would be all that reached it
+        if target.strip_prefix(b"/anchors/").and_then(|rest| rest.split(|&byte| byte == b'/').next()) == Some(other.to_string().as_bytes()) {
+            return Err(Errno::EINVAL);
+        }
+        // What it replaces must be what a directory can: an empty one
+        let replacing = match self.at(&catalog, other, to)? {
+            None => false,
+            Some(_) if no_replace => return Err(Errno::EEXIST),
+            Some(_) => match self.kind_kept(&catalog, &Inode::Path(other.clone(), to.to_path_buf(), None))? {
+                Kind::Directory if self.overlay_entries(&catalog, other, to, &None)?.is_empty() => true,
+                Kind::Directory => return Err(Errno::ENOTEMPTY),
+                Kind::Symlink(over) if to_anchor(&over) => return Err(Errno::ENOTEMPTY),
+                _ => return Err(Errno::ENOTDIR),
+            },
+        };
+        drop(catalog);
+        if replacing {
+            self.rmdir(new_parent, new_name)?;
+        }
+        self.symlink(new_parent, new_name, Path::new(OsStr::from_bytes(&target)))?;
+        self.unlink(parent, name)?;
+        self.inodes().via_moved(&(parent, name.as_bytes().to_vec()), &(new_parent, new_name.as_bytes().to_vec()));
+        Ok(())
+    }
+
+    /// Whether a path of an anchor is a mount point. One is never taken as
+    /// an empty directory to rename over, so no anchor's link is lost to
+    /// a rename.
+    fn mount_point_at(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<bool, Errno> {
+        Ok(matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None))?, Kind::Symlink(target) if to_anchor(&target)))
     }
 
     /// Where a loose file of `anchors/` is kept.

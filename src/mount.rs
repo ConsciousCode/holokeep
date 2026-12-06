@@ -3174,6 +3174,47 @@ mod tests {
     }
 
     #[test]
+    fn a_mount_point_moved_to_another_anchor_is_its_link_moving() {
+        let scratch = Scratch::new("mount-move");
+        let (soup, _, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        let wiki = soup.mkdir(ROOT, OsStr::new("wiki")).expect("mkdir");
+        let (_, fh) = soup.create(wiki.ino.0, OsStr::new("page.md")).expect("create");
+        soup.write(fh, 0, b"page").expect("write");
+        soup.release(fh);
+        let projects = soup.mkdir(ROOT, OsStr::new("projects")).expect("mkdir").ino.0;
+        soup.mkdir(projects, OsStr::new("full")).expect("mkdir");
+        soup.create(ino(&soup, "projects/full").expect("full").ino.0, OsStr::new("f")).expect("create");
+        let (_, fh) = soup.create(ROOT, OsStr::new("notes")).expect("create");
+        soup.release(fh);
+        soup.commit();
+        let made: Link = String::from_utf8(soup.link(soup.resolve_kept(ROOT, OsStr::new("wiki")).expect("link").ino.0).expect("readlink")).expect("utf-8")
+            .strip_prefix("/mnt/soup/anchors/").expect("to an anchor").parse().expect("anchor");
+        let was = value(&repo, &made);
+
+        // What would be lost, or would lose it, is refused, and what isn't
+        // a mount point is copied by mv as before
+        assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), projects, OsStr::new("full"), false).err(), Some(Errno::ENOTEMPTY));
+        assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), ROOT, OsStr::new("projects"), false).err(), Some(Errno::ENOTEMPTY), "nor another mount point");
+        assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), projects, OsStr::new("full"), true).err(), Some(Errno::EEXIST));
+        assert_eq!(soup.rename(ROOT, OsStr::new("wiki"), wiki.ino.0, OsStr::new("self"), false).err(), Some(Errno::EINVAL), "into itself");
+        assert_eq!(soup.rename(ROOT, OsStr::new("notes"), projects, OsStr::new("notes"), false).err(), Some(Errno::EXDEV));
+
+        // The link moves, and the anchor it names is as it was
+        soup.mkdir(projects, OsStr::new("empty")).expect("mkdir");
+        soup.rename(ROOT, OsStr::new("wiki"), projects, OsStr::new("empty"), false).expect("rename");
+        assert_eq!(ino(&soup, "projects/empty").expect("moved").ino, wiki.ino, "where the kernel takes it to have moved");
+        assert_eq!(ino(&soup, "wiki").err(), Some(Errno::ENOENT));
+        soup.commit();
+        assert_eq!(value(&repo, &made), was, "the anchor untouched");
+        let elsewhere = Soup::new(Box::new(move || Catalog::open_repo(&repo)), None).at_dir(PathBuf::from("/elsewhere"));
+        let moved = elsewhere.resolve_kept(ino(&elsewhere, "projects").expect("projects").ino.0, OsStr::new("empty")).expect("link");
+        assert_eq!(elsewhere.link(moved.ino.0).expect("readlink"), format!("/elsewhere/anchors/{made}").into_bytes(), "kept as a link to it");
+        assert_eq!(read(&elsewhere, "projects/empty/page.md"), b"page");
+        assert_eq!(names(&elsewhere, ""), ["cid", "anchors", "tags", "machines", "notes", "projects"]);
+    }
+
+    #[test]
     fn a_mount_point_is_a_link_where_its_anchor_is_above() {
         let scratch = Scratch::new("mount-loops");
         let (soup, anchor, repo) = writable(&scratch);

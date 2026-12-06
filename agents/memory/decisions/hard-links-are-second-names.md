@@ -1,6 +1,6 @@
 ---
 name: hard-links-are-second-names
-description: "a hard link in the mount is a second name for what a file is now (its block by a mark, or a copy in the work directory), not a shared inode: later writes don't show through the other name, each counts one link; anchors not yet"
+description: "a hard link in the mount is a second name for what a file is now (its block by a mark, or a copy in the work directory), not a shared inode: later writes don't show through the other name, each counts one link; mount points move between anchors as links"
 kind: decision
 date: 2026-12-05
 status: accepted
@@ -28,7 +28,23 @@ again (backup snapshots, git objects), so a second name loses nothing
 they need. The user approved: "Yes go ahead and build that, maybe then
 we can worry about hardlinking anchors".
 
-**Open.** Hard links across anchors, which the user raised as next.
+**Refined (same day).** The user put the principle: "I don't actually
+think we should try to pretend this is a normal filesystem and try to
+fake mutability like that. If someone hard links to a file in a unixfs
+object that isn't itself an anchor, that should be it; it links to that
+immutable object. If they want to hard link mutably, they can promote
+to an anchor first." A link to an anchor that follows it is a mount
+point (`ln -s` to `/anchors/<id>`); copying its CID is a snapshot.
+
+`EXDEV` between anchors is the mount's own choice, not separate
+devices (the whole mount is one `st_dev`): it says the move isn't done
+as a rename yet, so `mv` copies. 0.5.2 moves a mount point between
+anchors as its link: before, `mv` copied the anchor's tree and then
+emptied the anchor, as `rm -r` would.
+
+**Open.** Files and directories moved between anchors by CID, and hard
+links across anchors the same way; first, a pending mark should hold
+its block till it's committed, as nothing does now.
 
 **Guard.** The unit test `a_hard_link_is_a_second_name_for_what_a_file_is_now`
 (fails without the fill) and the mesh scenario `edits` (`mv` and
