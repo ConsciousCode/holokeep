@@ -130,8 +130,11 @@ the soup).
   the file is now: a mark naming its block if the anchor had it, otherwise a copy,
   after any part still to be copied from the anchor. The soup doesn't pretend a file
   is mutable on its own: the names don't share later writes, so each counts one link.
-  To share writes, make the file an anchor first (`hk fs anchor`) and link to the
-  anchor with a symlink. A link in a served anchor fails with `EPERM`.
+  To share writes, make the file an anchor first (`hk fs anchor`): a hard link to a
+  file anchor is a mount point, so whatever the anchor is set to shows under both
+  names. (A directory anchor is linked live with a symlink to `/anchors/<anchor>`,
+  as the kernel takes no hard links to directories.) A link in a served anchor fails
+  with `EPERM`.
 - **Committing.** When a commit is due (see [[#Committing]]), the overlay is imported:
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new

@@ -1284,7 +1284,7 @@ impl Soup {
     /// is named again by its block, copying nothing; what's in a work
     /// directory is copied. The two names don't share what's written to
     /// them after, so each still counts one link: to share writes, a file
-    /// is made an anchor first.
+    /// is made an anchor first, as a file anchor is linked as itself.
     pub fn hard_link(&self, ino: u64, new_parent: u64, new_name: &OsStr) -> Result<FileAttr, Errno> {
         let Inode::Path(anchor, from, _) = self.inode(ino)? else {
             return Err(Errno::EPERM);
@@ -1297,6 +1297,14 @@ impl Soup {
         }
         if self.kind(&catalog, &Inode::Path(anchor.clone(), from.clone(), None))? == Kind::Directory {
             return Err(Errno::EPERM);
+        }
+        // A file anchor is linked as itself: a mount point, showing
+        // whatever it's set to, in both places. The kernel must have a file
+        // back, as what's linked is one
+        if from.as_os_str().is_empty() {
+            drop(catalog);
+            self.symlink(new_parent, new_name, &Path::new("/anchors").join(anchor.to_string()))?;
+            return self.resolve(new_parent, new_name);
         }
         self.prepare(&catalog, &other)?;
         self.keep_committed(&catalog, &other, &to, true)?;

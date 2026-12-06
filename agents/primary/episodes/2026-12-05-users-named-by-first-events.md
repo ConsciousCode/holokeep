@@ -88,3 +88,19 @@ before that commit shows it. The full suite failed `fork_merge`: my
 `edits` steps throttled the wiki's commits. Moved them to anchors of
 their own and added it to the lesson
 scenarios-run-by-name-hid-their-order.
+
+## After: a hard link to a file anchor, 0.5.4 (2026-12-06)
+
+The user: hard links to anchors link the anchor; to UnixFS files, the
+CID. Files are never promoted on their own, so only file anchors needed
+work: a hard link to one is a mount point now, answered as a file (the
+kernel checks the type a link answers with). Write bit as the anchor
+flag: advised against, the user agreed it's less complexity.
+
+The full suite found two real bugs through the new step, both left for
+the bug-catching the user asked for next (in state.md): the mount never
+tells the kernel of outside changes, so `hk fs anchor` then a write
+within a second is EINVAL; and `hk fs` sees only what's committed, while
+a busy anchor commits only every 120 s. The step now waits 2 s and uses
+a fresh anchor; the run by name had passed three times, the full suite
+failed it twice.

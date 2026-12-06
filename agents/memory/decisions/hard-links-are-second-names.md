@@ -42,6 +42,17 @@ as a rename yet, so `mv` copies. 0.5.2 moves a mount point between
 anchors as its link: before, `mv` copied the anchor's tree and then
 emptied the anchor, as `rm -r` would.
 
+The user, 2026-12-06: "hard links to anchors should link the anchor (so
+sets appear in both locations), and hard links to unixfs files should
+target their CID regardless of if they are later auto-promoted to anchor
+for mutability". Files are never promoted on their own (writing one sets
+its enclosing anchor; only directories are detached, by rules, when
+made), so the CID rule already held; 0.5.4 links a file anchor as a
+mount point. Directory anchors are linked live by symlink, as the kernel
+refuses hard links to directories. Write permission as the anchor flag
+was considered and not taken: every file in an anchor is writable
+through it, and tools chmod freely.
+
 0.5.3 moves anything between anchors as a rename (`rename_between`,
 `graft`): what the anchor had with nothing changed under it by a mark,
 work files moved into the other work directory with `moved_in_place`

@@ -3378,6 +3378,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_link_to_a_file_anchor_is_the_anchor_in_both_places() {
+        let scratch = Scratch::new("mount-link-anchor");
+        let (soup, anchor, repo) = writable(&scratch);
+        std::fs::write(scratch.path().join("abc.txt"), "before").expect("write");
+        let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        let file = AnyCid::V1(Importer::default().add_path(&scratch.path().join("abc.txt"), &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+        let file_anchor = catalog.new_anchor().expect("anchor");
+        catalog.set_anchor(&file_anchor, &file).expect("set");
+        drop(catalog);
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("anchor").ino.0;
+        let at = ino(&soup, &format!("anchors/{file_anchor}")).expect("file anchor");
+
+        let linked = soup.hard_link(at.ino.0, top, OsStr::new("abc.txt")).expect("link");
+        assert_eq!(linked.kind, FileType::RegularFile, "a file, as what's linked is");
+        let kept = soup.resolve_kept(top, OsStr::new("abc.txt")).expect("kept");
+        assert_eq!(soup.link(kept.ino.0).expect("readlink"), format!("/anchors/{file_anchor}").into_bytes(), "a mount point");
+        // Linked again through the mount point, the anchor still
+        soup.hard_link(ino(&soup, &format!("anchors/{anchor}/abc.txt")).expect("linked").ino.0, top, OsStr::new("again.txt")).expect("link");
+        // What it's set to after shows in every place
+        let fh = soup.open(at.ino.0, true, false).expect("open");
+        soup.write(fh, 6, b" and after").expect("write");
+        soup.release(fh);
+        soup.commit();
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/abc.txt")), b"before and after");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/again.txt")), b"before and after");
+    }
+
+    #[test]
     fn a_file_anchor_is_written_and_saved_over() {
         let scratch = Scratch::new("mount-file-anchor");
         let repo = scratch.path().join("repo");
