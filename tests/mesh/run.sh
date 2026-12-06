@@ -158,6 +158,14 @@ scenario_write_read() {
     sh_on one 'hk node version' | grep -q '^mount /soup2	.*	a build replaced since it started: restart it$' || fail "one doesn't say its second mount's build was replaced"
     sh_on one 'hk node version' | grep -q '^mount /soup	.*	this build$' || fail "one's first mount isn't this build"
     sh_on one 'fusermount3 -u /soup2'
+    # What each is doing: who's writing the database, each process as /proc
+    # shows it, and what the node and mount say, each in a file of its own
+    # (said whole first: grep -q stops reading at the first match, and the
+    # pipe failing would fail the step under pipefail)
+    doing=$(sh_on one 'hk node doing')
+    grep -q '^database	' <<<"$doing" || fail "one's doing doesn't say who's writing the database"
+    grep -q '^mount /soup	pid [0-9]*	cpu [0-9]*%	' <<<"$doing" || fail "one's doing doesn't show its mount"
+    wait_for "one's node and mount to say what they're doing" sh_on one 'pids=$(hk node version | sed -nE "s/^(node|mount \/soup)\tpid ([0-9]+)\t.*/\2/p"); [ "$(echo $pids | wc -w)" = 2 ] && for p in $pids; do [ -e ~/.holokeep/doing/$p ] || exit 1; done'
 }
 
 # An anchor two serves from a 9P server is read and written through one's

@@ -757,6 +757,10 @@ const PUBLIC_UNITS: &str = "what's public is kept by unit";
 /// The migration walking what each keep and anchor holds, once.
 const KEPT_REACH: &str = "what's kept is kept by holder";
 
+/// The migration walking it all again, once, for repos where anchors
+/// went unwalked as a user was named by a first event (0.5.7).
+const KEPT_REACH_AGAIN: &str = "what's kept is walked again, for anchors missed";
+
 /// Uses noted are written as the catalog's let go of, waiting for what's
 /// writing as any write does: there's no later to keep them for.
 impl Drop for Catalog {
@@ -1803,6 +1807,7 @@ impl Catalog {
         catalog.claims = Some(claims);
         catalog.shards = shards;
         catalog.migrate(KEPT_REACH, |catalog| catalog.claims.as_ref().map_or(Ok(()), |claims| claims.rebuild_kept()))?;
+        catalog.migrate(KEPT_REACH_AGAIN, |catalog| catalog.claims.as_ref().map_or(Ok(()), |claims| claims.rebuild_kept()))?;
         Ok(catalog)
     }
 
@@ -4029,6 +4034,17 @@ impl Catalog {
     /// `at`: its history, as a graph.
     pub fn sets_of(&self, anchor: &Link) -> Result<Vec<SetOf>> {
         self.claims.as_ref().ok_or(Error::NoClaims)?.sets(anchor.multihash())
+    }
+
+    /// Walk each keep's target and anchor that holds what it reaches but
+    /// was never walked for it, so what it holds counts as kept, and is
+    /// this account's to read: see `ClaimStore::walk_missed_holders`.
+    /// Returns how many were.
+    pub fn walk_missed_holders(&self) -> Result<usize> {
+        let Some(claims) = &self.claims else {
+            return Ok(0);
+        };
+        self.db.atomically(|| claims.walk_missed_holders())
     }
 
     /// Fetch what isn't here through a running node, as read: as the mount

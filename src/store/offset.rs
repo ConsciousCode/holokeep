@@ -539,6 +539,28 @@ impl OffsetStore {
         rows.map(|bytes| super::decode_key(NAME, &bytes?)).collect()
     }
 
+    /// A blob's ranges, by where each starts in it: the block, its offset
+    /// and its length. A block found at two places in the blob is a range
+    /// once, at the first.
+    pub fn ranges_in_order(&self, blob: Key<'_>) -> Result<Vec<(Multihash, u64, u64)>> {
+        let Some(id) = self.db.lookup(blob)? else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.db.conn().prepare_cached(
+            "SELECT m.multihash, r.offset, r.len FROM offset_ranges r JOIN multihashes m ON m.id = r.block
+             WHERE r.blob = ?1 ORDER BY r.offset",
+        )?;
+        let rows = stmt.query_map([id], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?;
+        rows.map(|row| {
+            let (block, offset, len) = row?;
+            let (Ok(offset), Ok(len)) = (u64::try_from(offset), u64::try_from(len)) else {
+                return Err(Error::Invalid { store: NAME, reason: "a range at a negative offset".into() });
+            };
+            Ok((super::decode_key(NAME, &block)?, offset, len))
+        })
+        .collect()
+    }
+
     /// The blocks a blob's ranges are, and whether each is a range of
     /// any other blob too.
     pub fn ranges_of(&self, blob: Key<'_>) -> Result<Vec<(Multihash, bool)>> {

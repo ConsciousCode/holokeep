@@ -576,6 +576,7 @@ impl Committer {
             let Some(mount) = mount else {
                 continue;
             };
+            let _doing = crate::doing::now(format!("committing {anchor}"));
             // What's partial is filled first, so nothing's imported with holes
             if let Err(e) = self.filler.complete(catalog, &anchor) {
                 eprintln!("{anchor} couldn't be committed, not all of it having been copied: {e}");
@@ -678,6 +679,7 @@ impl Committer {
     /// moved out, an overlay imports as it did; and with its files gone too,
     /// it's what it was over, so there's nothing to commit.
     fn bring_into_step(&self, catalog: &mut Catalog, mount: &Mount) -> crate::store::Result<()> {
+        let _doing = crate::doing::now(format!("bringing {} into step with what it's been set to", mount.anchor));
         self.filler.complete(catalog, &mount.anchor)?;
         let Ok(underway) = self.writing.try_lock() else {
             return Ok(());
@@ -709,35 +711,43 @@ impl Committer {
         Ok(())
     }
 
+    /// Ready what the mount before left, before anything's served: what it
+    /// was letting go of is gone, and what it left to copy is known.
+    pub fn prepare(&self) {
+        let catalog = match (self.open)() {
+            Ok(catalog) => catalog,
+            Err(e) => return eprintln!("not committing what was written before: {e}"),
+        };
+        if let Some(work) = &self.filler.work {
+            for entry in fs::read_dir(work).into_iter().flatten().flatten() {
+                if entry.file_name().as_bytes().starts_with(DROPPED.as_bytes()) {
+                    let _ = discard(&entry.path());
+                }
+            }
+        }
+        self.filler.load(&catalog);
+    }
+
     /// Commit every overlay mount, as after a mount that ended before it
-    /// could.
+    /// could: as what's written is, so it waits on what's written
+    /// meanwhile, or that on it, and the mount serves as it goes.
+    fn recover_with(&self, catalog: &mut Catalog) {
+        let _doing = crate::doing::now("committing what the mount before left");
+        for mount in catalog.mounts().unwrap_or_default().into_iter().filter(|mount| mount.overlay) {
+            self.touched(&mount.anchor);
+        }
+        self.commit(catalog, true);
+        if let Some(work) = &self.filler.work {
+            audit(catalog, work);
+        }
+    }
+
+    /// Ready and commit what the mount before left, all at once.
+    #[cfg(test)]
     pub fn recover(&self) {
+        self.prepare();
         match (self.open)() {
-            Ok(mut catalog) => {
-                // What was being let go of when the mount before ended
-                if let Some(work) = &self.filler.work {
-                    for entry in fs::read_dir(work).into_iter().flatten().flatten() {
-                        if entry.file_name().as_bytes().starts_with(DROPPED.as_bytes()) {
-                            let _ = discard(&entry.path());
-                        }
-                    }
-                }
-                self.filler.load(&catalog);
-                for mount in catalog.mounts().unwrap_or_default().into_iter().filter(|mount| mount.overlay) {
-                    if let Err(e) = self.filler.complete(&catalog, &mount.anchor) {
-                        eprintln!("{} couldn't be committed, not all of it having been copied: {e}", mount.anchor);
-                        continue;
-                    }
-                    if let Err(e) = import(&mut catalog, &mount, &|| true) {
-                        eprintln!("{} couldn't be committed: {e}", mount.anchor);
-                    }
-                    self.imported(&mount.path);
-                }
-                self.reconcile(&mut catalog);
-                if let Some(work) = &self.filler.work {
-                    audit(&catalog, work);
-                }
-            },
+            Ok(mut catalog) => self.recover_with(&mut catalog),
             Err(e) => eprintln!("not committing what was written before: {e}"),
         }
     }
@@ -746,7 +756,10 @@ impl Committer {
     /// its own with a catalog of its own.
     pub fn run(self: Arc<Self>) {
         std::thread::spawn(move || {
-            let mut catalog = None;
+            let mut catalog = (self.open)().map_err(|e| eprintln!("not committing what was written before: {e}")).ok();
+            if let Some(catalog) = &mut catalog {
+                self.recover_with(catalog);
+            }
             let mut reconciled = 0u32;
             while !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(super::write::TICK);
@@ -1749,7 +1762,9 @@ impl Soup {
                 Ok(None) => {},
                 Err(e) => eprintln!("the root anchor couldn't be kept, so what it names may be collected: {e}"),
             }
-            self.committer.recover();
+            // What the mount before left is committed as the mount serves,
+            // which a lot left would keep waiting
+            self.committer.prepare();
             Arc::clone(&self.committer).run();
         }
     }

@@ -1,5 +1,6 @@
-//! Which `hk` processes run for a repo, the node and its mounts, and
-//! whether each runs the build installed now: `hk node version`.
+//! Which `hk` processes run for a repo, the node, its mounts and any other
+//! command, and whether each runs the build installed now: `hk node
+//! version`, and `hk node doing`.
 //!
 //! An install puts a new file where the old one was, so a process started
 //! before it keeps running the old file, which Linux then shows as
@@ -18,6 +19,8 @@ pub enum Role {
     Node,
     /// `hk mount`, with what it was given after `mount`.
     Mount(Vec<String>),
+    /// Any other command, with what it was given, but its repo.
+    Command(Vec<String>),
 }
 
 /// Which build a process runs, beside the one asking.
@@ -41,7 +44,8 @@ pub struct Running {
     pub build: Build,
 }
 
-/// The node and mounts this user runs for `repo`, found in `/proc`.
+/// The node, mounts and other commands this user runs for `repo`, found
+/// in `/proc`, the node first, then mounts, then commands.
 /// `home` is where the default repo is found from, for a process given
 /// none.
 pub fn for_repo(repo: &Path, home: Option<&Path>) -> Vec<Running> {
@@ -78,7 +82,7 @@ pub fn for_repo(repo: &Path, home: Option<&Path>) -> Vec<Running> {
             Some(Running { pid, role, started, build })
         })
         .collect();
-    found.sort_by_key(|running| (running.role != Role::Node, running.pid));
+    found.sort_by_key(|running| (match running.role { Role::Node => 0, Role::Mount(_) => 1, Role::Command(_) => 2 }, running.pid));
     found
 }
 
@@ -87,8 +91,8 @@ fn args(cmdline: &[u8]) -> Vec<String> {
     cmdline.split(|&b| b == 0).filter(|arg| !arg.is_empty()).skip(1).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
 }
 
-/// Whether the arguments run a node or a mount, skipping `--repo` and its
-/// value wherever they're put.
+/// Whether the arguments run a node, a mount or another command, skipping
+/// `--repo` and its value wherever they're put.
 fn role(args: &[String]) -> Option<Role> {
     let mut words = Vec::new();
     let mut rest = args.iter();
@@ -102,7 +106,8 @@ fn role(args: &[String]) -> Option<Role> {
     match words.as_slice() {
         [node, run, ..] if node == "node" && run == "run" => Some(Role::Node),
         [mount, rest @ ..] if mount == "mount" => Some(Role::Mount(rest.to_vec())),
-        _ => None,
+        [] => None,
+        words => Some(Role::Command(words.to_vec())),
     }
 }
 
@@ -150,9 +155,10 @@ mod tests {
         assert_eq!(role(&words("--repo /r node run")), Some(Role::Node));
         assert_eq!(role(&words("mount --repo /r /home/a/soup")), Some(Role::Mount(words("/home/a/soup"))));
         assert_eq!(role(&words("--repo=/r mount /s")), Some(Role::Mount(words("/s"))));
-        assert_eq!(role(&words("node status")), None);
-        assert_eq!(role(&words("get bafy")), None);
-        assert_eq!(role(&words("--repo node run")), None, "node is the repo's name here");
+        assert_eq!(role(&words("node status")), Some(Role::Command(words("node status"))));
+        assert_eq!(role(&words("--repo /r add big")), Some(Role::Command(words("add big"))));
+        assert_eq!(role(&words("--repo node run")), Some(Role::Command(words("run"))), "node is the repo's name here");
+        assert_eq!(role(&words("--repo /r")), None);
     }
 
     #[test]

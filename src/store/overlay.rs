@@ -556,6 +556,49 @@ impl Catalog {
         })
     }
 
+    /// What a file in a work directory is, without reading it, if it's
+    /// what the anchor had at its path: unchanged since it was imported in
+    /// place, as its fingerprint says, as a blob whose ranges are, in
+    /// order, that file's leaves, and cover it. None if it must be read,
+    /// as a file that's new or changed must, or one with a block twice,
+    /// which its blob has as a range once.
+    fn unchanged_in_place(&self, path: &Path, size: u64, base: &Base) -> Result<Option<DagLink>> {
+        let (Some((cid, Some(tsize))), Some(offsets)) = (base, &self.offsets) else {
+            return Ok(None);
+        };
+        // Many files unchanged let others write between them, as many read do
+        self.breathe()?;
+        let Ok(path) = fs::canonicalize(path) else {
+            return Ok(None);
+        };
+        // A raw leaf's the whole file, and isn't read to be told so
+        let leaves = if cid.codec() == RAW_CODEC {
+            vec![(0, cid.clone())]
+        } else {
+            match export::leaves(self, cid) {
+                Ok(leaves) => leaves,
+                Err(_) => return Ok(None),
+            }
+        };
+        for file in offsets.external_at(&path)? {
+            if file.changed() {
+                continue;
+            }
+            let ranges = offsets.ranges_in_order(file.blob.as_ref())?;
+            let mut end = 0u64;
+            let mut fits = ranges.len() == leaves.len();
+            for ((block, offset, len), (at, leaf)) in ranges.iter().zip(&leaves) {
+                let same = block.as_ref() == leaf.multihash();
+                fits = fits && same && *offset == end && at == offset;
+                end = offset.saturating_add(*len);
+            }
+            if fits && end == size {
+                return Ok(Some(DagLink { cid: Cidv1::from(cid.clone()), tsize: *tsize, filesize: 0 }));
+            }
+        }
+        Ok(None)
+    }
+
     /// What's at a path of an overlay now, built over what the anchor had
     /// there, or nothing: of its work directory, if it has one. What's new
     /// in the work directory that the rules heeded say to skip is left
@@ -574,7 +617,10 @@ impl Catalog {
         let work_here = work_at.unwrap_or_default();
         let marked_below = marks.range(rel.to_path_buf()..).take_while(|(path, _)| path.starts_with(rel)).any(|(path, _)| path != rel);
         match meta {
-            Some(meta) if !meta.is_dir() => Ok(importer.add_path(&work_here, &mut InPlace::new(self), &mut |_, _| {})?),
+            Some(meta) if !meta.is_dir() => match meta.is_file().then(|| self.unchanged_in_place(&work_here, meta.len(), &base)).transpose()?.flatten() {
+                Some(link) => Ok(Some(link)),
+                None => Ok(importer.add_path(&work_here, &mut InPlace::new(self), &mut |_, _| {})?),
+            },
             None if !marked_below => Ok(base.map(|(cid, size)| DagLink { cid: Cidv1::from(cid), tsize: size.unwrap_or_default(), filesize: 0 })),
             _ => {
                 // A directory, of what's in the work directory over what
@@ -797,6 +843,64 @@ mod tests {
         assert!(marks.contains_key(Path::new("again")) && !marks.contains_key(Path::new("moved")));
         catalog.clear_overlay_marks(&anchor, Path::new("")).expect("clear");
         assert!(catalog.overlay_marks(&anchor).expect("marks").is_empty());
+    }
+
+    /// A file in a work directory, unchanged since it was committed, isn't
+    /// read again: what the anchor had there is what it is. Its
+    /// fingerprint says so, and the blob it was imported as being, range
+    /// by range, what the anchor had. So bytes changed under a fingerprint
+    /// put back go unseen, which is how this tells it wasn't read.
+    #[test]
+    fn whats_committed_and_unchanged_isnt_read_again() {
+        let scratch = Scratch::new("overlay-unchanged");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let anchor = catalog.new_anchor().expect("anchor");
+        let mount = Mount { anchor, path: scratch.path().join("work"), chunk_size: 1024, width: crate::dag::FILE_WIDTH, hidden: true, overlay: true };
+        catalog.mount(&mount).expect("mount");
+        // Many leaves, none the same, and one
+        let leaves = |seed: char| -> String {
+            (0..1000u32).fold(String::new(), |mut all, i| {
+                std::fmt::Write::write_fmt(&mut all, format_args!("{seed}{i:04}")).expect("write");
+                all
+            })
+        };
+        let (big, small) = (mount.path.join("dir/big"), mount.path.join("small"));
+        write(&big, &leaves('a'));
+        write(&small, "one leaf");
+        let first = catalog.import_overlay(&mount).expect("commit");
+
+        // Written over in place, the same size, with its time put back
+        let unseen = |path: &Path, data: &str| {
+            let was = fs::metadata(path).expect("meta").modified().expect("mtime");
+            let file = fs::OpenOptions::new().write(true).open(path).expect("open");
+            std::io::Write::write_all(&mut &file, data.as_bytes()).expect("write");
+            file.set_times(fs::FileTimes::new().set_modified(was)).expect("times");
+        };
+        unseen(&big, &leaves('b'));
+        unseen(&small, "two leaf");
+        assert_eq!(catalog.import_overlay(&mount).expect("commit"), first, "neither read");
+
+        // Seen to have changed, each is read
+        let touch = |path: &Path| {
+            let later = fs::metadata(path).expect("meta").modified().expect("mtime") + std::time::Duration::from_secs(1);
+            fs::File::open(path).expect("open").set_times(fs::FileTimes::new().set_modified(later)).expect("times");
+        };
+        touch(&big);
+        touch(&small);
+        let second = catalog.import_overlay(&mount).expect("commit");
+        let expected = scratch.path().join("expected");
+        write(&expected.join("dir/big"), &leaves('b'));
+        write(&expected.join("small"), "two leaf");
+        let importer = Importer { chunk_size: 1024, hidden: true, ..Importer::default() };
+        assert_eq!(second, AnyCid::V1(importer.add_path(&expected, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid));
+
+        // Imported but never set, as when it's written to meanwhile, what
+        // it was imported as isn't what the anchor had: it's read again
+        write(&small, "red leaf");
+        assert_eq!(catalog.import_overlay_if(&mount, &|| false).expect("import"), None);
+        write(&expected.join("small"), "red leaf");
+        let third = catalog.import_overlay(&mount).expect("commit");
+        assert_eq!(third, AnyCid::V1(importer.add_path(&expected, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid));
     }
 
     /// What's written to an overlay all at once is committed as it's

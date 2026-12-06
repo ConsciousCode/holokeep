@@ -144,7 +144,12 @@ the soup).
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new
   value is what `hk add` would produce from the tree as it is now (including hidden
-  files). A burst of changes, such as an editor saving, produces one set.
+  files). A burst of changes, such as an editor saving, produces one set. A file
+  that hasn't changed since it was last committed isn't read again. Its fingerprint
+  (size, mtime, inode) still matches the one taken when it was imported, and the
+  ranges recorded for it then are, in order, the leaves of what the anchor has at
+  its path. So the anchor keeps the link it had. Only new or changed files are read,
+  however much the work directory holds.
 
 ### Keeping old versions
 
@@ -178,7 +183,9 @@ temporary file next to the original and renaming it over the original, so the
 `anchors/` directory accepts loose files, which become the anchor when renamed over it.
 
 Unmounting commits whatever is left. Mounting again commits whatever an interrupted
-mount didn't.
+mount didn't. That happens on the committer's thread, the way any commit does, while
+the mount already serves. A lot left uncommitted would otherwise keep every access
+to the mount waiting until it was all in.
 
 ## Threads
 

@@ -3357,6 +3357,37 @@ mod tests {
         assert_eq!(value(&repo, &anchor), expected);
     }
 
+    /// What the mount before left uncommitted is committed as the mount
+    /// serves, not before it starts: as anything written is, so it waits
+    /// while something's being changed, and goes in once nothing is.
+    #[test]
+    fn whats_left_uncommitted_is_committed_as_the_mount_serves() {
+        let scratch = Scratch::new("mount-recover-serving");
+        let (soup, anchor, repo) = writable(&scratch);
+        let file = ino(&soup, &format!("anchors/{anchor}/a")).expect("a").ino.0;
+        let fh = soup.open(file, true, true).expect("open");
+        soup.write(fh, 0, b"left").expect("write");
+        soup.release(fh);
+        let was = value(&repo, &anchor);
+        drop(soup);
+
+        let opened = repo.clone();
+        let again = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None).writable(repo.join("work"));
+        let changing = again.writing();
+        again.start();
+        assert_eq!(read(&again, &format!("anchors/{anchor}/a")), b"left", "served already");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(value(&repo, &anchor), was, "not committed under a change");
+        drop(changing);
+        let started = std::time::Instant::now();
+        while value(&repo, &anchor) == was && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        again.finish();
+        let big = vec![3u8; 3_000_000];
+        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"left"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+    }
+
     #[test]
     fn whats_left_to_copy_is_copied_when_next_mounted() {
         let scratch = Scratch::new("mount-partial-recover");

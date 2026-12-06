@@ -95,6 +95,8 @@ become. Add a line to the right index for each new note.
 - [a-new-name-no-member-could-place](lessons/a-new-name-no-member-could-place.md): a renamed user stalled the mesh; rehearse identity changes from the old build
 - [scenarios-run-by-name-hid-their-order](lessons/scenarios-run-by-name-hid-their-order.md): run the whole mesh suite when scenario steps change
 - [a-premise-one-member-held](lessons/a-premise-one-member-held.md): `lost` flaked as only one member had the copy-loss its premise needed
+- [commits-read-every-work-file](lessons/commits-read-every-work-file.md): overlay commits re-hashed every work file, and start-up commits ran in FUSE init, hanging a big mount
+- [holders-left-unwalked](lessons/holders-left-unwalked.md): most anchors had no reach after the user was named, so what members sent became unreadable; a daily guard walks them
 
 ## Episodes
 

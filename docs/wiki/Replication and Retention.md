@@ -85,6 +85,14 @@ The reach is kept up as things arrive, a holder at a time:
   reach afresh. So does a change to who's authorized, which can change which
   sets count; that walks every holder's afresh.
 
+A holder's reach always holds the holder itself, so one whose reach is missing
+is found by that alone. Each day, with its scan for what's lost, the node walks
+any holder that has none and says how many it found: there should be none. When
+a user was named by a first event, most anchors on two machines went unwalked
+this way. They held nothing, so what members had sent of them stopped being
+the account's to read once its holding lapsed, a week later. 0.5.7 walks every
+holder afresh once, on upgrade, for repos where that happened.
+
 Which sets an anchor's reach starts from is judged as it's walked: sets that
 count for a user here or in the mesh, or in the view they're for, so a forged
 set adds nothing. Whether a holder counts, and for whom, is judged when asked.

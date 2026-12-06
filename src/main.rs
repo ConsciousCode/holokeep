@@ -364,6 +364,12 @@ enum NodeCommand {
     /// repo, and whether each runs this same build, or one that's been
     /// replaced since it started, as by an install, and wants restarting
     Version,
+    /// What the node, mounts and other commands running for the repo are
+    /// doing now: who's writing to the database; each one's threads,
+    /// what of a core it uses and what it reads and writes over a second,
+    /// and the repo's files it has open, as `/proc` shows them; and what
+    /// it says it's busy with, and what found the database busy
+    Doing,
     /// How far each connected member's clock is from this machine's, and
     /// the round trip it was measured over: advisory, as nothing's judged
     /// by it
@@ -1308,10 +1314,7 @@ fn running(repo: &Path) {
     }
     let now = holokeep::health::now();
     for running in found {
-        let role = match &running.role {
-            Role::Node => "node".to_owned(),
-            Role::Mount(args) => format!("mount {}", args.join(" ")),
-        };
+        let role = role_shown(&running.role);
         let started = running.started.map_or_else(|| "started when, unknown".to_owned(), |at| format!("started {}", holokeep::health::ago(at, now)));
         let build = match &running.build {
             Build::This => "this build".to_owned(),
@@ -1320,6 +1323,87 @@ fn running(repo: &Path) {
         };
         out!("{role}\tpid {}\t{started}\t{build}", running.pid);
     }
+}
+
+/// What a process found running is, as it's shown.
+#[cfg(feature = "net")]
+fn role_shown(role: &holokeep::running::Role) -> String {
+    use holokeep::running::Role;
+    match role {
+        Role::Node => "node".to_owned(),
+        Role::Mount(args) => format!("mount {}", args.join(" ")),
+        Role::Command(args) => format!("hk {}", args.join(" ")),
+    }
+}
+
+/// `hk node doing`: what the repo's node, mounts and commands are doing.
+#[cfg(feature = "net")]
+fn doing(repo: &Path) {
+    use holokeep::doing;
+    /// How many of a process's open files are shown.
+    const OPEN: usize = 8;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let found = holokeep::running::for_repo(repo, home.as_deref());
+    let who = |pid: u32| found.iter().find(|running| running.pid == pid).map_or_else(|| format!("pid {pid}"), |running| format!("{} (pid {pid})", role_shown(&running.role)));
+    match doing::locks(&repo.join("blocks.db")) {
+        Some(locks) => {
+            out!("database\t{}", locks.writer.map_or_else(|| "no one's writing to it".to_owned(), |pid| format!("written to by {}", who(pid))));
+            if let Some(pid) = locks.checkpointer {
+                out!("checkpoint\tby {}", who(pid));
+            }
+        },
+        None => out!("database\tnot open"),
+    }
+    if let Ok(wal) = std::fs::metadata(repo.join("blocks.db-wal")) {
+        out!("wal\t{}, not yet copied into the database", health::bytes(wal.len()));
+    }
+    let pids: Vec<u32> = found.iter().map(|running| running.pid).collect();
+    let seen = doing::look(&pids, repo, std::time::Duration::from_secs(1));
+    let now = doing::now_millis();
+    for running in &found {
+        let Some(seen) = seen.get(&running.pid) else {
+            continue;
+        };
+        out!("");
+        out!("{}\tpid {}\tcpu {}%\treading {}/s\twriting {}/s", role_shown(&running.role), running.pid, seen.cpu, health::bytes(seen.read), health::bytes(seen.written));
+        out!("threads\t{}", threads_shown(&seen.threads));
+        if let Some(told) = doing::told(repo, running.pid, running.started) {
+            for (since, what) in &told.doing {
+                out!("doing\t{what}, for {}", doing::lasting(now.saturating_sub(*since)));
+            }
+            for (times, last, what) in &told.waited {
+                out!("waited\t{what}: the database busy {times} times, last {} ago", doing::lasting(now.saturating_sub(*last)));
+            }
+        }
+        for path in seen.open.iter().take(OPEN) {
+            out!("open\t{}", path.display());
+        }
+        if seen.open.len() > OPEN {
+            out!("open\tand {} more", seen.open.len().saturating_sub(OPEN));
+        }
+    }
+}
+
+/// A process's threads, as how many are in each state: those waiting on
+/// the disk, with what in the kernel they wait in.
+#[cfg(feature = "net")]
+fn threads_shown(threads: &[holokeep::doing::Thread]) -> String {
+    let mut states: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for thread in threads {
+        let state = match thread.state {
+            'R' => "running".to_owned(),
+            'S' | 'I' => "waiting".to_owned(),
+            'D' if thread.wchan.is_empty() => "waiting on the disk".to_owned(),
+            'D' => format!("waiting on the disk, in {}", thread.wchan),
+            'T' | 't' => "stopped".to_owned(),
+            'Z' => "gone".to_owned(),
+            other => format!("in state {other}"),
+        };
+        let n = states.entry(state).or_default();
+        *n = n.saturating_add(1);
+    }
+    let each: Vec<String> = states.into_iter().map(|(state, n)| format!("{n} {state}")).collect();
+    format!("{}: {}", threads.len(), each.join(", "))
 }
 
 fn repo_dir(repo: Option<PathBuf>) -> anyhow::Result<PathBuf> {
@@ -2052,10 +2136,17 @@ fn mount(repo: PathBuf, dir: &Path, read_only: bool) -> anyhow::Result<()> {
     anyhow::ensure!(!foreign(&repo), "this repo is another user's: only its owner can mount it");
     // Opened here first so a repo that won't open says so before mounting
     drop(Catalog::open_repo(&repo).with_context(|| format!("opening repo {}", repo.display()))?);
+    holokeep::doing::report(&repo);
     #[cfg(feature = "net")]
     let fetcher: Option<holokeep::mount::Fetcher> = {
         let place = holokeep::net::mesh::Place::main(&repo);
-        Some(Box::new(move |cids: &[Link]| matches!(holokeep::net::daemon::fetch_blocks(&place, cids), Ok(Some(_)))))
+        Some(Box::new(move |cids: &[Link]| {
+            let _doing = holokeep::doing::now(match cids {
+                [cid] => format!("fetching {cid} through the node"),
+                cids => format!("fetching {} blocks through the node", cids.len()),
+            });
+            matches!(holokeep::net::daemon::fetch_blocks(&place, cids), Ok(Some(_)))
+        }))
     };
     #[cfg(not(feature = "net"))]
     let fetcher = None;
@@ -2771,6 +2862,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         },
         NodeCommand::Peers => peers(place)?,
         NodeCommand::Version => running(dir),
+        NodeCommand::Doing => doing(dir),
         NodeCommand::Grant { command } => grant(place, command)?,
     }
     Ok(())
@@ -2783,6 +2875,7 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     use holokeep::net::daemon;
     let RunArgs { listen, copies, low_water, high_water, capacity, copy_loss, no_collect, no_lost_scan, shared, clients, door, gateway, amino } = args;
     let config = holokeep::config::Config::load(&place.repo)?;
+    holokeep::doing::report(&place.repo);
     let tuned = config.node(&place.mesh);
     if tuned.capacity.or(tuned.target).is_some() {
         eprintln!("warning: the repo's own volume's capacity is `capacity` under [volume.default] in config.toml now; [node]'s `capacity` or `target` is read as that, if it's unsaid, till it's moved");

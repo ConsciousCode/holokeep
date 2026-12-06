@@ -396,6 +396,7 @@ Checklist:
   - [x] History as a reference, let go of explicitly (`hk anchor forget`)
   - [x] Anchors as keeps: an anchor holds what it is and was till `hk anchor rm` tombs its sets, whatever names it, so the root's only for convenience (store and node tests of anchors held unkept and unnamed, and let go of)
   - [x] What each keep and anchor holds kept as rows, its reach short of other holders, as blocks and claims arrive in any order, so whether a block's kept, for whom, and how many copies it wants are lookups and a climb over holders, not walks up the DAG; an anchor under another takes the count of the keep above it (a store test checking each change against a walk afresh; the wiki's "What each holder holds")
+  - [x] A holder whose reach was missed found by its having none and walked, daily and once on upgrade, as most anchors were when a user was named by a first event (`a_holder_whose_reach_was_missed_is_walked_when_looked_for`; how they were missed isn't found yet)
   - [x] Forgetting members gone for good (`hk node forget`)
   - [x] Seeing what a key signed (`hk device log --claims`), and what revoking it would cost, before it does
   - [x] Reporting what's lost, `Lost` claims: `hk lost scan` finds what was held here, never let go of, that something still refers to, and reports it once every member's said it hasn't got it, as a running node does daily (`hk lost add/rm/ls`, `hk node scan-lost`)
@@ -428,6 +429,7 @@ Checklist:
   - [x] Moving between anchors as a rename: what the anchor had by its block, work files moved still backing their history, mount points as links, the anchors they name untouched; marks hold their blocks till committed; no rename over a mount point drops its link (the mesh scenario `edits`)
   - [x] Mount points: a symlink to an anchor shown as the anchor, a directory of its own wherever it's reached, unless that would loop; directories reached twice are two inodes
   - [x] Committing what's open once it's synced, never a file caught halfway through being written, at a pace that backs off from at once to every 10 min as an anchor's written to often
+  - [x] Committing reads only what's new or changed: a work file whose fingerprint holds, and whose ranges are what the anchor has there, keeps its link (`whats_committed_and_unchanged_isnt_read_again`); what a mount left is committed as the next serves (`whats_left_uncommitted_is_committed_as_the_mount_serves`)
   - [x] What's set elsewhere shows, and is merged with what's written here, not hidden or undone by it
   - [x] Every committed version kept whole: a work file's blocks moved out before it's changed, so history costs only what changed
   - [x] Keeping what the root names: the root anchor kept, and mount points links to what they mount, for keeps and collection alike
@@ -480,6 +482,7 @@ Checklist:
   - [x] Superblocks: each volume carries, per node, its key and the mesh's sealed with the passphrase, the sealed root, the config, its volumes and members; `hk volume seal`, and `hk volume restore` as a fresh node or `--same-node` (the mesh suite's `superblock`: the keep and the file come back, and the same node is in the mesh again)
   - [x] Advertising what's let go of, so sightings of members connected since needn't expire
   - [x] How long a member may be away before its copies are made again elsewhere, as how long sightings last (`ttl` in `config.toml`; `hk node status` says it, checked in the mesh tests)
+  - [x] What the daemon, mounts and commands are doing: who's writing to the database, by `/proc/locks`; each one's threads, CPU, disk reads and writes and open files, by `/proc`; and what each says it's busy with and what found the database busy (`hk node doing`; unit tests in `doing`, and tried on a stuck mount)
   - [x] Which build the daemon and mounts run: `hk node version` says, of each, whether it's this build, another, or one replaced since it started, as by an install, so wanting a restart (found in `/proc`, so even an old daemon is; checked in the mesh tests by replacing a mount's binary under it)
   - [x] Trimming leaves of kept files: a file goes whole, or is split into blocks of its own once any leaf goes
   - [x] Holding what's kept: a keep is only added by a node holding all of what it keeps, fetching what isn't here first (`hk keep add`), so a keep added while what it keeps is being collected keeps a copy alive, and the trickle replicates it. Slippage then needs no timeout to be safe, only to be prompt

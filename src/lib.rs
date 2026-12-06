@@ -44,6 +44,7 @@ pub mod model;
 pub mod ninep;
 pub mod runas;
 pub mod running;
+pub mod doing;
 pub mod served;
 pub mod shell;
 pub mod store;

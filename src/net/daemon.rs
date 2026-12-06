@@ -872,6 +872,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 }
             },
             _ = redial.tick() => {
+                let _doing = crate::doing::now("dialing members");
                 if !unkept.is_empty() {
                     unkept = keep_machine(&mut node, &unkept);
                 }
@@ -879,6 +880,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 unless_busy(node.announce_written(), "noticing members of what's written")?;
             },
             _ = announce.tick() => {
+                let _doing = crate::doing::now("tending: what's watched, what's expired, what's changed, and announcing it");
                 // What's newly watched, perhaps empty, so nothing's arrived
                 if place.is_main() {
                     match watch.add_watched(node.catalog(), None) {
@@ -911,6 +913,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 git_deltas(&node);
             },
             () = tokio::time::sleep_until(trickle) => {
+                let _doing = crate::doing::now("auditing and trimming");
                 unless_busy(node.trickle(copies).map(drop), "auditing and trimming")?;
                 let paths = node.take_changed();
                 if place.is_main() {
@@ -923,6 +926,8 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 collect = later(COLLECT);
             },
             () = tokio::time::sleep_until(lost_scan), if scanning && place.is_main() => {
+                let _doing = crate::doing::now("looking for what's lost");
+                walk_missed_holders(&node)?;
                 unless_busy(node.scan_lost(), "looking for what's lost")?;
                 lost_scan = later(LOST_SCAN);
             },
@@ -1143,8 +1148,20 @@ async fn read_message(read: &mut (impl tokio::io::AsyncRead + Unpin)) -> std::io
     Ok(message)
 }
 
+/// Walk what keeps and anchors hold that was missed, as a guard on
+/// what's kept up as claims arrive: saying so, since it's a bug when any is.
+fn walk_missed_holders(node: &Node) -> Result<()> {
+    match node.catalog().walk_missed_holders() {
+        Ok(0) => {},
+        Ok(walked) => eprintln!("{walked} keeps and anchors had what they hold walked, having been missed"),
+        Err(e) => unless_busy(Err(e.into()), "walking what keeps and anchors hold")?,
+    }
+    Ok(())
+}
+
 /// Collect a sample of what's here, if it's due.
 fn collect_some(node: &mut Node) -> Result<()> {
+    let _doing = crate::doing::now("collecting");
     match node.collect(false) {
         Ok(report) if report.collected > 0 => eprintln!("collected: {} let go of, {} freed", report.collected, crate::health::bytes(report.freed)),
         Ok(_) => {},
@@ -1190,7 +1207,8 @@ fn on_change(node: &mut Node, remounts: &mut Remounts, path: PathBuf) -> Result<
 /// answered when they finish.
 #[derive(Default)]
 struct Waiting {
-    fetching: HashMap<FetchId, OwnedWriteHalf>,
+    /// Fetches clients wait on, each said to be underway till it's done.
+    fetching: HashMap<FetchId, (OwnedWriteHalf, crate::doing::Doing)>,
     auditing: HashMap<AuditId, OwnedWriteHalf>,
     trimming: HashMap<TrimId, OwnedWriteHalf>,
     checking: HashMap<super::check::CheckId, OwnedWriteHalf>,
@@ -1201,11 +1219,11 @@ struct Waiting {
 impl Waiting {
     fn wait(&mut self, waiter: Waiter, write: OwnedWriteHalf) {
         match waiter {
-            Waiter::Fetch(id) => self.fetching.insert(id, write),
-            Waiter::Audit(id) => self.auditing.insert(id, write),
-            Waiter::Trim(id) => self.trimming.insert(id, write),
-            Waiter::Check(id) => self.checking.insert(id, write),
-        };
+            Waiter::Fetch(id) => drop(self.fetching.insert(id, (write, crate::doing::now("fetching what a client asked for")))),
+            Waiter::Audit(id) => drop(self.auditing.insert(id, write)),
+            Waiter::Trim(id) => drop(self.trimming.insert(id, write)),
+            Waiter::Check(id) => drop(self.checking.insert(id, write)),
+        }
     }
 
     /// Answer whoever was waiting on what's finished, and report it.
@@ -1237,7 +1255,7 @@ impl Waiting {
                 for cid in missing {
                     let _ = writeln!(out, "missing {cid}");
                 }
-                (self.fetching.remove(&id), out)
+                (self.fetching.remove(&id).map(|(write, _)| write), out)
             },
             event => {
                 report(&event);
@@ -1595,6 +1613,7 @@ async fn answer(node: &mut Node, place: &Place, stream: tokio::net::UnixStream, 
         write.write_all(format!("error: only the repo's owner, uid {me}, may ask that\n").as_bytes()).await?;
         return Ok(None);
     }
+    let _doing = crate::doing::now(format!("answering a client's `{}`", line.split_whitespace().next().unwrap_or_default()));
     match line.trim() {
         "peers" => out.push_str(&peers(node)?),
         "status" => out.push_str(&status(node, copies, collecting, alone)?),

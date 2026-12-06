@@ -72,6 +72,7 @@ impl Error {
 pub fn unless_busy(done: Result<()>, what: &str) -> Result<()> {
     match done {
         Err(e) if e.is_busy() => {
+            crate::doing::waited(what);
             eprintln!("{what} waits, the database being busy");
             Ok(())
         },

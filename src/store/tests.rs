@@ -2791,6 +2791,7 @@ fn a_user_named_by_their_root_key_is_named_by_a_first_event_once() {
     repo.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), std::slice::from_ref(&shell), &[]).expect("serve");
 
     let user = repo.batch(|repo| repo.name_user(&root, b"code", Cost::NONE)).expect("named");
+    reach_is_as_walked(&repo, "named by a first event");
     assert_eq!(repo.user().expect("user"), Some(user.clone()));
     assert_ne!(user, root.id());
     assert!(repo.batch(|repo| repo.name_user(&root, b"again", Cost::NONE)).is_err(), "once");
@@ -2914,6 +2915,30 @@ fn reach_is_as_walked(repo: &Catalog, when: &str) {
     let kept = reaches(repo);
     repo.claims().expect("claims").rebuild_kept().expect("rebuild");
     assert_eq!(kept, reaches(repo), "{when}");
+}
+
+/// An anchor whose reach was missed, as some order of claims arriving
+/// once left most of a mesh's, holds nothing till it's walked: the guard
+/// finds it by its having no reach at all, and walks it as a rebuild would.
+#[test]
+fn a_holder_whose_reach_was_missed_is_walked_when_looked_for() {
+    let scratch = Scratch::new("missed-holder");
+    let repo = Catalog::open_repo(scratch.path()).expect("open");
+    let value = raw(b"what the anchor is");
+    repo.put_block(&value, CidVersion::V1).expect("put");
+    let anchor = repo.new_anchor().expect("anchor");
+    repo.set_anchor(&anchor, &link(&value)).expect("set");
+    assert!(repo.kept_under(value.cid().multihash()).expect("kept"));
+    assert_eq!(repo.walk_missed_holders().expect("walk"), 0, "none missed");
+    let walked = reaches(&repo);
+
+    let id = repo.db().lookup(anchor.multihash()).expect("lookup").expect("an id");
+    repo.db().conn().execute("DELETE FROM kept_reach WHERE holder = ?1", [id]).expect("forget");
+    assert!(!repo.kept_under(value.cid().multihash()).expect("kept"), "missed, it holds nothing");
+    assert_eq!(repo.walk_missed_holders().expect("walk"), 1);
+    assert!(repo.kept_under(value.cid().multihash()).expect("kept"));
+    assert_eq!(reaches(&repo), walked, "as it was walked before");
+    assert_eq!(repo.walk_missed_holders().expect("walk"), 0, "and once");
 }
 
 #[test]

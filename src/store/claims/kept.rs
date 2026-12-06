@@ -233,6 +233,32 @@ impl ClaimStore {
         Ok(())
     }
 
+    /// Walk each holder that has no reach: a keep's target, or an anchor
+    /// whose sets count, never walked, or walked when it was no holder, as
+    /// when what made it one arrived in an order no change caught. A
+    /// holder's reach always holds the holder itself, so one without is
+    /// found by that alone. Returns how many were walked.
+    pub(in crate::store) fn walk_missed_holders(&self) -> Result<usize> {
+        if !self.keeps_reaches()? {
+            return Ok(0);
+        }
+        let unwalked: Vec<Id> = self.db.conn()
+            .prepare_cached(
+                "SELECT DISTINCT t.target FROM claims c JOIN claim_targets t ON t.claim = c.id
+                 WHERE c.kind IN ('keep', 'set') AND NOT EXISTS (SELECT 1 FROM kept_reach r WHERE r.block = t.target AND r.holder = t.target)",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut walked = 0usize;
+        for id in unwalked {
+            if self.is_holder(id)? {
+                self.holder_grew(id)?;
+                walked = walked.saturating_add(1);
+            }
+        }
+        Ok(walked)
+    }
+
     /// Keep reaches up with a claim just put, or taken away: a keep or set
     /// makes its targets holders or grows them, and a sign of one may; a
     /// tomb of one, or a sign of such a tomb, as a tomb counts once it's

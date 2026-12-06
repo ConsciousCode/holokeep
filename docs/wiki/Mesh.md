@@ -20,7 +20,28 @@ build's version, then lists the daemon and each mount running for the repo,
 saying whether it runs this same build, another build (with its path), or a
 build that has been replaced since it started and so needs restarting. It
 finds them in `/proc` rather than asking them, so it works even for a daemon
-too old to answer.
+too old to answer. Any other `hk` command running for the repo, such as a long
+`hk add`, is listed too.
+
+`hk node doing` says what each of them is doing now, for when something seems
+stuck:
+
+- **The database**: who is writing to it, and how much of its WAL (the
+  write-ahead log) hasn't been copied into it yet. `SQLite` locks bytes of the
+  `blocks.db-shm` file: byte 120 to write, 121 to checkpoint, 123 to 127 to read a
+  snapshot, and 128 while the database is open at all. `/proc/locks` says which
+  process holds each.
+- **Each process, as `/proc` shows it**: its threads, and whether each is
+  running, waiting, or waiting on the disk (and in which kernel function). Also how
+  much of one core it used, and how much it read from and wrote to the disk, over
+  one second. Then the repo's files it has open (a file in a work directory is one
+  it's committing).
+- **What each one says it's doing**: a node or mount says so in
+  `<repo>/doing/<pid>`, written at most once a second when it changes. That covers
+  each task underway and for how long: committing an anchor, fetching through the
+  node, answering a client, auditing and trimming. It also counts each task that
+  found the database busy, and says when that last happened. Builds before 0.5.7
+  say nothing there, but `/proc` shows them all the same.
 
 ## Transport
 
