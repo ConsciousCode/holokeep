@@ -1,10 +1,10 @@
 ---
 name: holders-left-unwalked
-description: "after the user was named by a first event (`hk device recovery`, 2026-12-05 about 20:00), 54 of 75 anchors on ender and 55 on theseus had no reach in `kept_reach`, so they held nothing; theseus, whose holdings of what members sent were older than a week, couldn't read `server`'s root (`hk block get`: not found, the mount: a broken symlink); how they were missed isn't found yet"
+description: "after the user was named by a first event (`hk device recovery`, 2026-12-05 about 20:00), 54 of 75 anchors on ender and 55 on theseus had no reach in `kept_reach`, so they held nothing; theseus, whose holdings of what members sent were older than a week, couldn't read `server`'s root (`hk block get`: not found, the mount: a broken symlink); the likeliest cause: `ClaimStore::open` worked out a stale `authorized` table again without walking holders afresh, so a short walk made while it was stale stayed"
 kind: lesson
 date: 2026-12-06
 status: current
-guard: the node walks holders with no reach daily, with its lost scan, and logs how many (should be none); a migration walks every holder afresh once on upgrade (0.5.7); unit test `a_holder_whose_reach_was_missed_is_walked_when_looked_for`
+guard: unit test `reach_is_walked_again_when_who_is_authorized_is_found_stale_on_opening` (0.5.8: open rebuilds with it); the node walks holders with no reach daily, with its lost scan, and logs how many (should be none); a migration walks every holder afresh once on upgrade (0.5.7); unit test `a_holder_whose_reach_was_missed_is_walked_when_looked_for`
 links: [refcounts-over-dag-walks, users-and-devices, commits-read-every-work-file]
 metadata:
   type: feedback
@@ -27,12 +27,17 @@ recovery`, which names the user by a first event the other machines take up
 when they hear. A rebuild on a copy of ender's database walked all 75 (reach
 rows 119k to 254k), so the walk is right and its upkeep missed them.
 
-**Not found yet.** Every path that changes who's authorized calls
-`rebuild_kept`, but for `ClaimStore::open`, which calls `authorize()` alone
-when the table's stale; and naming within one repo keeps the reach as a walk
-finds it (the check added to `a_user_named_by_their_root_key_is_named_by_a_first_event_once`).
-So it's in the order a member takes the name up from others. A node test of
-that order is the next step; the guard's log says when it happens again.
+**Likeliest cause (0.5.8).** Every path that changes who's authorized calls
+`rebuild_kept`, but for `ClaimStore::open`, which called `authorize()` alone
+when it found the table stale. Naming the user changed what each build
+works out from the same claims: a build before 0.5.0 (first events) counts no
+device for a user named by one. So a walk made while the table was as the
+other build had it counted no sets, and the build that opened next fixed
+the table but not the walk. Anchors set afterwards were walked as they were
+set, which is the split. Unproven on the machines (the logs don't show the
+order), but the test reproduces the shape: stale table, short walk, reopen,
+nothing held; and passes with the fix. The daily guard's log says if
+anything else does it.
 
 **What was learned.** An index kept up incrementally needs a cheap check
 that it holds, run where someone will see it fail. "Every holder reaches

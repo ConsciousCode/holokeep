@@ -369,7 +369,7 @@ enum NodeCommand {
     /// what of a core it uses and what it reads and writes over a second,
     /// and the repo's files it has open, as `/proc` shows them; and what
     /// it says it's busy with, and what found the database busy
-    Doing,
+    Activity,
     /// How far each connected member's clock is from this machine's, and
     /// the round trip it was measured over: advisory, as nothing's judged
     /// by it
@@ -1336,9 +1336,9 @@ fn role_shown(role: &holokeep::running::Role) -> String {
     }
 }
 
-/// `hk node doing`: what the repo's node, mounts and commands are doing.
+/// `hk node activity`: what the repo's node, mounts and commands are doing.
 #[cfg(feature = "net")]
-fn doing(repo: &Path) {
+fn activity(repo: &Path) {
     use holokeep::doing;
     /// How many of a process's open files are shown.
     const OPEN: usize = 8;
@@ -2862,7 +2862,7 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
         },
         NodeCommand::Peers => peers(place)?,
         NodeCommand::Version => running(dir),
-        NodeCommand::Doing => doing(dir),
+        NodeCommand::Activity => activity(dir),
         NodeCommand::Grant { command } => grant(place, command)?,
     }
     Ok(())

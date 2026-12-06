@@ -2941,6 +2941,37 @@ fn a_holder_whose_reach_was_missed_is_walked_when_looked_for() {
     assert_eq!(repo.walk_missed_holders().expect("walk"), 0, "and once");
 }
 
+/// Who's authorized, found stale as a repo opens, as another build or a
+/// crash can leave it, is worked out again, and what's held with it: a
+/// walk made while it was stale held nothing of the user's.
+#[test]
+fn reach_is_walked_again_when_who_is_authorized_is_found_stale_on_opening() {
+    let scratch = Scratch::new("stale-authorized");
+    let repo = Catalog::open_repo(scratch.path()).expect("open");
+    let device = repo.signer().expect("signer").id();
+    let root = crate::keys::Key::generate().expect("key");
+    repo.set_user(&root.id()).expect("user");
+    repo.certify(&root, &device).expect("certify");
+    let value = raw(b"what the anchor is");
+    repo.put_block(&value, CidVersion::V1).expect("put");
+    let anchor = repo.new_anchor().expect("anchor");
+    repo.set_anchor(&anchor, &link(&value)).expect("set");
+    assert!(repo.kept_under(value.cid().multihash()).expect("kept"));
+    let walked = reaches(&repo);
+
+    // Stale, and walked so: the device's set counts for no one
+    let claims = repo.claims().expect("claims");
+    repo.db().conn().execute_batch("DELETE FROM authorized WHERE key <> user").expect("stale");
+    claims.rebuild_kept().expect("rebuild");
+    assert!(!repo.kept_under(value.cid().multihash()).expect("kept"), "walked while stale, it holds nothing");
+    drop(repo);
+
+    let repo = Catalog::open_repo(scratch.path()).expect("open again");
+    assert!(repo.claims().expect("claims").is_authorized_current().expect("current"));
+    assert!(repo.kept_under(value.cid().multihash()).expect("kept"), "held again");
+    assert_eq!(reaches(&repo), walked, "as it was walked before");
+}
+
 #[test]
 fn what_each_holder_holds_is_kept_up_as_blocks_and_claims_come_and_go() {
     use crate::model::Ipld;

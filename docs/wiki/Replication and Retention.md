@@ -83,7 +83,11 @@ The reach is kept up as things arrive, a holder at a time:
   tree.
 - A tomb of a keep or set, which counts once it's signed, walks that holder's
   reach afresh. So does a change to who's authorized, which can change which
-  sets count; that walks every holder's afresh.
+  sets count; that walks every holder's afresh. Who's authorized is kept in a
+  table, and a repo checks it as it opens: if it's stale, as a build that
+  works it out differently can leave it, it's worked out again and every
+  holder walked afresh with it, since a walk made while it was stale counted
+  too few sets.
 
 A holder's reach always holds the holder itself, so one whose reach is missing
 is found by that alone. Each day, with its scan for what's lost, the node walks
@@ -91,7 +95,9 @@ any holder that has none and says how many it found: there should be none. When
 a user was named by a first event, most anchors on two machines went unwalked
 this way. They held nothing, so what members had sent of them stopped being
 the account's to read once its holding lapsed, a week later. 0.5.7 walks every
-holder afresh once, on upgrade, for repos where that happened.
+holder afresh once, on upgrade, for repos where that happened. The likeliest
+cause is the stale table above, which until 0.5.8 was worked out again
+without the walk.
 
 Which sets an anchor's reach starts from is judged as it's walked: sets that
 count for a user here or in the mesh, or in the view they're for, so a forged

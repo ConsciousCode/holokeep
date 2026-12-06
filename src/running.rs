@@ -1,6 +1,6 @@
 //! Which `hk` processes run for a repo, the node, its mounts and any other
 //! command, and whether each runs the build installed now: `hk node
-//! version`, and `hk node doing`.
+//! version`, and `hk node activity`.
 //!
 //! An install puts a new file where the old one was, so a process started
 //! before it keeps running the old file, which Linux then shows as

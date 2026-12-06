@@ -23,7 +23,7 @@ finds them in `/proc` rather than asking them, so it works even for a daemon
 too old to answer. Any other `hk` command running for the repo, such as a long
 `hk add`, is listed too.
 
-`hk node doing` says what each of them is doing now, for when something seems
+`hk node activity` says what each of them is doing now, for when something seems
 stuck:
 
 - **The database**: who is writing to it, and how much of its WAL (the

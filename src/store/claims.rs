@@ -657,8 +657,13 @@ impl ClaimStore {
         widen_kinds(&db)?;
         let store = Self { db, acting, viewing, catalog: std::cell::Cell::new(false) };
         store.key_claims()?;
+        // Stale, as another build or a crash can leave it: whatever was
+        // walked while it was so is walked again with it
         if !store.authorized_current()? {
-            store.authorize()?;
+            store.db.atomically(|| {
+                store.authorize()?;
+                store.rebuild_kept()
+            })?;
         }
         Ok(store)
     }

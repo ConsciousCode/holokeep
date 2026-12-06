@@ -162,7 +162,7 @@ scenario_write_read() {
     # shows it, and what the node and mount say, each in a file of its own
     # (said whole first: grep -q stops reading at the first match, and the
     # pipe failing would fail the step under pipefail)
-    doing=$(sh_on one 'hk node doing')
+    doing=$(sh_on one 'hk node activity')
     grep -q '^database	' <<<"$doing" || fail "one's doing doesn't say who's writing the database"
     grep -q '^mount /soup	pid [0-9]*	cpu [0-9]*%	' <<<"$doing" || fail "one's doing doesn't show its mount"
     wait_for "one's node and mount to say what they're doing" sh_on one 'pids=$(hk node version | sed -nE "s/^(node|mount \/soup)\tpid ([0-9]+)\t.*/\2/p"); [ "$(echo $pids | wc -w)" = 2 ] && for p in $pids; do [ -e ~/.holokeep/doing/$p ] || exit 1; done'

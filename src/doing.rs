@@ -1,4 +1,4 @@
-//! What a repo's `hk` processes are doing, for `hk node doing`: what
+//! What a repo's `hk` processes are doing, for `hk node activity`: what
 //! `/proc` shows of each, asking it nothing, and what each says it's doing.
 //!
 //! `/proc` shows any build: each thread's state (running, sleeping, or
