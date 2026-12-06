@@ -69,14 +69,27 @@ git and in the watch.
   - 0.5.7 (2026-12-06): overlay commits read only new or changed work
     files; what a mount left is committed as the next serves, not in
     FUSE init (theseus hung ~1 h per restart on 58 GB of work files);
-    `hk node doing` shows who holds the database and what each process
-    is doing ([[commits-read-every-work-file]]).
+    `hk node activity` (0.5.8's name; `doing` before) shows who holds the
+    database and what each process is doing ([[commits-read-every-work-file]]).
   - Anchors left unwalked in `kept_reach` after the user was named by a
-    first event (2026-12-05), on ender and theseus: what members sent
-    became unreadable once holdings lapsed. 0.5.7 rebuilds once on
-    upgrade and walks missed holders daily, logging the count. The
-    cause isn't found ([[holders-left-unwalked]]): next, a node test of
-    a member taking the name up from others.
+    first event (2026-12-05), on ender and theseus. 0.5.7 rebuilds once
+    on upgrade and walks missed holders daily, logging the count. 0.5.8
+    closes the likeliest cause: opening a repo with a stale `authorized`
+    table recomputed it without rebuilding reach ([[holders-left-unwalked]];
+    unproven on the machines).
+  - 0.5.9 (2026-12-06): what's committed is folded out of `work/` into
+    the shards (or the database if small), so `work/` holds only what's
+    uncommitted, open to write, or skipped by rules. The user asked for
+    this ("work is the directory used for when we don't know the hash
+    yet"). Theseus's first 0.5.9 mount folds its ~48 GB in the background.
+  - Next, as the user ordered ("Split first, then modes"): record files'
+    mode and mtime in UnixFS (Kubo's `--preserve-*`) for overlay commits,
+    make chmod and touch work through the mount, and show them; today
+    every file shows 0644 and the mount's start time. Half-built code is
+    in `git stash` ("modes: UnixFS mode and mtime, half built"):
+    encoding with a test, `Importer::preserve`, re-stamping unchanged
+    roots. The UnixFS row store declines nodes with mode or mtime (no
+    columns); adding columns would be a SCHEMA change.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],

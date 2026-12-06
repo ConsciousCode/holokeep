@@ -150,14 +150,31 @@ the soup).
   ranges recorded for it then are, in order, the leaves of what the anchor has at
   its path. So the anchor keeps the link it had. Only new or changed files are read,
   however much the work directory holds.
+- **Folding.** Once a commit is in, what's committed leaves the work directory: each
+  file that's just what the anchor's new value has at its path is moved into the
+  shards as it is, to be [[Storage|kept whole]], or copied out if it's too small to
+  keep whole (64 KiB or less), and the mount shows it from the anchor's value from
+  then on. Symlinks and directories left empty go too, and the overlay's marks, which
+  the commit has taken in. So the work directory is a cache of what's yet to be
+  committed: it holds only what's changed since the last commit, files open for
+  writing (they go at a commit after they're closed), and what the rules skip. A file
+  is told to be what the anchor has as an unchanged file is (above), without reading
+  it; one with the same block twice, as a sparse file has, is read to be told so if
+  it's 64 MiB or less, and a bigger one stays. It's
+  done a moment (50 ms) at a time, holding the mount's lock on changes only meanwhile,
+  and stops if anything's written meanwhile, till the next commit.
+
+  Writing to a file that's left opens it in the work directory again, copied from what
+  the anchor has as it's used (see above); a file of 1 MiB or less is copied whole as
+  it's opened.
 
 ### Keeping old versions
 
-After a file in the work directory has been committed, that file *is* the storage for
-its blocks (they were imported in place). So before the file is changed, those blocks
-are preserved elsewhere. This way every value the anchor has ever had stays complete,
-while the current value is stored only once, in the work directory. History therefore
-costs only what changed. What happens depends on the change:
+After a file in the work directory has been committed, and until it's folded out (see
+above), that file *is* the storage for its blocks (they were imported in place). So
+before the file is changed, those blocks are preserved elsewhere. This way every value
+the anchor has ever had stays complete, while the current value is stored only once.
+History therefore costs only what changed. What happens depends on the change:
 
 - **Moved**, within the anchor or to another: the file is still what it was, and it's
   recorded at its new location. Nothing is copied.
@@ -286,8 +303,10 @@ never replaces something it didn't see.
 
 ## Work directories: `hk overlay`
 
-The `work/` directory holds the current state of each written anchor's files. This is
-the only copy of the current state; every earlier version is stored separately.
+The `work/` directory holds what's changed of each written anchor's files since it was
+last committed, and what's committed but can't be folded out yet (see
+[[#Writing: overlays|Folding]]). Each such file is the only copy of what it
+holds; everything else, every earlier version included, is stored in the soup.
 
 `hk overlay ls` lists each work directory with its number of files and its size on disk,
 and these facts:

@@ -2006,10 +2006,13 @@ mod tests {
             soup.write(fh, 0, data).expect("write");
             soup.release(fh);
         }
-        soup.commit();
+        // Open to write as it's committed, so it stays in the work
+        // directory, and what it was committed as is kept before it's
+        // written to, which waits on the database
         let waits = ino(&soup, &format!("anchors/{anchor}/waits")).expect("waits").ino.0;
-        let other = ino(&soup, &format!("anchors/{anchor}/other")).expect("other").ino.0;
         let writing = soup.open(waits, true, false).expect("open");
+        soup.commit();
+        let other = ino(&soup, &format!("anchors/{anchor}/other")).expect("other").ino.0;
         let reading = soup.open(other, false, false).expect("open");
         let soup = std::sync::Arc::new(soup);
 
@@ -2362,7 +2365,6 @@ mod tests {
         save(&soup, &anchor, "page", b"first");
         save(&soup, &anchor, "page", b"second");
         let work = work_path(&repo.join("work"), &anchor, Path::new("page"));
-        assert!(work.exists());
         set_elsewhere(&scratch, &repo, &anchor, &[("page", Some(b"third"))]);
         soup.commit();
         assert!(!work.exists(), "it's only what the anchor says now");
@@ -2607,11 +2609,11 @@ mod tests {
             soup.commit();
         }
         // The first two on the one after each, the third whole, and the
-        // fourth what's in the work directory
+        // fourth whole too, out of the work directory once committed
         let db = rusqlite::Connection::open(repo.join("blocks.db")).expect("db");
         let (deltas, whole, kept): (i64, i64, i64) = db.query_row("SELECT count(base), count(*) - count(base), sum(length(data)) FROM delta_blocks", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).expect("rows");
-        assert_eq!((deltas, whole), (2, 1));
-        assert!(kept < i64::try_from(version(0).len()).expect("len"), "{kept} bytes kept");
+        assert_eq!((deltas, whole), (2, 2));
+        assert!(kept < i64::try_from(version(0).len().saturating_mul(2)).expect("len"), "{kept} bytes kept");
         let catalog = Catalog::open_repo(&repo).expect("catalog");
         let history = catalog.anchor_history(&anchor).expect("history");
         assert_eq!(history.len(), 5, "set, then four commits");
@@ -2622,10 +2624,10 @@ mod tests {
         }
     }
 
-    /// A big file committed and then moved, removed or written over isn't
-    /// copied: moved, it's what it was where it's moved to, and removed or
-    /// emptied, it's moved into the shards, kept whole. Unless something
-    /// has it open to write, which would write what's kept.
+    /// A big file committed isn't copied: it's moved into the shards as it
+    /// is, kept whole, and moving or removing it then changes only marks.
+    /// Unless something has it open to write, which would write what's
+    /// kept: it stays in the work directory, and removed, it's copied.
     #[test]
     fn whats_committed_is_moved_to_be_kept_not_copied() {
         let scratch = Scratch::new("mount-keep-whole");
@@ -2657,24 +2659,27 @@ mod tests {
         write("a", &big(1));
         write("b", &big(2));
         write("c", &big(3));
+        // Open to write as it's committed, so it stays in the work directory
+        let writing = soup.open(ino(&soup, &format!("anchors/{anchor}/c")).expect("c").ino.0, true, false).expect("open");
         soup.commit();
+        assert_eq!((copied(), kept()), (0, 2), "committed, moved into the shards as they are");
+        assert!(soup.work_path(&anchor, Path::new("c")).expect("work").exists(), "open to write, it stays");
 
         soup.rename(dir, OsStr::new("a"), dir, OsStr::new("moved"), false).expect("rename");
         soup.commit();
-        assert_eq!((copied(), kept()), (0, 0), "moved as it is");
         soup.unlink(dir, OsStr::new("moved")).expect("unlink");
         soup.commit();
-        assert_eq!((copied(), kept()), (0, 1), "kept whole, not copied");
+        assert_eq!((copied(), kept()), (0, 2), "moved and gone, by marks alone");
         let fh = soup.open(ino(&soup, &format!("anchors/{anchor}/b")).expect("b").ino.0, true, true).expect("open");
         soup.write(fh, 0, b"short").expect("write");
         soup.release(fh);
         soup.commit();
-        assert_eq!((copied(), kept()), (0, 2), "what's written over, too");
+        assert_eq!(kept(), 2, "what's written over stays as it was kept");
         assert_eq!(read(&soup, &format!("anchors/{anchor}/b")), b"short");
 
-        let writing = soup.open(ino(&soup, &format!("anchors/{anchor}/c")).expect("c").ino.0, true, false).expect("open");
+        let copied_before = copied();
         soup.unlink(dir, OsStr::new("c")).expect("unlink");
-        assert!(copied() > 0, "copied, as what has it open could write it");
+        assert!(copied() > copied_before, "copied, as what has it open could write it");
         assert_eq!(kept(), 2);
         soup.release(writing);
         soup.commit();
@@ -2692,7 +2697,7 @@ mod tests {
         // anchor's first big file, imported a block a leaf
         let rehomed = catalog.rehome(u64::MAX).expect("rehome");
         assert_eq!((rehomed.files, rehomed.bytes), (2, 3 * 1024 * 1024 + 3_000_000));
-        assert_eq!((copied(), kept()), (0, 3), "c kept whole");
+        assert_eq!((copied(), kept()), (1, 3), "c kept whole, and b's too short to be");
         assert_eq!(catalog.rehome(u64::MAX).expect("again"), crate::store::Rehomed::default());
         let again = scratch.path().join("again");
         crate::export::get(&catalog, first, &again).unwrap_or_else(|e| panic!("{first} isn't whole after: {e}"));
@@ -3228,7 +3233,10 @@ mod tests {
         soup.mkdir(wiki, OsStr::new("sub")).expect("mkdir");
         soup.symlink(ino(&soup, "wiki/sub").expect("sub").ino.0, OsStr::new("m"), Path::new(&format!("/mnt/soup/anchors/{imported}"))).expect("symlink");
         let projects = soup.mkdir(ROOT, OsStr::new("projects")).expect("mkdir").ino.0;
+        // Open to write as it's committed, so it stays in the work directory
+        let holding = soup.open(ino(&soup, "wiki/page.md").expect("page").ino.0, true, false).expect("open");
         soup.commit();
+        soup.release(holding);
         let made: Link = String::from_utf8(soup.link(soup.resolve_kept(ROOT, OsStr::new("wiki")).expect("link").ino.0).expect("readlink")).expect("utf-8")
             .strip_prefix("/mnt/soup/anchors/").expect("to an anchor").parse().expect("anchor");
         let (was, imported_was) = (value(&repo, &made), value(&repo, &imported));
@@ -3386,6 +3394,54 @@ mod tests {
         again.finish();
         let big = vec![3u8; 3_000_000];
         assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"left"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+    }
+
+    /// What's committed leaves the work directory for the soup, and is
+    /// shown from there as it was; a file open to write stays till it's
+    /// closed and the anchor's committed again, and what the rules skip
+    /// stays for good.
+    #[test]
+    fn whats_committed_leaves_the_work_directory_and_is_shown_as_it_was() {
+        let scratch = Scratch::new("mount-fold");
+        let (soup, anchor, repo) = writable(&scratch);
+        let write = |path: &str, offset: u64, data: &[u8]| {
+            let fh = soup.open(ino(&soup, &format!("anchors/{anchor}/{path}")).expect("path").ino.0, true, offset == 0).expect("open");
+            soup.write(fh, offset, data).expect("write");
+            soup.release(fh);
+        };
+        write("a", 0, b"second");
+        write("big", 10, b"x");
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let (_, fh) = soup.create(top, OsStr::new("film.part")).expect("create");
+        soup.write(fh, 0, b"half a film").expect("write");
+        soup.release(fh);
+        let held = soup.open(ino(&soup, &format!("anchors/{anchor}/dir/b")).expect("b").ino.0, true, true).expect("open");
+        soup.write(held, 0, b"bees").expect("write");
+        soup.fsync(held, false).expect("sync");
+        let work = |rel: &str| soup.work_path(&anchor, Path::new(rel)).expect("work");
+        assert!(work("a").exists() && work("big").exists() && work("dir/b").exists());
+
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        let mut big = vec![3u8; 3_000_000];
+        big[10] = b'x';
+        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
+        assert!(!work("a").exists() && !work("big").exists(), "committed, they've left");
+        assert!(work("dir/b").exists(), "open to write, it stays");
+        assert!(work("film.part").exists(), "skipped, it stays");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/a")), b"second");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/big")), big);
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/film.part")), b"half a film");
+
+        // Closed, and committed with what's written next
+        soup.release(held);
+        write("big", 11, b"y");
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        big[11] = b'y';
+        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
+        assert!(!work("big").exists() && !work("dir/b").exists() && !work("dir").exists(), "all of it's left");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/big")), big);
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/dir/b")), b"bees");
+        assert!(work("film.part").exists(), "still skipped");
     }
 
     #[test]

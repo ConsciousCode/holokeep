@@ -166,6 +166,10 @@ pub fn base_entries(src: &impl Fetch, root: Option<Link>, rel: &Path, marks: &Ma
 /// How much of a partial file's filled at once: a leaf's worth, as the
 /// importer chunks.
 pub const CHUNK: u64 = 1 << 20;
+
+/// The most of a committed file that's read to tell it's what the anchor
+/// has, to fold it out of the work directory (see `Catalog::fold`).
+const FOLD_READ: u64 = 64 << 20;
 const _: () = assert!(crate::import::CHUNK_SIZE == 1 << 20, "a partial file's chunks are the importer's");
 
 /// A file of an overlay being copied from what the anchor had as it's
@@ -540,6 +544,76 @@ impl Catalog {
         let shown = self.view_of(&mount.anchor, std::slice::from_ref(&set)).map_or(said, |view| view.value);
         self.set_overlay_base(&mount.anchor, &shown, std::slice::from_ref(&set))?;
         Ok(Some(shown))
+    }
+
+    /// What of an overlay's work directory may be folded into the soup
+    /// (see [`Self::fold`]), by path within it: each file and symlink, and
+    /// each directory after what's in it.
+    pub fn foldable(mount: &Mount) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let mut pending = vec![(PathBuf::new(), false)];
+        while let Some((rel, listed)) = pending.pop() {
+            let at = mount.path.join(&rel);
+            let is_dir = fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_dir());
+            if listed || !is_dir {
+                if !rel.as_os_str().is_empty() {
+                    paths.push(rel);
+                }
+                continue;
+            }
+            let names: Vec<_> = fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.file_name()).collect();
+            pending.push((rel.clone(), true));
+            pending.extend(names.into_iter().map(|name| (rel.join(name), false)));
+        }
+        paths
+    }
+
+    /// Fold what's at a path of an overlay's work directory into the soup,
+    /// if it's just what the anchor's committed `value` has there: a file
+    /// moved into the shards as it is, or copied out if it's too small to
+    /// keep whole, and gone from the work directory; a symlink gone, and an
+    /// empty directory. The mount shows them from the anchor's value then,
+    /// so the work directory holds only what's yet to be committed, and
+    /// what the rules skip. Says whether it was folded.
+    pub fn fold(&mut self, mount: &Mount, value: &Link, rel: &Path) -> Result<bool> {
+        let path = mount.path.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return Ok(false);
+        };
+        let base = resolve(&*self, Some(value.clone()), rel, &Marks::new())?;
+        if meta.is_file() {
+            // One with a block twice, which its blob has as a range once,
+            // is read to be told so, as it's rare, if that's soon done, as
+            // the mount's changes wait meanwhile; one bigger stays
+            let same = match &base {
+                Some((cid, Some(_))) if self.unchanged_in_place(&path, meta.len(), &base)?.is_none() =>
+                    meta.len() <= FOLD_READ && Link::from(mount.importer().add_file(fs::File::open(&path)?, &mut crate::dag::NullSink)?.cid) == *cid,
+                Some((_, Some(_))) => true,
+                _ => false,
+            };
+            if !same {
+                return Ok(false);
+            }
+            self.preserve_in_place(&path, true)?;
+            // Moved into the shards, or copied out and still here
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => return Ok(true),
+            }
+        }
+        let Some((cid, _)) = base else {
+            return Ok(false);
+        };
+        let same = if meta.is_symlink() {
+            export::stat(&*self, &cid)? == export::Kind::Symlink(fs::read_link(&path)?.as_os_str().as_bytes().to_vec())
+        } else {
+            meta.is_dir() && is_dir(&*self, &cid)? && fs::read_dir(&path)?.next().is_none()
+        };
+        if !same {
+            return Ok(false);
+        }
+        if meta.is_dir() { fs::remove_dir(&path)? } else { fs::remove_file(&path)? }
+        Ok(true)
     }
 
     /// What a value becomes with marks over it, and no work directory:

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,11 @@ const FETCH_ROUNDS: usize = 64;
 /// How many chunks of partial files are filled each tick, in the
 /// background: what's read and written is filled as it is.
 const FILLS: usize = 8;
+
+/// How long what's committed is folded out of a work directory at a time,
+/// holding the lock on changes, before writing's let go on (see
+/// `Committer::fold`).
+const FOLDING: Duration = Duration::from_millis(50);
 
 /// A file open: in an anchor's work directory, and whether it's open to
 /// write.
@@ -429,6 +435,10 @@ pub struct Committer {
     /// Parts of files written over, each to be kept as a delta on the
     /// part written over it: (older, newer).
     revisions: Mutex<Vec<(Link, Link)>>,
+    /// Files open to write, by inode, which a rename leaves as it is, with
+    /// how many handles have each: what's not to be folded out from under
+    /// them.
+    writers: Mutex<HashMap<u64, usize>>,
     /// Held by whatever changes anything, so changes happen one at a time,
     /// and so a commit can tell one isn't underway: nothing changes between
     /// its seeing nothing has, and what it's committed being known to have
@@ -441,7 +451,7 @@ pub struct Committer {
 
 impl Committer {
     pub fn new(open: Arc<dyn Fn() -> crate::store::Result<Catalog> + Send + Sync>, filler: Arc<Filler>) -> Self {
-        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false) }
+        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writers: Mutex::new(HashMap::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false) }
     }
 
     pub(super) fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -523,6 +533,21 @@ impl Committer {
     /// Note a file of an anchor's been opened to write, or one's closed.
     fn opened(&self, anchor: &Link, opened: bool) {
         self.of(anchor, |it| it.open = if opened { it.open.saturating_add(1) } else { it.open.saturating_sub(1) });
+    }
+
+    /// Note a file, by inode, opened to write, or closed.
+    fn writer(&self, ino: u64, opened: bool) {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = writers.entry(ino).or_default();
+        *count = if opened { count.saturating_add(1) } else { count.saturating_sub(1) };
+        if *count == 0 {
+            writers.remove(&ino);
+        }
+    }
+
+    /// Whether a file, by inode, is open to write.
+    fn is_written(&self, ino: u64) -> bool {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&ino)
     }
 
     /// The least time between an anchor's commits, as the rules say.
@@ -610,6 +635,7 @@ impl Committer {
                         (was != it.pace).then_some(it.pace)
                     });
                     eprintln!("{anchor} is {value} now");
+                    self.fold(catalog, &mount);
                     match pace.and_then(|pace| PACES.get(pace)) {
                         Some(&Duration::ZERO) => eprintln!("{anchor} is committed as soon as it's quiet again"),
                         Some(pace) => eprintln!("{anchor} is written to often, so it's committed at most every {}s", pace.as_secs()),
@@ -630,6 +656,50 @@ impl Committer {
             }
         }
         self.reconcile(catalog);
+    }
+
+    /// Fold what's committed of an overlay out of its work directory and
+    /// into the soup (`Catalog::fold`), so the work directory holds only
+    /// what's yet to be committed: a moment at a time, holding the lock on
+    /// changes only meanwhile, so writing goes on between. It stops once
+    /// anything of the anchor's written or open to write, or the anchor's
+    /// committed again, till its next commit. A file open to write stays,
+    /// as it may be written to yet, and goes at a commit after it's closed.
+    fn fold(&self, catalog: &mut Catalog, mount: &Mount) {
+        let Ok(Some((value, _))) = catalog.overlay_base(&mount.anchor) else {
+            return;
+        };
+        let paths = Catalog::foldable(mount);
+        let mut paths = paths.iter().peekable();
+        let mut marked = true;
+        while paths.peek().is_some() || marked {
+            let underway = self.writing();
+            if self.of(&mount.anchor, |it| it.dirty.is_some() || it.unsynced > 0) || !catalog.overlay_base(&mount.anchor).is_ok_and(|base| base.is_some_and(|(now, _)| now == value)) {
+                return;
+            }
+            // What's marked is in what's committed, and would be marked
+            // again over it, as a path marked gone that the work directory
+            // had something at: so it goes first, which shows nothing new
+            if std::mem::take(&mut marked)
+                && let Err(e) = catalog.clear_overlay_marks(&mount.anchor, Path::new(""))
+            {
+                eprintln!("{}'s marks couldn't be cleared, so its work directory stays as it is for now: {e}", mount.anchor);
+                return;
+            }
+            let started = Instant::now();
+            while started.elapsed() < FOLDING
+                && let Some(rel) = paths.next()
+            {
+                if fs::symlink_metadata(mount.path.join(rel)).is_ok_and(|meta| self.is_written(meta.ino())) {
+                    continue;
+                }
+                if let Err(e) = catalog.fold(mount, &value, rel) {
+                    eprintln!("{} of {} couldn't be moved out of its work directory, so it stays there for now: {e}", rel.display(), mount.anchor);
+                    return;
+                }
+            }
+            drop(underway);
+        }
     }
 
     /// Bring overlays into step with what's been set elsewhere, as they can
@@ -1007,9 +1077,14 @@ impl Soup {
         };
         Self::parents(&path)?;
         // As big as it is, its chunks copied as they're read and written,
-        // and the rest in the background
+        // and the rest in the background; or copied now, if it's no more
+        // than one, which needs nothing written of it to the database, and
+        // so nothing to wait for if something else is writing there
         let make = || File::create_new(&path).and_then(|file| file.set_len(size));
-        if size > 0 {
+        if size > 0 && size <= CHUNK {
+            let data = export::read_at(catalog, &cid, 0, usize::try_from(size).map_err(|_| Errno::EFBIG)?).map_err(|e| errno(&e))?;
+            File::create_new(&path).and_then(|mut file| file.write_all(&data)).map_err(|e| io_errno(&e))?;
+        } else if size > 0 {
             self.filler.add(catalog, Partial::new(anchor.clone(), rel.to_path_buf(), cid, size), make).map_err(|e| io_errno(&e))?;
         } else {
             make().map_err(|e| io_errno(&e))?;
@@ -1025,6 +1100,9 @@ impl Soup {
         }
         if writable && let Some(anchor) = &anchor {
             self.committer.opened(anchor, true);
+        }
+        if writable && let Ok(meta) = file.metadata() {
+            self.committer.writer(meta.ino(), true);
         }
         self.handles().insert(fh, Handle { file: Arc::new(file), anchor, rel, writable, unsynced, orphan: None });
         fh
@@ -1220,6 +1298,9 @@ impl Soup {
         if let Some(mut handle) = self.handles().remove(&fh)
             && handle.writable
         {
+            if let Ok(meta) = handle.file.metadata() {
+                self.committer.writer(meta.ino(), false);
+            }
             if let Some(anchor) = handle.settled() {
                 self.committer.unsynced(anchor, false);
             }

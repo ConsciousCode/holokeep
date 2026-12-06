@@ -431,6 +431,7 @@ Checklist:
   - [x] Mount points: a symlink to an anchor shown as the anchor, a directory of its own wherever it's reached, unless that would loop; directories reached twice are two inodes
   - [x] Committing what's open once it's synced, never a file caught halfway through being written, at a pace that backs off from at once to every 10 min as an anchor's written to often
   - [x] Committing reads only what's new or changed: a work file whose fingerprint holds, and whose ranges are what the anchor has there, keeps its link (`whats_committed_and_unchanged_isnt_read_again`); what a mount left is committed as the next serves (`whats_left_uncommitted_is_committed_as_the_mount_serves`)
+  - [x] What's committed folded out of the work directory into the soup, a moment at a time under the lock on changes: moved into the shards or copied out if small, with symlinks, empty directories and the marks the commit took in, so the work directory holds only what's yet to be committed, what's open to write and what the rules skip; a small file written again copied whole as it's opened (`whats_committed_leaves_the_work_directory_and_is_shown_as_it_was`)
   - [x] What's set elsewhere shows, and is merged with what's written here, not hidden or undone by it
   - [x] Every committed version kept whole: a work file's blocks moved out before it's changed, so history costs only what changed
   - [x] Keeping what the root names: the root anchor kept, and mount points links to what they mount, for keeps and collection alike

@@ -97,6 +97,7 @@ become. Add a line to the right index for each new note.
 - [a-premise-one-member-held](lessons/a-premise-one-member-held.md): `lost` flaked as only one member had the copy-loss its premise needed
 - [commits-read-every-work-file](lessons/commits-read-every-work-file.md): overlay commits re-hashed every work file, and start-up commits ran in FUSE init, hanging a big mount
 - [holders-left-unwalked](lessons/holders-left-unwalked.md): most anchors had no reach after the user was named, so what members sent became unreadable; a daily guard walks them
+- [a-question-on-an-unchecked-premise](lessons/a-question-on-an-unchecked-premise.md): asked the user to choose how to keep mode and mtime through the shard/work split, though the mount never showed them
 
 ## Episodes
 
