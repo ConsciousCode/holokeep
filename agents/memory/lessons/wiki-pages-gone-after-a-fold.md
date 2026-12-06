@@ -3,7 +3,7 @@ name: wiki-pages-gone-after-a-fold
 description: "after ender's mount restarted on 0.5.9 (2026-12-06 14:34), the next commit of the wiki (14:46, carrying an edit to Storage.md) dropped six pages; the base it was over had all 21, so gone marks on those six paths existed then; what made them isn't found; restored from history"
 kind: lesson
 date: 2026-12-06
-status: open
+status: open (folding off outside tests since 0.5.12)
 guard: each gone mark is logged with the asking process (0.5.11); unit test `whats_folded_as_a_mount_starts_is_all_there_after` (passes, so it doesn't reproduce the loss); the cause has no guard yet
 links: [holders-left-unwalked, a-question-on-an-unchecked-premise]
 metadata:

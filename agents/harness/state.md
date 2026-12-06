@@ -82,6 +82,12 @@ git and in the watch.
     uncommitted, open to write, or skipped by rules. The user asked for
     this ("work is the directory used for when we don't know the hash
     yet"). Theseus's first 0.5.9 mount folds its ~48 GB in the background.
+  - Folding is off outside tests since 0.5.12 (`FOLDS` in
+    `src/mount/write.rs`): six wiki pages went from the first commit after
+    ender restarted on 0.5.9, cause not found ([[wiki-pages-gone-after-a-fold]]);
+    the user agreed ("maybe we should turn it off?"). Theseus was mid-fold
+    on 0.5.9. Gone marks are logged with the asking process (0.5.11).
+    Shard blobs are 0400 (0.5.10).
   - Next, as the user ordered ("Split first, then modes"): record files'
     mode and mtime in UnixFS (Kubo's `--preserve-*`) for overlay commits,
     make chmod and touch work through the mount, and show them; today

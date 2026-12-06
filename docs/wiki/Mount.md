@@ -152,7 +152,9 @@ the soup).
   ranges recorded for it then are, in order, the leaves of what the anchor has at
   its path. So the anchor keeps the link it had. Only new or changed files are read,
   however much the work directory holds.
-- **Folding.** Once a commit is in, what's committed leaves the work directory: each
+- **Folding** (off since 0.5.12, outside tests, till it's found what dropped six of
+  this wiki's pages from the first commit after a mount that folds started). Once a
+  commit is in, what's committed leaves the work directory: each
   file that's just what the anchor's new value has at its path is moved into the
   shards as it is, to be [[Storage|kept whole]], or copied out if it's too small to
   keep whole (64 KiB or less), and the mount shows it from the anchor's value from

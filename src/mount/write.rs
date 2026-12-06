@@ -46,6 +46,11 @@ const FILLS: usize = 8;
 /// `Committer::fold`).
 const FOLDING: Duration = Duration::from_millis(50);
 
+/// Whether what's committed is folded out of work directories: only in
+/// tests, till it's found what dropped six of the wiki's pages from the
+/// first commit after a mount that folds started (2026-12-06).
+const FOLDS: bool = cfg!(test);
+
 /// A file open: in an anchor's work directory, and whether it's open to
 /// write.
 pub struct Handle {
@@ -635,7 +640,9 @@ impl Committer {
                         (was != it.pace).then_some(it.pace)
                     });
                     eprintln!("{anchor} is {value} now");
-                    self.fold(catalog, &mount);
+                    if FOLDS {
+                        self.fold(catalog, &mount);
+                    }
                     match pace.and_then(|pace| PACES.get(pace)) {
                         Some(&Duration::ZERO) => eprintln!("{anchor} is committed as soon as it's quiet again"),
                         Some(pace) => eprintln!("{anchor} is written to often, so it's committed at most every {}s", pace.as_secs()),
