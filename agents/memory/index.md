@@ -98,6 +98,7 @@ become. Add a line to the right index for each new note.
 - [commits-read-every-work-file](lessons/commits-read-every-work-file.md): overlay commits re-hashed every work file, and start-up commits ran in FUSE init, hanging a big mount
 - [holders-left-unwalked](lessons/holders-left-unwalked.md): most anchors had no reach after the user was named, so what members sent became unreadable; a daily guard walks them
 - [a-question-on-an-unchecked-premise](lessons/a-question-on-an-unchecked-premise.md): asked the user to choose how to keep mode and mtime through the shard/work split, though the mount never showed them
+- [wiki-pages-gone-after-a-fold](lessons/wiki-pages-gone-after-a-fold.md): six wiki pages dropped by the first commit after ender restarted on 0.5.9; restored; cause open, gone marks now logged with who asked
 
 ## Episodes
 

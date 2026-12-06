@@ -116,7 +116,9 @@ the soup).
   interrupted mount resumes cleanly. As a result, even a large file that exists only on
   another node can be written to immediately.
 - **New files** go into the work directory.
-- **Removals** are recorded as **marks** on paths. Anything the anchor had that it no
+- **Removals** are recorded as **marks** on paths. Each mark that takes away something
+  the anchor had is logged with the process that asked for it, by name and pid
+  (`<anchor>: <path> marked gone, as <name> (pid <pid>) asked`). Anything the anchor had that it no
   longer shows, because it was removed or renamed away, is marked either as gone or as
   being a block already in the soup. Renaming something large therefore copies nothing.
 - **Moving between anchors** is a rename too. The whole mount is one device, so

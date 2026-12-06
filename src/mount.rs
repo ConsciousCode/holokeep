@@ -1431,7 +1431,8 @@ impl Filesystem for Soup {
         }
     }
 
-    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+    fn unlink(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        write::asked_by(req.pid());
         if let Some(ctx) = self.served_ctx_for(parent.0) {
             let name = name.to_owned();
             self.pool.run(move || match ctx.unlink(parent.0, &name, false) {
@@ -1447,7 +1448,8 @@ impl Filesystem for Soup {
         }
     }
 
-    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+    fn rmdir(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        write::asked_by(req.pid());
         if let Some(ctx) = self.served_ctx_for(parent.0) {
             let name = name.to_owned();
             self.pool.run(move || match ctx.unlink(parent.0, &name, true) {
@@ -1463,7 +1465,8 @@ impl Filesystem for Soup {
         }
     }
 
-    fn rename(&self, _req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, reply: ReplyEmpty) {
+    fn rename(&self, req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, reply: ReplyEmpty) {
+        write::asked_by(req.pid());
         if flags.contains(RenameFlags::RENAME_EXCHANGE) {
             reply.error(Errno::EINVAL);
             return;
@@ -3442,6 +3445,56 @@ mod tests {
         assert_eq!(read(&soup, &format!("anchors/{anchor}/big")), big);
         assert_eq!(read(&soup, &format!("anchors/{anchor}/dir/b")), b"bees");
         assert!(work("film.part").exists(), "still skipped");
+    }
+
+    /// What a mount before left committed in the work directory is folded
+    /// out as the next starts, and what's written after commits over all of
+    /// it, losing none.
+    #[test]
+    fn whats_folded_as_a_mount_starts_is_all_there_after() {
+        let scratch = Scratch::new("mount-fold-restart");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let mut held = Vec::new();
+        for name in ["one", "two", "three"] {
+            let (_, fh) = soup.create(top, OsStr::new(name)).expect("create");
+            soup.write(fh, 0, name.as_bytes()).expect("write");
+            soup.fsync(fh, false).expect("sync");
+            held.push(fh);
+        }
+        soup.rename(top, OsStr::new("a"), top, OsStr::new("renamed"), false).expect("rename");
+        // Gone, as a mark, and made again in the work directory over it
+        soup.unlink(ino(&soup, &format!("anchors/{anchor}/dir")).expect("dir").ino.0, OsStr::new("b")).expect("unlink");
+        let dir = ino(&soup, &format!("anchors/{anchor}/dir")).expect("dir").ino.0;
+        let (_, fh) = soup.create(dir, OsStr::new("b")).expect("create");
+        soup.write(fh, 0, b"bee").expect("write");
+        soup.release(fh);
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        let (_, fh) = soup.create(dir, OsStr::new("b")).expect("create");
+        soup.write(fh, 0, b"bee").expect("write");
+        soup.fsync(fh, false).expect("sync");
+        held.push(fh);
+        // Committed with them open, so they stay, as a mount before folding left them
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        assert!(soup.work_path(&anchor, Path::new("one")).expect("work").exists());
+        for fh in held {
+            soup.release(fh);
+        }
+        let committed = value(&repo, &anchor);
+        drop(soup);
+
+        let opened = repo.clone();
+        let again = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None).writable(repo.join("work"));
+        again.committer.recover();
+        assert_eq!(value(&repo, &anchor), committed, "nothing new");
+        assert!(!again.work_path(&anchor, Path::new("one")).expect("work").exists(), "folded");
+        let top = ino(&again, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let (_, fh) = again.create(top, OsStr::new("four")).expect("create");
+        again.write(fh, 0, b"four").expect("write");
+        again.release(fh);
+        again.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        let big = vec![3u8; 3_000_000];
+        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("four", b"four"), ("one", b"one"), ("renamed", b"first"), ("three", b"three"), ("two", b"two")]));
     }
 
     #[test]

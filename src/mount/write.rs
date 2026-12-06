@@ -944,6 +944,26 @@ fn import(catalog: &mut Catalog, mount: &Mount, still: &dyn Fn() -> bool) -> cra
     imported
 }
 
+thread_local! {
+    /// The process a removal or rename on this thread is asked by, by pid,
+    /// as the kernel says: see `asked_by`.
+    static ASKER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Note the process asking for what this thread does next, for saying who
+/// removed what an anchor had.
+pub(super) fn asked_by(pid: u32) {
+    ASKER.with(|asker| asker.set(pid));
+}
+
+/// Say that something an anchor had is marked gone, and what asked: so
+/// what goes from what's committed can be told apart from a fault.
+fn say_gone(anchor: &Link, rel: &Path) {
+    let pid = ASKER.with(std::cell::Cell::get);
+    let who = fs::read_to_string(format!("/proc/{pid}/comm")).map_or_else(|_| "a process now gone".to_owned(), |name| name.trim().to_owned());
+    eprintln!("{anchor}: {} marked gone, as {who} (pid {pid}) asked", rel.display());
+}
+
 fn io_errno(e: &io::Error) -> Errno {
     match e.kind() {
         io::ErrorKind::AlreadyExists => Errno::EEXIST,
@@ -1492,6 +1512,7 @@ impl Soup {
         catalog.clear_overlay_marks(anchor, rel).map_err(store_errno)?;
         if Self::base_at(catalog, anchor, rel)?.is_some() {
             catalog.set_overlay_mark(anchor, rel, &None).map_err(store_errno)?;
+            say_gone(anchor, rel);
         }
         Ok(())
     }
@@ -1604,6 +1625,7 @@ impl Soup {
             catalog.set_overlay_mark(&anchor, &to, &mark).map_err(store_errno)?;
             if Self::base_at(&catalog, &anchor, &from)?.is_some() {
                 catalog.set_overlay_mark(&anchor, &from, &None).map_err(store_errno)?;
+                say_gone(&anchor, &from);
             }
             Ok(())
         };
