@@ -759,6 +759,7 @@ const KEPT_REACH: &str = "what's kept is kept by holder";
 
 /// The migration walking it all again, once, for repos where anchors
 /// went unwalked as a user was named by a first event (0.5.7).
+const SHARD_MODES: &str = "every blob in the shards is its owner's to read alone";
 const KEPT_REACH_AGAIN: &str = "what's kept is walked again, for anchors missed";
 
 /// Uses noted are written as the catalog's let go of, waiting for what's
@@ -1808,6 +1809,7 @@ impl Catalog {
         catalog.shards = shards;
         catalog.migrate(KEPT_REACH, |catalog| catalog.claims.as_ref().map_or(Ok(()), |claims| claims.rebuild_kept()))?;
         catalog.migrate(KEPT_REACH_AGAIN, |catalog| catalog.claims.as_ref().map_or(Ok(()), |claims| claims.rebuild_kept()))?;
+        catalog.migrate(SHARD_MODES, |catalog| catalog.shards.as_ref().map_or(Ok(0), |shards| shards.give_modes()))?;
         Ok(catalog)
     }
 

@@ -8,7 +8,9 @@ Four terms describe how storage is organized.
 
 - A **repo** is one node's share of the soup. By default it's the
   directory `~/.holokeep`, which holds `blocks.db` (a SQLite database),
-  `shards/` (a flatfs directory, which keeps one file per block), keys, and
+  `shards/` (a flatfs directory, which keeps one file per block, or per file
+  kept whole, each its owner's to read alone, mode 0400, as what's kept never
+  changes), keys, and
   `work/` for the mount's overlays (its uncommitted writes; see [[Mount]]).
 - A **volume** is a place where bytes are stored. It can be the repo's
   database, the repo's shards directory, or another drive or database added

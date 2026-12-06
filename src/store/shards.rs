@@ -55,6 +55,10 @@ const SHARDING: &str = "/repo/flatfs/shard/v1/next-to-last/2\n";
 /// A shard changed this recently may change again within its mtime's
 /// granularity (two seconds, on FAT) without its mtime changing, so it's
 /// listed again next time.
+/// A blob's mode: its owner's to read alone, as what's kept never changes,
+/// and the repo's closed to others anyway.
+pub const MODE: u32 = 0o400;
+
 const SETTLED: Duration = Duration::from_secs(2);
 
 /// Admits blocks larger than its threshold, keeping each as a file.
@@ -162,7 +166,7 @@ impl ShardStore {
     /// already here.
     pub fn persist(&self, file: NamedTempFile, blob: Key<'_>) -> Result<()> {
         let size = file.as_file().metadata()?.len();
-        file.as_file().set_permissions(fs::Permissions::from_mode(0o444))?;
+        file.as_file().set_permissions(fs::Permissions::from_mode(MODE))?;
         file.as_file().sync_all()?;
         let dest = self.path(blob);
         let shard = dest.parent().unwrap_or(&self.dir);
@@ -187,7 +191,7 @@ impl ShardStore {
         fs::create_dir_all(shard)?;
         let mode = meta.permissions();
         // Only its ctime changes, so as imported in place it's unchanged
-        fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
         let cwd = rustix::fs::CWD;
         if rustix::fs::renameat_with(cwd, path, cwd, &dest, rustix::fs::RenameFlags::NOREPLACE).is_err() {
             let _ = fs::set_permissions(path, mode);
@@ -196,6 +200,23 @@ impl ShardStore {
         File::open(shard)?.sync_all()?;
         self.cache(blob, meta.len())?;
         Ok(true)
+    }
+
+    /// Give every blob here the mode blobs are given, as those kept before
+    /// had other modes, returning how many were changed.
+    pub fn give_modes(&self) -> Result<usize> {
+        let mut changed = 0usize;
+        for (_, shard) in self.shards()? {
+            for entry in fs::read_dir(&shard)? {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if meta.is_file() && blob_of(&entry.file_name().to_string_lossy()).is_some() && meta.permissions().mode() & 0o7777 != MODE {
+                    fs::set_permissions(entry.path(), fs::Permissions::from_mode(MODE))?;
+                    changed = changed.saturating_add(1);
+                }
+            }
+        }
+        Ok(changed)
     }
 
     fn cache(&self, blob: Key<'_>, size: u64) -> Result<()> {

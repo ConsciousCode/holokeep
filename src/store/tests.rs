@@ -829,6 +829,40 @@ fn persists() {
     assert_eq!(router.get_block(&cid).expect("get"), Some(block));
 }
 
+/// A blob in the shards is its owner's to read alone, kept so as it's
+/// written, and those of other modes from before are given it once, on
+/// opening.
+#[test]
+fn blobs_in_the_shards_are_their_owners_to_read_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("shard-modes");
+    let big: Vec<u8> = (0..300_000u32).map(|i| u8::try_from(i % 251).expect("byte")).collect();
+    let file = scratch.path().join("big");
+    std::fs::write(&file, &big).expect("write");
+    let modes = || -> Vec<u32> {
+        let mut modes = Vec::new();
+        for shard in std::fs::read_dir(scratch.path().join("repo/shards")).expect("shards").flatten().filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')) {
+            modes.extend(std::fs::read_dir(shard.path()).expect("shard").flatten().map(|entry| entry.metadata().expect("meta").permissions().mode() & 0o7777));
+        }
+        modes
+    };
+    {
+        let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
+        Importer::default().add_path(&file, &mut repo, &mut |_, _| {}).expect("import");
+    }
+    assert_eq!(modes(), [0o400], "as it's written");
+    for shard in std::fs::read_dir(scratch.path().join("repo/shards")).expect("shards").flatten().filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')) {
+        for entry in std::fs::read_dir(shard.path()).expect("shard").flatten() {
+            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+    }
+    let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
+    repo.db().conn().execute("DELETE FROM migrations WHERE name = ?1", [super::SHARD_MODES]).expect("as before it");
+    drop(repo);
+    Catalog::open_repo(&scratch.path().join("repo")).expect("open");
+    assert_eq!(modes(), [0o400], "given it on opening");
+}
+
 //--------------//
 //-[ Backrefs ]-//
 //--------------//
