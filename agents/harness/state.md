@@ -90,8 +90,11 @@ git and in the watch.
     19, [[user-named-by-inception]]): new users from the first invite,
     which prints the code; older ones by `hk device recovery`, once,
     each machine taking the name up as it hears. Root keys stand for
-    their user, so nothing moved. Ender's repo is still named by its
-    root key until the user runs `hk device recovery`. Next: rotation.
+    their user, so nothing moved. The user ran `hk device recovery` on
+    ender on 2026-12-05. Next: rotation.
+    The mount takes hard links (0.5.1, [[hard-links-are-second-names]]):
+    a second name in the same anchor, by block or copy, writes not
+    shared. Next there, if wanted: hard links across anchors.
     Amino keeps its peers
     and joins by bootstrap peers only while too few were kept
     ([[bootstrap-peers-to-join-only]], 0.4.1).

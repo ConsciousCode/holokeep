@@ -58,3 +58,14 @@ compaction; its start is in [[2026-12-01-trim-scans]]).
 - On RSA peers: "we can't realistically drop rsa ... maybe a trust
   penalty?"
 - "All systems go, godspeed".
+
+## After: hard links, 0.5.1
+
+The user ran `hk device recovery`, then hit "mv: cannot create hard
+link … Operation not permitted" moving theseus's backups into the soup:
+the mount had no `link`, and fuser's default answers EPERM. Built it as
+a second name for what a file is now ([[hard-links-are-second-names]]),
+commit "Mount: hard links as a second name for what a file is now,
+0.5.1". The unit test failed with the fill taken out, so it guards the
+holes a partial file would leave. User: "Yes go ahead and build that,
+maybe then we can worry about hardlinking anchors".
