@@ -140,7 +140,7 @@ fn read_unixfs(src: &impl Fetch, target: &Link) -> Result<(Read, Option<Hashed>)
         return Err(Error::Unreadable(target.clone(), UNIXFS.to_owned()));
     }
     match export::stat(src, target).map_err(io)? {
-        Kind::File(_) => {
+        Kind::File(..) => {
             let mut hashed = Hashed::default();
             export::cat(src, target, &mut hashed).map_err(io)?;
             Ok((Read::File(hashed.len, hashed.sha256.clone().finalize().into()), Some(hashed)))

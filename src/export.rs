@@ -14,7 +14,7 @@ use crate::cid::{BaseCid, DAG_PB_CODEC, RAW_CODEC};
 use crate::model::Link;
 use crate::pb::PbNode;
 use crate::store::Catalog;
-use crate::unixfs::{DataBuf, DataType};
+use crate::unixfs::{DataBuf, DataType, Meta};
 
 /// Deeper than any sane DAG, shallow enough not to overflow the stack.
 pub const MAX_DEPTH: usize = 1024;
@@ -288,10 +288,15 @@ fn write_entry(src: &impl Fetch, cid: &Link, dest: &Path, depth: usize) -> io::R
     };
     match (data_type, node) {
         (DataType::File | DataType::Raw, node) => {
+            let meta = match &node {
+                Node::Pb { data, .. } => data.meta,
+                Node::Raw(_) => Meta::default(),
+            };
             // create_new fails rather than following an existing symlink
             let mut file = io::BufWriter::new(File::create_new(dest)?);
             write_file(src, node, &mut file, depth)?;
-            file.flush()
+            file.flush()?;
+            given_meta(file.get_ref(), meta)
         },
         (DataType::Directory, Node::Pb { links, .. }) => {
             fs::create_dir(dest)?;
@@ -353,8 +358,9 @@ fn entry_name(name: &[u8]) -> io::Result<&OsStr> {
 /// What's at a CID, as a filesystem sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    /// A file of so many bytes. Blocks of other codecs read as their bytes.
-    File(u64),
+    /// A file of so many bytes, and its mode and mtime if its root says
+    /// them. Blocks of other codecs read as their bytes.
+    File(u64, Meta),
     Directory,
     /// A symlink, to this target.
     Symlink(Vec<u8>),
@@ -363,17 +369,31 @@ pub enum Kind {
 /// What's at a CID.
 pub fn stat(src: &impl Fetch, cid: &Link) -> io::Result<Kind> {
     if !matches!(cid.codec(), RAW_CODEC | DAG_PB_CODEC) {
-        return Ok(Kind::File(len(&src.fetch(cid)?)));
+        return Ok(Kind::File(len(&src.fetch(cid)?), Meta::default()));
     }
     match load(src, cid)? {
-        Node::Raw(bytes) => Ok(Kind::File(len(&bytes))),
+        Node::Raw(bytes) => Ok(Kind::File(len(&bytes), Meta::default())),
         Node::Pb { data, links, .. } => match data.data_type {
-            DataType::File | DataType::Raw => Ok(Kind::File(file_size(src, &data, &links, 0)?)),
+            DataType::File | DataType::Raw => Ok(Kind::File(file_size(src, &data, &links, 0)?, data.meta)),
             DataType::Directory | DataType::HAMTShard => Ok(Kind::Directory),
             DataType::Symlink => Ok(Kind::Symlink(data.data.unwrap_or_default())),
             DataType::Metadata => Err(invalid("UnixFS metadata nodes aren't supported")),
         },
     }
+}
+
+/// A file written out given the mode and mtime its root says, as `ipfs
+/// get` does: permission bits only, never setuid, setgid or sticky, which
+/// what's fetched has no say in.
+fn given_meta(file: &File, meta: Meta) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Some(mode) = meta.mode {
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+    }
+    if let Some(time) = meta.time() {
+        file.set_times(fs::FileTimes::new().set_modified(time))?;
+    }
+    Ok(())
 }
 
 fn len(bytes: &[u8]) -> u64 {
@@ -616,6 +636,7 @@ mod tests {
             directory: DynamicDirectory { threshold: 400, hamt: Hamt { fanout: 8 } },
             hidden: true,
             rules: None,
+            preserve: true,
         }
     }
 
@@ -694,7 +715,7 @@ mod tests {
                     walk(router, &child, &path.join(OsStr::from_bytes(&name)));
                 }
             },
-            Kind::File(size) => {
+            Kind::File(size, _) => {
                 let original = fs::read(path).expect("read");
                 assert_eq!(size, u64::try_from(original.len()).expect("size"), "{}", path.display());
                 assert_eq!(read_at(router, cid, 0, original.len().saturating_add(10)).expect("read"), original);
@@ -720,7 +741,7 @@ mod tests {
         // Other codecs read as their bytes
         let block = Block::hash(Cidv1Spec::new(crate::cid::DAG_CBOR_CODEC, crate::multihash::MultihashFunc::Sha2_256), b"\xa0".as_slice().into());
         let cid = put(&router, &block);
-        assert_eq!(stat(&router, &cid).expect("stat"), Kind::File(1));
+        assert_eq!(stat(&router, &cid).expect("stat"), Kind::File(1, Meta::default()));
         assert_eq!(read_at(&router, &cid, 0, 10).expect("read"), b"\xa0");
     }
 
@@ -781,15 +802,25 @@ mod tests {
         }
     }
 
+    /// What's written out is what was imported: each file's mode and
+    /// mtime too, but setuid, which what's fetched has no say in.
     #[test]
     fn get_round_trips() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let scratch = Scratch::new("export-get");
         let t = tree(scratch.path());
+        fs::set_permissions(t.join("small"), fs::Permissions::from_mode(0o4750)).expect("chmod");
         let mut router = router();
         let root = add(&mut router, &t);
         let out = scratch.path().join("out");
         get(&router, &root, &out).expect("get");
         assert_same_tree(&t, &out);
+        let meta = |path: &Path| fs::metadata(path).map(|meta| (meta.mode() & 0o7777, meta.mtime(), meta.mtime_nsec())).expect("meta");
+        for file in ["empty", "a/b/c/big"] {
+            assert_eq!(meta(&out.join(file)), meta(&t.join(file)), "{file}");
+        }
+        let (mode, ..) = meta(&out.join("small"));
+        assert_eq!(mode, 0o750);
     }
 
     #[test]

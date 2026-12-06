@@ -588,7 +588,7 @@ impl Soup {
         Ok(match file_type(attr.mode) {
             FileType::Directory => Kind::Directory,
             FileType::Symlink => Kind::Symlink(self.served.readlink(&place, rel)?),
-            _ => Kind::File(attr.size),
+            _ => Kind::File(attr.size, crate::unixfs::Meta::default()),
         })
     }
 

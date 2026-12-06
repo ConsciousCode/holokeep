@@ -49,6 +49,7 @@ use fuser::{
 
 use crate::cid::{BaseCid as _, CidRef as _};
 use crate::export::{self, Kind};
+use crate::unixfs::Meta;
 use crate::model::Link;
 use crate::store::Catalog;
 use crate::store::overlay;
@@ -441,7 +442,7 @@ fn work_kind(path: &Path, meta: &std::fs::Metadata) -> Result<Kind, Errno> {
     } else if meta.file_type().is_symlink() {
         Ok(Kind::Symlink(std::fs::read_link(path).map_err(|e| errno(&e))?.into_os_string().into_vec()))
     } else {
-        Ok(Kind::File(meta.len()))
+        Ok(Kind::File(meta.len(), Meta::of_file(meta)))
     }
 }
 
@@ -687,7 +688,7 @@ impl Soup {
                 },
                 Kind::Directory,
             )),
-            kind @ Kind::File(_) => Ok((inode, kind)),
+            kind @ Kind::File(..) => Ok((inode, kind)),
         }
     }
 
@@ -842,7 +843,7 @@ impl Soup {
                 let said = self.sizes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&cid.to_bytes()).copied();
                 said.map_or_else(
                     || export::stat(&Cached(catalog), cid).map_err(|e| errno(&e)),
-                    |size| Ok(Kind::File(size)),
+                    |size| Ok(Kind::File(size, Meta::default())),
                 )
             },
             Inode::Node(cid, _) => export::stat(&Cached(catalog), cid).map_err(|e| errno(&e)),
@@ -867,7 +868,7 @@ impl Soup {
             Some(At::Work(meta)) => work_kind(&self.work_path(anchor, rel).unwrap_or_default(), &meta),
             Some(At::Base(cid, size)) => {
                 if let Some(size) = size.filter(|_| cid.codec() == crate::cid::RAW_CODEC) {
-                    return Ok(Kind::File(size));
+                    return Ok(Kind::File(size, Meta::default()));
                 }
                 self.kind_kept(catalog, &Inode::Node(cid, None))
             },
@@ -935,24 +936,27 @@ impl Soup {
         self.attr_with(ino, kind, false)
     }
 
-    /// Attributes, writable ones if `writable`.
+    /// Attributes, writable ones if `writable`: a file's mode and mtime as
+    /// it says them, else 0644 and when the mount started, and without
+    /// its write bits if it's not writable.
     fn attr_with(&self, ino: u64, kind: &Kind, writable: bool) -> FileAttr {
-        let (file, dir) = if writable { (0o644, 0o755) } else { (0o444, 0o555) };
-        let (kind, size, perm, nlink) = match kind {
-            Kind::File(size) => (FileType::RegularFile, *size, file, 1),
-            Kind::Directory => (FileType::Directory, 0, dir, 2),
-            Kind::Symlink(target) => (FileType::Symlink, u64::try_from(target.len()).unwrap_or(u64::MAX), 0o777, 1),
+        let unwritable = if writable { 0 } else { 0o222 };
+        let (kind, size, perm, nlink, time) = match kind {
+            Kind::File(size, meta) => (FileType::RegularFile, *size, meta.mode_or_default() & !unwritable, 1, meta.time()),
+            Kind::Directory => (FileType::Directory, 0, 0o755 & !unwritable, 2, None),
+            Kind::Symlink(target) => (FileType::Symlink, u64::try_from(target.len()).unwrap_or(u64::MAX), 0o777, 1, None),
         };
+        let time = time.unwrap_or(self.at);
         FileAttr {
             ino: INodeNo(ino),
             size,
             blocks: size.div_ceil(512),
-            atime: self.at,
-            mtime: self.at,
-            ctime: self.at,
-            crtime: self.at,
+            atime: time,
+            mtime: time,
+            ctime: time,
+            crtime: time,
             kind,
-            perm,
+            perm: u16::try_from(perm & 0o7777).unwrap_or(0o644),
             nlink,
             uid: self.uid,
             gid: self.gid,
@@ -1173,7 +1177,7 @@ impl Soup {
                     inode => inodes.of(inode),
                 };
                 let kind = match kind {
-                    Kind::File(_) => FileType::RegularFile,
+                    Kind::File(..) => FileType::RegularFile,
                     Kind::Directory => FileType::Directory,
                     Kind::Symlink(_) => FileType::Symlink,
                 };
@@ -1380,7 +1384,7 @@ impl Filesystem for Soup {
             return;
         }
         let _writing = self.writing();
-        match self.create(parent.0, name) {
+        match self.create_with(parent.0, name, mode & !umask) {
             Ok((attr, fh)) => reply.created(&TTL, &attr, Generation(0), FileHandle(fh), FopenFlags::empty()),
             Err(e) => reply.error(e),
         }
@@ -1486,8 +1490,8 @@ impl Filesystem for Soup {
         }
     }
 
-    // Modes, owners and times aren't kept, as the UnixFS profile doesn't
-    // keep them, so only a size changes anything
+    // A file's size, mode and mtime are kept; owners, other times and a
+    // directory's mode aren't
     #[allow(clippy::too_many_arguments, reason = "the trait's")]
     fn setattr(
         &self,
@@ -1515,10 +1519,18 @@ impl Filesystem for Soup {
             });
             return;
         }
-        let writing = size.map(|_| self.writing());
+        let writing = (size.is_some() || mode.is_some() || mtime.is_some()).then(|| self.writing());
         if let Some(size) = size
             && let Err(e) = self.truncate(ino.0, fh.map(|fh| fh.0), size)
         {
+            reply.error(e);
+            return;
+        }
+        let mtime = mtime.map(|time| match time {
+            TimeOrNow::SpecificTime(time) => time,
+            TimeOrNow::Now => SystemTime::now(),
+        });
+        if let Err(e) = self.set_meta(ino.0, mode, mtime) {
             reply.error(e);
             return;
         }
@@ -1942,6 +1954,18 @@ mod tests {
 
     fn value(repo: &Path, anchor: &Link) -> Link {
         Catalog::open_repo(repo).expect("catalog").anchor_value(anchor).expect("value").expect("set")
+    }
+
+    /// What an anchor's value holds, as `expect_tree` or `expect_file`
+    /// would import it: written out, and imported again without its files'
+    /// modes and mtimes.
+    fn content(repo: &Path, anchor: &Link) -> Link {
+        let scratch = Scratch::new("content");
+        let out = scratch.path().join("out");
+        export::get(&Catalog::open_repo(repo).expect("catalog"), &value(repo, anchor), &out).expect("get");
+        let mut catalog = Catalog::standard(crate::store::Db::memory().expect("db")).expect("catalog");
+        let importer = Importer { hidden: true, ..Importer::default() };
+        AnyCid::V1(importer.add_path(&out, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid)
     }
 
     #[test]
@@ -2974,6 +2998,36 @@ mod tests {
         assert!(asked.load(Ordering::Relaxed) > 0);
     }
 
+    /// A file's mode and mtime, as it's made with or as `chmod` and `touch`
+    /// set them, are shown, kept as it's committed, and shown from what's
+    /// kept: of a file made, and of ones the anchor had, small and big,
+    /// never written. A mode never said is the default.
+    #[test]
+    fn a_files_mode_and_mtime_are_kept_and_shown() {
+        let scratch = Scratch::new("mount-modes");
+        let (soup, anchor, repo) = writable(&scratch);
+        let at = |path: &str| ino(&soup, &format!("anchors/{anchor}/{path}")).expect("path");
+        let then = std::time::UNIX_EPOCH.checked_add(Duration::new(1_700_000_000, 5)).expect("time");
+        let (made, fh) = soup.create_with(at("").ino.0, OsStr::new("run.sh"), 0o750).expect("create");
+        assert_eq!(made.perm, 0o750);
+        soup.write(fh, 0, b"#!/bin/sh").expect("write");
+        soup.release(fh);
+        soup.set_meta(at("a").ino.0, Some(0o640), Some(then)).expect("chmod");
+        soup.set_meta(at("big").ino.0, None, Some(then)).expect("touch");
+        assert_eq!((at("a").perm, at("a").mtime), (0o640, then));
+        assert_eq!((at("big").perm, at("big").mtime), (0o644, then));
+        soup.commit();
+
+        let opened = repo.clone();
+        let shown = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None);
+        let kept = |path: &str| ino(&shown, &format!("anchors/{anchor}/{path}")).expect("path");
+        assert_eq!(kept("run.sh").perm, 0o550, "read only, as it's shown here");
+        assert_eq!((kept("a").perm, kept("a").mtime), (0o440, then));
+        assert_eq!((kept("big").perm, kept("big").mtime), (0o444, then));
+        assert_eq!(kept("dir/b").perm, 0o444);
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &vec![3u8; 3_000_000]), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("run.sh", b"#!/bin/sh")]));
+    }
+
     #[test]
     fn writing_to_an_anchor_sets_it() {
         let scratch = Scratch::new("mount-write");
@@ -2992,7 +3046,7 @@ mod tests {
         assert_eq!(read(&soup, &format!("anchors/{anchor}/a")), b"First");
         soup.commit();
         let first = expect_tree(&scratch, &[("a", b"First"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]);
-        assert_eq!(value(&repo, &anchor), first);
+        assert_eq!(content(&repo, &anchor), first);
 
         // An editor's save: a new file written, renamed over the old one
         let (_, fh) = soup.create(top, OsStr::new(".a.swp")).expect("create");
@@ -3025,7 +3079,7 @@ mod tests {
         soup.unlink(at("new").expect("new").ino.0, OsStr::new("link")).expect("unlink");
         soup.rmdir(top, OsStr::new("new")).expect("rmdir");
         soup.commit();
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big[..10]), ("moved/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big[..10]), ("moved/c", b"sea")]));
         assert_ne!(with_link, value(&repo, &anchor));
 
         // Anchors, but not what's under cid/, are writable
@@ -3077,7 +3131,7 @@ mod tests {
         assert_eq!(soup.hard_link(at("a").expect("a").ino.0, top, OsStr::new("b")).err(), Some(Errno::EEXIST));
         soup.commit();
         assert_eq!(
-            value(&repo, &anchor),
+            content(&repo, &anchor),
             expect_tree(&scratch, &[("a", b"first"), ("b", b"bee"), ("big", &changed), ("dir/b", b"bee"), ("dir/big", &changed), ("dir/deep/c", b"sea"), ("dir/new", b"New"), ("new", b"new")]),
         );
     }
@@ -3102,7 +3156,7 @@ mod tests {
         soup.write(fh, 0, b"fall").expect("write");
         soup.release(fh);
         soup.commit();
-        assert_eq!(value(&repo, &blank), expect_tree(&scratch, &[("term.md", b"fall")]));
+        assert_eq!(content(&repo, &blank), expect_tree(&scratch, &[("term.md", b"fall")]));
         assert_eq!(read(&soup, &format!("{by_anchors}/term.md")), b"fall");
     }
 
@@ -3139,7 +3193,7 @@ mod tests {
         soup.write(fh, 0, b"# Data soup").expect("write");
         soup.release(fh);
         soup.commit();
-        assert_eq!(value(&repo, &made), expect_tree(&scratch, &[("page.md", b"# Data soup")]));
+        assert_eq!(content(&repo, &made), expect_tree(&scratch, &[("page.md", b"# Data soup")]));
         let named = value(&repo, &root);
         let fh = soup.open(ino(&soup, &format!("anchors/{made}/page.md")).expect("page").ino.0, true, false).expect("open");
         soup.write(fh, 0, b"#").expect("write");
@@ -3273,7 +3327,7 @@ mod tests {
         soup.hard_link(ino(&soup, "old/a").expect("a").ino.0, projects, OsStr::new("a")).expect("link");
         soup.commit();
 
-        assert_eq!(value(&repo, &imported), expect_tree(&scratch, &[("a", b"first"), ("big", &vec![3u8; 3_000_000])]));
+        assert_eq!(content(&repo, &imported), expect_tree(&scratch, &[("a", b"first"), ("big", &vec![3u8; 3_000_000])]));
         assert!(names(&soup, "wiki").is_empty());
         assert_eq!(names(&soup, "projects"), ["a", "dir", "page.md", "sub"]);
         assert_eq!(read(&soup, "projects/page.md"), changed_page);
@@ -3365,7 +3419,7 @@ mod tests {
         soup.release(fh);
         soup.commit();
         let expected = expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]);
-        assert_eq!(value(&repo, &anchor), expected);
+        assert_eq!(content(&repo, &anchor), expected);
     }
 
     /// What the mount before left uncommitted is committed as the mount
@@ -3396,7 +3450,7 @@ mod tests {
         }
         again.finish();
         let big = vec![3u8; 3_000_000];
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"left"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"left"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
     }
 
     /// What's committed leaves the work directory for the soup, and is
@@ -3427,7 +3481,7 @@ mod tests {
         soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
         let mut big = vec![3u8; 3_000_000];
         big[10] = b'x';
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
         assert!(!work("a").exists() && !work("big").exists(), "committed, they've left");
         assert!(work("dir/b").exists(), "open to write, it stays");
         assert!(work("film.part").exists(), "skipped, it stays");
@@ -3440,7 +3494,7 @@ mod tests {
         write("big", 11, b"y");
         soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
         big[11] = b'y';
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"second"), ("big", &big), ("dir/b", b"bees"), ("dir/deep/c", b"sea")]));
         assert!(!work("big").exists() && !work("dir/b").exists() && !work("dir").exists(), "all of it's left");
         assert_eq!(read(&soup, &format!("anchors/{anchor}/big")), big);
         assert_eq!(read(&soup, &format!("anchors/{anchor}/dir/b")), b"bees");
@@ -3494,7 +3548,7 @@ mod tests {
         again.release(fh);
         again.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
         let big = vec![3u8; 3_000_000];
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("four", b"four"), ("one", b"one"), ("renamed", b"first"), ("three", b"three"), ("two", b"two")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("four", b"four"), ("one", b"one"), ("renamed", b"first"), ("three", b"three"), ("two", b"two")]));
     }
 
     #[test]
@@ -3514,7 +3568,7 @@ mod tests {
         assert!(unfilled(&repo).is_empty());
         let mut big = vec![3u8; 3_000_000];
         big[10] = b'x';
-        assert_eq!(value(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
     }
 
     #[test]
@@ -3571,7 +3625,7 @@ mod tests {
         assert_eq!(soup.read_handle(fh, 0, 100).expect("handle").expect("read"), b"Birst");
         soup.release(fh);
         soup.commit();
-        assert_eq!(value(&repo, &promoted), expect_file(b"Birst"));
+        assert_eq!(content(&repo, &promoted), expect_file(b"Birst"));
         assert_eq!(read(&soup, &format!("anchors/{anchor}/a")), b"Birst", "through the mount point it is now");
     }
 
@@ -3626,7 +3680,7 @@ mod tests {
         soup.write(fh, 6, b" and after").expect("write");
         soup.release(fh);
         soup.commit();
-        assert_eq!(value(&repo, &anchor), expect_file(b"before and after"));
+        assert_eq!(content(&repo, &anchor), expect_file(b"before and after"));
         // Saved over, as an editor does: a loose file beside it, renamed
         let (_, fh) = soup.create(anchors, OsStr::new("abc.txt~tmp")).expect("create");
         soup.write(fh, 0, b"rewritten").expect("write");
@@ -3637,7 +3691,7 @@ mod tests {
         assert_eq!(soup.read(tmp, 0, 100).expect("read"), b"rewritten", "the kernel's inode is the anchor's now");
         assert_eq!(names(&soup, "anchors"), std::slice::from_ref(&name));
         soup.commit();
-        assert_eq!(value(&repo, &anchor), expect_file(b"rewritten"));
+        assert_eq!(content(&repo, &anchor), expect_file(b"rewritten"));
         // Anchors themselves stay
         assert_eq!(soup.unlink(anchors, OsStr::new(&name)).err(), Some(Errno::EPERM));
         assert_eq!(soup.rename(anchors, OsStr::new(&name), anchors, OsStr::new("elsewhere"), false).err(), Some(Errno::EPERM));

@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 19;
+pub const SCHEMA: i64 = 20;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -595,12 +595,14 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// How to import it again.
+    /// How to import it again: a work directory's files with their mode
+    /// and mtime, which the mount shows once they're committed.
     pub fn importer(&self) -> crate::import::Importer {
         crate::import::Importer {
             chunk_size: self.chunk_size,
             layout: crate::dag::BalancedLayout { width: self.width },
             hidden: self.hidden,
+            preserve: self.overlay,
             ..crate::import::Importer::default()
         }
     }
@@ -3777,7 +3779,7 @@ impl Catalog {
                         pending.push((at.join(name), entry.cid, entry.size));
                     }
                 },
-                Ok(crate::export::Kind::File(filesize)) => {
+                Ok(crate::export::Kind::File(filesize, _)) => {
                     let (crate::cid::AnyCid::V1(cid), Some(tsize)) = (cid, tsize) else {
                         continue;
                     };

@@ -5,12 +5,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::FileExt as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{Errno, FileAttr};
 
@@ -971,6 +972,13 @@ fn say_gone(anchor: &Link, rel: &Path) {
     eprintln!("{anchor}: {} marked gone, as {who} (pid {pid}) asked", rel.display());
 }
 
+/// The mode a file in a work directory is given for one asked for: its
+/// permission bits, never setuid, setgid or sticky, and always the owner's
+/// to read and write, as the mount itself must, to fill it in and import it.
+const fn work_mode(mode: u32) -> u32 {
+    mode & 0o777 | 0o600
+}
+
 fn io_errno(e: &io::Error) -> Errno {
     match e.kind() {
         io::ErrorKind::AlreadyExists => Errno::EEXIST,
@@ -1093,14 +1101,10 @@ impl Soup {
             return Ok(path);
         }
         let (cid, _) = Self::base_at(catalog, anchor, rel)?.ok_or(Errno::ENOENT)?;
-        let size = if truncate {
-            0
-        } else {
-            match export::stat(catalog, &cid).map_err(|e| errno(&e))? {
-                Kind::File(size) => size,
-                Kind::Directory => return Err(Errno::EISDIR),
-                Kind::Symlink(_) => return Err(Errno::EINVAL),
-            }
+        let (size, meta) = match export::stat(catalog, &cid).map_err(|e| errno(&e))? {
+            Kind::File(size, meta) => (if truncate { 0 } else { size }, meta),
+            Kind::Directory => return Err(Errno::EISDIR),
+            Kind::Symlink(_) => return Err(Errno::EINVAL),
         };
         Self::parents(&path)?;
         // As big as it is, its chunks copied as they're read and written,
@@ -1116,7 +1120,60 @@ impl Soup {
         } else {
             make().map_err(|e| io_errno(&e))?;
         }
+        // With the mode it had, the default if it said none, and the mtime,
+        // if it's all here now: one filled in as it's read and written
+        // takes the time it's written
+        fs::set_permissions(&path, fs::Permissions::from_mode(work_mode(meta.mode_or_default()))).map_err(|e| io_errno(&e))?;
+        if let Some(time) = meta.time().filter(|_| !truncate && size <= CHUNK) {
+            File::open(&path).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(time))).map_err(|e| io_errno(&e))?;
+        }
         Ok(path)
+    }
+
+    /// Set a file's mode or mtime, as `chmod` and `touch` do: in the work
+    /// directory, copied there first if it's only what the anchor had. A
+    /// directory's or symlink's aren't kept, nor what's not an anchor's. An mtime's set once the file's
+    /// all there, so filling it in doesn't move it, and once what it was
+    /// committed as is kept, since the mtime is part of what says a file
+    /// imported in place is unchanged.
+    pub fn set_meta(&self, ino: u64, mode: Option<u32>, mtime: Option<SystemTime>) -> Result<(), Errno> {
+        if mode.is_none() && mtime.is_none() {
+            return Ok(());
+        }
+        let (path, anchor) = if let Inode::Loose(name) = self.inode(ino)? {
+            (self.loose_path(&name).ok_or(Errno::EROFS)?, None)
+        } else {
+            // Nothing else keeps them, as before they were kept at all
+            let Ok((anchor, rel)) = self.overlay_of(ino) else {
+                return Ok(());
+            };
+            let catalog = self.catalog()?;
+            match self.at(&catalog, &anchor, &rel)? {
+                Some(At::Work(meta)) if meta.is_file() => {},
+                Some(At::Base(cid, _)) if matches!(export::stat(&*catalog, &cid).map_err(|e| errno(&e))?, Kind::File(..)) => {},
+                Some(_) => return Ok(()),
+                None => return Err(Errno::ENOENT),
+            }
+            if mtime.is_some() {
+                self.keep_committed(&catalog, &anchor, &rel, false)?;
+            }
+            let path = self.materialize(&catalog, &anchor, &rel, false)?;
+            if mtime.is_some() {
+                let len = fs::metadata(&path).map_err(|e| io_errno(&e))?.len();
+                self.filler.fill(&catalog, &anchor, &rel, 0, usize::try_from(len).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;
+            }
+            (path, Some(anchor))
+        };
+        if let Some(mode) = mode {
+            fs::set_permissions(&path, fs::Permissions::from_mode(work_mode(mode))).map_err(|e| io_errno(&e))?;
+        }
+        if let Some(time) = mtime {
+            File::open(&path).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(time))).map_err(|e| io_errno(&e))?;
+        }
+        if let Some(anchor) = &anchor {
+            self.committer.touched(anchor);
+        }
+        Ok(())
     }
 
     /// A handle for a file open, `unsynced` if opening it changed it.
@@ -1340,6 +1397,11 @@ impl Soup {
 
     /// Make a file, open to write.
     pub fn create(&self, parent: u64, name: &OsStr) -> Result<(FileAttr, u64), Errno> {
+        self.create_with(parent, name, crate::unixfs::Meta::FILE_MODE)
+    }
+
+    /// Make a file, open to write, with a mode if it's new.
+    pub fn create_with(&self, parent: u64, name: &OsStr, mode: u32) -> Result<(FileAttr, u64), Errno> {
         if self.inode(parent)? == Inode::Anchors {
             // Not an anchor: a loose file, as an editor writes beside a file
             // anchor to rename over it
@@ -1356,7 +1418,11 @@ impl Soup {
         self.keep_committed(&catalog, &anchor, &rel, true)?;
         let path = self.work_path(&anchor, &rel).ok_or(Errno::EROFS)?;
         Self::parents(&path)?;
+        let new = fs::symlink_metadata(&path).is_err();
         let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).map_err(|e| io_errno(&e))?;
+        if new {
+            file.set_permissions(fs::Permissions::from_mode(work_mode(mode))).map_err(|e| io_errno(&e))?;
+        }
         drop(catalog);
         self.committer.touched(&anchor);
         let fh = self.handle(file, Some(anchor), rel, true, false);
@@ -1744,7 +1810,7 @@ impl Soup {
         // What's there, and no symlink, has no mount point over it, as
         // nothing's reached through one in its anchor: so most paths are
         // looked up once
-        if matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None)), Ok(Kind::File(_) | Kind::Directory)) {
+        if matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None)), Ok(Kind::File(..) | Kind::Directory)) {
             return Ok(None);
         }
         let mut prefix = PathBuf::new();

@@ -58,8 +58,7 @@ volumes.
 
 1. **UnixFS** (tables `unixfs_nodes`, `unixfs_links`): dag-pb nodes (the
    encoding UnixFS uses) that this store can rebuild exactly. That means
-   every link has a name and a size, there's no mode or mtime (file
-   permissions or modification time), and the fields are in the order Kubo
+   every link has a name and a size, and the fields are in the order Kubo
    (the reference IPFS implementation) writes them. The names in HAMT shards
    (pieces of a very large directory) are split into the bucket part and the
    entry name, so that the `unixfs_entries` view lists every directory the

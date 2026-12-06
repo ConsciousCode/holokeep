@@ -35,6 +35,9 @@ pub struct Importer<F = BalancedLayout, D = DynamicDirectory> {
     /// be heeded: these, from the directory, then each `.souprules` found
     /// in it and below, a nearer saying over a farther, as in the mount.
     pub rules: Option<std::sync::Arc<crate::rules::Rules>>,
+    /// Record each file's mode and mtime on its root (`ipfs add
+    /// --preserve-mode --preserve-mtime`), which gives it a CID of its own.
+    pub preserve: bool,
 }
 
 /// The rules heeded in a directory being imported: each with the
@@ -49,6 +52,7 @@ impl Default for Importer {
             directory: DynamicDirectory::default(),
             hidden: false,
             rules: None,
+            preserve: false,
         }
     }
 }
@@ -84,7 +88,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
 
     /// Import a file's contents.
     pub fn add_file(&self, reader: impl Read, sink: &mut impl BlockSink) -> io::Result<DagLink> {
-        self.read_file(reader, None, sink)
+        self.read_file(reader, None, crate::unixfs::Meta::default(), sink)
     }
 
     /// Import a file, telling the sink where each leaf came from.
@@ -93,14 +97,16 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
             return Ok(link);
         }
         sink.begin_file(path)?;
-        let root = self.read_file(File::open(path)?, Some(path), sink)?;
+        let file = File::open(path)?;
+        let meta = if self.preserve { crate::unixfs::Meta::of_file(&file.metadata()?) } else { crate::unixfs::Meta::default() };
+        let root = self.read_file(file, Some(path), meta, sink)?;
         sink.end_file(path, &root)?;
         Ok(root)
     }
 
     /// Import a file's contents, noting which part of `origin` each leaf
     /// came from if it's read from one.
-    fn read_file(&self, mut reader: impl Read, origin: Option<&Path>, sink: &mut impl BlockSink) -> io::Result<DagLink> {
+    fn read_file(&self, mut reader: impl Read, origin: Option<&Path>, meta: crate::unixfs::Meta, sink: &mut impl BlockSink) -> io::Result<DagLink> {
         let mut offset = 0u64;
         let mut leaf = |chunk: &[u8], sink: &mut _| {
             let provenance = origin.map_or(Provenance::Unknown, |path| Provenance::FileRange { path, offset });
@@ -135,6 +141,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
             layout.add_chunk(leaf(&chunk, sink)?, sink)?;
         }
 
+        layout.set_meta(meta);
         layout.finalize(sink)
     }
 

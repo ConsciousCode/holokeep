@@ -28,6 +28,7 @@ fn tree(router: &mut Catalog) -> Link {
         directory: DynamicDirectory { threshold: 200, hamt: Hamt::default() },
         hidden: false,
         rules: None,
+        preserve: false,
     };
     let root = importer.add_path(&t, router, &mut |_, _| {}).expect("import").expect("root");
     AnyCid::V1(root.cid)

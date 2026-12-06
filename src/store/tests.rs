@@ -114,6 +114,7 @@ fn hamt_names_must_be_canonical_to_split() {
             blocksizes: Vec::new(),
             hash_type: Some(0x22),
             fanout: Some(256),
+            meta: unixfs::Meta::default(),
         }.encode();
         let node = PbNode { links: vec![PbLink { hash: target.as_slice().into(), name: Some(name), tsize: Some(5) }], data: Some(&data) };
         block(DAG_PB_CODEC, &node.encode())
@@ -167,19 +168,26 @@ fn unixfs_store_declines_what_it_cant_manifest() {
     let link = unixfs::Link { hash: file.cid(), name: b"hello", tsize: 5 };
     let canonical = unixfs::node_block(&[link], &unixfs::Data::directory());
     assert_eq!(store.put(&canonical).expect("put"), Put::Stored);
+    // A file's mode and mtime are kept, and it's made again as it was
+    let mut said = Vec::new();
+    unixfs::Data::file(5, &[5]).with_meta(unixfs::Meta { mode: Some(0o755), mtime: Some((-1, 7)) }).encode(&mut said);
+    let with_meta = block(DAG_PB_CODEC, &PbNode { links: vec![crate::pb::PbLink { hash: file.cid().to_bytes().into(), name: Some(b""), tsize: Some(5) }], data: Some(&said) }.encode());
+    assert_eq!(store.put(&with_meta).expect("put"), Put::Stored);
+    assert_eq!(store.get(with_meta.cid().multihash()).expect("get").as_deref(), Some(with_meta.data()));
 
     // The same node without a link name, as dag-pb allows
     let unnamed = PbNode {
         links: vec![crate::pb::PbLink { hash: file.cid().to_bytes().into(), name: None, tsize: Some(5) }],
         data: Some(b"\x08\x01"),
     };
-    // With a mode, which this store doesn't keep
-    let with_mode = PbNode { links: vec![], data: Some(b"\x08\x02\x38\xa4\x03") };
+    // With an mtime's nanoseconds said though they're none, which this
+    // store doesn't keep
+    let zero_nanos = PbNode { links: vec![], data: Some(ZERO_NANOS) };
     // Not UnixFS at all
     let not_unixfs = PbNode { links: vec![], data: Some(b"\xff") };
     for (label, bytes) in [
         ("unnamed link", unnamed.encode()),
-        ("mode", with_mode.encode()),
+        ("zero nanoseconds", zero_nanos.encode()),
         ("not UnixFS", not_unixfs.encode()),
         ("no data", PbNode::default().encode()),
     ] {
@@ -188,15 +196,19 @@ fn unixfs_store_declines_what_it_cant_manifest() {
     // Right bytes, wrong codec
     assert_eq!(store.put(&block(RAW_CODEC, canonical.data())).expect("put"), Put::Declined);
     assert_eq!(store.put(&block(DAG_CBOR_CODEC, b"\xa0")).expect("put"), Put::Declined);
-    assert_eq!(store.keys().expect("keys").len(), 1);
+    assert_eq!(store.keys().expect("keys").len(), 2);
 }
 
 use crate::pb::PbNode;
 
+/// A file node whose mtime says nanoseconds though there are none: valid,
+/// but not as UnixFS writes it, so the UnixFS store can't make it again.
+const ZERO_NANOS: &[u8] = b"\x08\x02\x42\x07\x08\x01\x15\x00\x00\x00\x00";
+
 #[test]
 fn declined_blocks_fall_through() {
     let router = router();
-    let odd = PbNode { links: vec![], data: Some(b"\x08\x02\x38\xa4\x03") }.encode();
+    let odd = PbNode { links: vec![], data: Some(ZERO_NANOS) }.encode();
     let block = block(DAG_PB_CODEC, &odd);
     assert_eq!(router.put_block(&block, CidVersion::V1).expect("put"), "raw");
     let cid = AnyCid::V1(block.cid().clone());
@@ -1605,7 +1617,7 @@ fn a_whole_cid_is_read_through_a_layout_said_to_be_the_same() {
     let mut out = Vec::new();
     crate::export::cat(&router, &whole, &mut out).expect("cat");
     assert_eq!(out, data);
-    assert!(matches!(crate::export::stat(&router, &whole).expect("stat"), crate::export::Kind::File(1000)));
+    assert!(matches!(crate::export::stat(&router, &whole).expect("stat"), crate::export::Kind::File(1000, _)));
     assert_eq!(crate::export::read_at(&router, &whole, 500, 100).expect("read"), &data[500..600]);
     let dest = scratch.path().join("out");
     crate::export::get(&router, &whole, &dest).expect("get");

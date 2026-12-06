@@ -67,6 +67,7 @@ become. Add a line to the right index for each new note.
 - [bootstrap-peers-to-join-only](decisions/bootstrap-peers-to-join-only.md): Amino joins by kept peers, bootstrap peers only while too few, dropped once 20 others; hashed (RSA/ECDSA) peers never kept
 - [hard-links-are-second-names](decisions/hard-links-are-second-names.md): accepted, built in 0.5.1: a hard link is a second name for what a file is now, by block or copy, writes not shared; moves between anchors are renames (0.5.3)
 - [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
+- [modes-in-unixfs](decisions/modes-in-unixfs.md): accepted, built in 0.6.0: modes and mtimes kept on each committed file's root in UnixFS, not beside the DAG; owner rw always kept
 
 ## Lessons
 

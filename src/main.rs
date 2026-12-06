@@ -3732,7 +3732,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                 out!("cid\t{cid}");
                 match holokeep::export::stat(&repo, &cid) {
                     Ok(holokeep::export::Kind::Directory) => out!("kind\tdirectory"),
-                    Ok(holokeep::export::Kind::File(size)) => out!("kind\tfile, {} ({size} bytes)", health::bytes(size)),
+                    Ok(holokeep::export::Kind::File(size, _)) => out!("kind\tfile, {} ({size} bytes)", health::bytes(size)),
                     Ok(holokeep::export::Kind::Symlink(target)) => out!("kind\tsymlink to {}", String::from_utf8_lossy(&target)),
                     Err(e) => out!("kind\tunknown: {e}"),
                 }

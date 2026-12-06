@@ -158,7 +158,12 @@ impl UnixfsStore {
                  data BLOB,
                  filesize INTEGER,
                  hash_type INTEGER,
-                 fanout INTEGER
+                 fanout INTEGER,
+                 -- A file's mode and mtime, if it says them: seconds, and
+                 -- nanoseconds past them
+                 mode INTEGER,
+                 mtime INTEGER,
+                 mtime_nsec INTEGER
              );
              CREATE TABLE IF NOT EXISTS unixfs_links (
                  node INTEGER NOT NULL REFERENCES unixfs_nodes (block) ON DELETE CASCADE,
@@ -176,6 +181,13 @@ impl UnixfsStore {
              CREATE INDEX IF NOT EXISTS unixfs_links_target ON unixfs_links (target);
              CREATE INDEX IF NOT EXISTS unixfs_links_name ON unixfs_links (name);",
         )?;
+        if !db.conn().prepare("SELECT 1 FROM pragma_table_info('unixfs_nodes') WHERE name = 'mode'")?.exists([])? {
+            db.conn().execute_batch(
+                "ALTER TABLE unixfs_nodes ADD COLUMN mode INTEGER;
+                 ALTER TABLE unixfs_nodes ADD COLUMN mtime INTEGER;
+                 ALTER TABLE unixfs_nodes ADD COLUMN mtime_nsec INTEGER;",
+            )?;
+        }
         db.conn().execute_batch(&format!(
             "-- Every directory's entries, sharded or not. A HAMT is listed under
              -- its root shard, through its sub-shards: those linked to by a
@@ -209,7 +221,7 @@ impl UnixfsStore {
         let conn = self.db.conn();
         let row = conn
             .query_row(
-                "SELECT n.block, n.type, n.data, n.filesize, n.hash_type, n.fanout
+                "SELECT n.block, n.type, n.data, n.filesize, n.hash_type, n.fanout, n.mode, n.mtime, n.mtime_nsec
                  FROM multihashes m JOIN unixfs_nodes n ON n.block = m.id WHERE m.multihash = ?1",
                 [key.to_bytes()],
                 |row| Ok((
@@ -219,10 +231,11 @@ impl UnixfsStore {
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<i64>>(4)?,
                     row.get::<_, Option<i64>>(5)?,
+                    (row.get::<_, Option<i64>>(6)?, row.get::<_, Option<i64>>(7)?, row.get::<_, Option<i64>>(8)?),
                 )),
             )
             .optional()?;
-        let Some((id, data_type, data, filesize, hash_type, fanout)) = row else {
+        let Some((id, data_type, data, filesize, hash_type, fanout, (mode, mtime, nanos))) = row else {
             return Ok(None);
         };
         let data_type = u64::try_from(data_type).ok()
@@ -264,6 +277,10 @@ impl UnixfsStore {
                 blocksizes: Vec::new(),
                 hash_type: unsigned(hash_type)?,
                 fanout: unsigned(fanout)?,
+                meta: crate::unixfs::Meta {
+                    mode: mode.map(u32::try_from).transpose().map_err(|_| Error::Invalid { store: NAME, reason: format!("mode {mode:?}") })?,
+                    mtime: mtime.map(|seconds| Ok::<_, Error>((seconds, u32::try_from(nanos.unwrap_or_default()).map_err(|_| Error::Invalid { store: NAME, reason: format!("nanoseconds {nanos:?}") })?))).transpose()?,
+                },
             },
             links,
         }))
@@ -321,8 +338,8 @@ impl BlockStore for UnixfsStore {
             let conn = self.db.conn();
             let id = self.db.intern(block.cid().multihash())?;
             conn.execute(
-                "INSERT INTO unixfs_nodes (block, type, data, filesize, hash_type, fanout)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO unixfs_nodes (block, type, data, filesize, hash_type, fanout, mode, mtime, mtime_nsec)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     id,
                     u64::from(node.data.data_type).cast_signed(),
@@ -330,6 +347,9 @@ impl BlockStore for UnixfsStore {
                     signed(node.data.filesize),
                     signed(node.data.hash_type),
                     signed(node.data.fanout),
+                    node.data.meta.mode,
+                    node.data.meta.mtime.map(|(seconds, _)| seconds),
+                    node.data.meta.mtime.map(|(_, nanos)| nanos),
                 ],
             )?;
             let mut stmt = conn.prepare_cached(

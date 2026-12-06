@@ -115,7 +115,16 @@ the soup).
   background. A chunk is marked as copied before anything is written into it, so an
   interrupted mount resumes cleanly. As a result, even a large file that exists only on
   another node can be written to immediately.
-- **New files** go into the work directory.
+- **New files** go into the work directory, with the mode they're made with.
+- **Modes and mtimes.** A file's mode and mtime are shown as it has them: in the work
+  directory, or as its root says them (see [[Importing#Modes and mtimes]]). A file
+  that says none shows 0644, and the mount's start time. Outside a writable anchor,
+  write bits are taken away. `chmod` and `touch` set them on the file in the work
+  directory, copying it there first if it's only what the anchor had, all of it
+  before an mtime's set, so filling it in doesn't move the mtime. The owner can always
+  read and write a file in the work directory, since the mount must, so a mode that
+  takes that away (0400, say) is kept as 0600. Only permission bits are kept, never
+  setuid, setgid or sticky. A directory's mode, a symlink's, and owners aren't kept.
 - **Removals** are recorded as **marks** on paths. Each mark that takes away something
   the anchor had is logged with the process that asked for it, by name and pid
   (`<anchor>: <path> marked gone, as <name> (pid <pid>) asked`). Anything the anchor had that it no
@@ -146,11 +155,12 @@ the soup).
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new
   value is what `hk add` would produce from the tree as it is now (including hidden
-  files). A burst of changes, such as an editor saving, produces one set. A file
+  files), but with each file's mode and mtime. A burst of changes, such as an editor saving, produces one set. A file
   that hasn't changed since it was last committed isn't read again. Its fingerprint
   (size, mtime, inode) still matches the one taken when it was imported, and the
   ranges recorded for it then are, in order, the leaves of what the anchor has at
-  its path. So the anchor keeps the link it had. Only new or changed files are read,
+  its path. So the anchor keeps the leaves it had, under a root said again if its
+  mode or mtime changed. Only new or changed files are read,
   however much the work directory holds.
 - **Folding** (off since 0.5.12, outside tests, till it's found what dropped six of
   this wiki's pages from the first commit after a mount that folds started). Once a

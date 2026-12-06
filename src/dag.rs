@@ -6,7 +6,7 @@ use std::io;
 use crate::block::Block;
 use crate::cid::Cidv1;
 use crate::hamt::Hamt;
-use crate::unixfs::{self, Data, Link};
+use crate::unixfs::{self, Data, Link, Meta};
 
 /// Kubo's unixfs-v1-2025 profile: max links per file node.
 pub const FILE_WIDTH: usize = 1024;
@@ -103,6 +103,9 @@ pub trait FileLayoutBuilder {
     /// Add a chunk (leaf) to the file layout.
     fn add_chunk(&mut self, chunk: DagLink, sink: &mut impl BlockSink) -> io::Result<()>;
 
+    /// Say the file's mode and mtime, for its root.
+    fn set_meta(&mut self, meta: Meta);
+
     /// Finalize the file layout, returning the root.
     fn finalize(self, sink: &mut impl BlockSink) -> io::Result<DagLink>;
 }
@@ -131,7 +134,7 @@ impl FileLayoutStrategy for BalancedLayout {
     type Builder = BalancedLayoutBuilder;
 
     fn builder(&self) -> Self::Builder {
-        BalancedLayoutBuilder { levels: Vec::new(), width: self.width.max(2) }
+        BalancedLayoutBuilder { levels: Vec::new(), width: self.width.max(2), meta: Meta::default() }
     }
 }
 
@@ -140,6 +143,8 @@ pub struct BalancedLayoutBuilder {
     /// as a number where each level is a digit in base `width`.
     levels: Vec<Vec<DagLink>>,
     width: usize,
+    /// The file's mode and mtime, on its root.
+    meta: Meta,
 }
 
 impl BalancedLayoutBuilder {
@@ -158,7 +163,7 @@ impl BalancedLayoutBuilder {
             }
             // Full, replace with the new link and carry the old ones up
             let full = std::mem::replace(links, vec![link]);
-            link = file_node(&full, sink)?;
+            link = file_node(&full, Meta::default(), sink)?;
             level = level.saturating_add(1);
         }
     }
@@ -169,9 +174,14 @@ impl FileLayoutBuilder for BalancedLayoutBuilder {
         self.push(0, chunk, sink)
     }
 
+    fn set_meta(&mut self, meta: Meta) {
+        self.meta = meta;
+    }
+
     fn finalize(mut self, sink: &mut impl BlockSink) -> io::Result<DagLink> {
-        // A lone leaf is its own root
-        if let [leaves] = self.levels.as_slice() && let [leaf] = leaves.as_slice() {
+        // A lone leaf is its own root, unless there's a mode or mtime to
+        // say, which a raw leaf has no room for
+        if let [leaves] = self.levels.as_slice() && let [leaf] = leaves.as_slice() && self.meta.is_none() {
             return Ok(leaf.clone());
         }
 
@@ -181,10 +191,10 @@ impl FileLayoutBuilder for BalancedLayoutBuilder {
         loop {
             let links = self.levels.get_mut(level).map(std::mem::take).unwrap_or_default();
             if level.saturating_add(1) >= self.levels.len() {
-                return file_node(&links, sink);
+                return file_node(&links, self.meta, sink);
             }
             if !links.is_empty() {
-                let node = file_node(&links, sink)?;
+                let node = file_node(&links, Meta::default(), sink)?;
                 self.push(level.saturating_add(1), node, sink)?;
             }
             level = level.saturating_add(1);
@@ -193,14 +203,14 @@ impl FileLayoutBuilder for BalancedLayoutBuilder {
 }
 
 /// Build an interior file node over the given children.
-fn file_node(children: &[DagLink], sink: &mut impl BlockSink) -> io::Result<DagLink> {
+pub fn file_node(children: &[DagLink], meta: Meta, sink: &mut impl BlockSink) -> io::Result<DagLink> {
     let blocksizes: Vec<u64> = children.iter().map(|c| c.filesize).collect();
     let filesize = blocksizes.iter().sum();
     let links: Vec<Link<'_>> = children
         .iter()
         .map(|c| Link { hash: &c.cid, name: b"", tsize: c.tsize })
         .collect();
-    let block = unixfs::node_block(&links, &Data::file(filesize, &blocksizes));
+    let block = unixfs::node_block(&links, &Data::file(filesize, &blocksizes).with_meta(meta));
     let child_tsize = children.iter().map(|c| c.tsize).sum();
     DagLink::emit(block, child_tsize, filesize, sink)
 }

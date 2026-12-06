@@ -19,13 +19,24 @@ These settings determine the resulting CIDs.
 | File layout | balanced, 1024 links per node                                                     |
 | Directories | basic, switching to a HAMT once the directory would exceed 256 KiB (IPIP-499)     |
 | HAMT        | fanout 256, murmur3-x64-64 of the name, most significant bits first (boxo `hamt`) |
-| Metadata    | no mode, no mtime                                                                 |
+| Metadata    | no mode, no mtime, but for what the mount commits (below)                         |
 | Symlinks    | UnixFS symlink nodes, target as data                                              |
 
 In this table, the *chunker* is what splits a file into pieces, and the
 *leaves* are the blocks holding those pieces. A *HAMT* is a directory split
 across many blocks, used for very large directories. *Mode* and *mtime* are
 a file's permissions and modification time.
+
+**Modes and mtimes.** What the [[Mount|mount]] commits from a work directory
+keeps each file's mode (its permission bits, 0644 included) and mtime
+(seconds, and nanoseconds if there are any) on the file's root, written as
+Kubo's `--preserve-mode` and `--preserve-mtime` write them. A file of one
+chunk is then a dag-pb node over its one raw leaf, as a raw leaf has no room
+for them. Kubo won't put them on a file with raw leaves at all, so the root's
+CID isn't one `ipfs add` makes, though Kubo reads it. Changing only a mode or
+mtime (`chmod`, `touch`) makes a new root over the same leaves. `hk get`
+writes each file out with the mode and mtime its root has, if any: permission
+bits only, never setuid, setgid or sticky.
 
 **Files.** A file that fits in one chunk is just its single raw leaf. A
 larger file is a tree of dag-pb nodes (dag-pb is the encoding UnixFS uses).

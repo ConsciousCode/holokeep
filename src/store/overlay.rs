@@ -28,6 +28,7 @@ use crate::cid::{BaseCid as _, Cid as _, CidRef as _, Cidv1, RAW_CODEC};
 use crate::dag::{DagLink, DirLayoutBuilder as _, DirLayoutStrategy as _};
 use crate::export::{self, Fetch};
 use crate::model::Link;
+use crate::unixfs::Meta;
 
 /// What, in a work directory, asks the mount to let go of an anchor's
 /// overlay once nothing of it is open or yet to be committed: this, then
@@ -585,10 +586,13 @@ impl Catalog {
             // One with a block twice, which its blob has as a range once,
             // is read to be told so, as it's rare, if that's soon done, as
             // the mount's changes wait meanwhile; one bigger stays
+            // as it'd be imported, with its mode and mtime
+            let importer = mount.importer();
             let same = match &base {
-                Some((cid, Some(_))) if self.unchanged_in_place(&path, meta.len(), &base)?.is_none() =>
-                    meta.len() <= FOLD_READ && Link::from(mount.importer().add_file(fs::File::open(&path)?, &mut crate::dag::NullSink)?.cid) == *cid,
-                Some((_, Some(_))) => true,
+                Some((cid, Some(_))) => match self.unchanged_in_place(&path, &meta, &base, importer.preserve)? {
+                    Some(link) => Link::from(link.cid) == *cid,
+                    None => meta.len() <= FOLD_READ && importer.add_path(&path, &mut crate::dag::NullSink, &mut |_, _| {})?.is_some_and(|link| Link::from(link.cid) == *cid),
+                },
                 _ => false,
             };
             if !same {
@@ -635,8 +639,11 @@ impl Catalog {
     /// place, as its fingerprint says, as a blob whose ranges are, in
     /// order, that file's leaves, and cover it. None if it must be read,
     /// as a file that's new or changed must, or one with a block twice,
-    /// which its blob has as a range once.
-    fn unchanged_in_place(&self, path: &Path, size: u64, base: &Base) -> Result<Option<DagLink>> {
+    /// which its blob has as a range once. Its mode and mtime, if they're
+    /// to be said, are as the file has them now, its root said again
+    /// with them if they've changed, as `chmod` and `touch` change them.
+    fn unchanged_in_place(&mut self, path: &Path, meta: &fs::Metadata, base: &Base, preserve: bool) -> Result<Option<DagLink>> {
+        let size = meta.len();
         let (Some((cid, Some(tsize))), Some(offsets)) = (base, &self.offsets) else {
             return Ok(None);
         };
@@ -667,10 +674,38 @@ impl Catalog {
                 end = offset.saturating_add(*len);
             }
             if fits && end == size {
-                return Ok(Some(DagLink { cid: Cidv1::from(cid.clone()), tsize: *tsize, filesize: 0 }));
+                let want = if preserve { Meta::of_file(meta) } else { Meta::default() };
+                return self.stamped(cid, *tsize, size, want).map(Some);
             }
         }
         Ok(None)
+    }
+
+    /// A file's root, by its CID and tsize, said again with a mode and
+    /// mtime, if it doesn't say those already: a raw leaf under a node of
+    /// its own, or the node it is with them in place of what it had.
+    fn stamped(&mut self, cid: &Link, tsize: u64, size: u64, meta: Meta) -> Result<DagLink> {
+        let kept = || DagLink { cid: Cidv1::from(cid.clone()), tsize, filesize: size };
+        if cid.codec() == RAW_CODEC {
+            if meta.is_none() {
+                return Ok(kept());
+            }
+            return Ok(crate::dag::file_node(&[kept()], meta, &mut InPlace::new(self))?);
+        }
+        let bytes = self.fetch(cid)?;
+        let node = crate::pb::PbNode::decode(&bytes).map_err(|e| Error::Invalid { store: "overlay", reason: format!("{cid}: {e}") })?;
+        let mut data = crate::unixfs::DataBuf::decode(node.data.unwrap_or_default()).map_err(|e| Error::Invalid { store: "overlay", reason: format!("{cid}: {e}") })?;
+        if data.meta == meta {
+            return Ok(kept());
+        }
+        data.meta = meta;
+        let data = data.encode();
+        let block = crate::block::Block::hash(
+            crate::cid::Cidv1Spec::new(crate::cid::DAG_PB_CODEC, crate::multihash::MultihashFunc::Sha2_256),
+            crate::pb::PbNode { links: node.links.clone(), data: Some(&data) }.encode().into_boxed_slice(),
+        );
+        let below = tsize.saturating_sub(crate::dag::len64(&bytes));
+        Ok(DagLink::emit(block, below, size, &mut InPlace::new(self))?)
     }
 
     /// What's at a path of an overlay now, built over what the anchor had
@@ -691,7 +726,7 @@ impl Catalog {
         let work_here = work_at.unwrap_or_default();
         let marked_below = marks.range(rel.to_path_buf()..).take_while(|(path, _)| path.starts_with(rel)).any(|(path, _)| path != rel);
         match meta {
-            Some(meta) if !meta.is_dir() => match meta.is_file().then(|| self.unchanged_in_place(&work_here, meta.len(), &base)).transpose()?.flatten() {
+            Some(meta) if !meta.is_dir() => match meta.is_file().then(|| self.unchanged_in_place(&work_here, &meta, &base, importer.preserve)).transpose()?.flatten() {
                 Some(link) => Ok(Some(link)),
                 None => Ok(importer.add_path(&work_here, &mut InPlace::new(self), &mut |_, _| {})?),
             },
@@ -771,7 +806,7 @@ mod tests {
     use crate::testutil::Scratch;
 
     fn importer() -> Importer {
-        Importer { hidden: true, ..Importer::default() }
+        Importer { hidden: true, preserve: true, ..Importer::default() }
     }
 
     fn add(catalog: &mut Catalog, path: &Path) -> Link {
@@ -781,6 +816,33 @@ mod tests {
     fn write(path: &Path, data: &str) {
         fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         fs::write(path, data).expect("write");
+    }
+
+    /// Every file under a directory given the same mtime, so trees written
+    /// at different times import alike, now that mtimes are kept.
+    fn stamp(dir: &Path) {
+        let at = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(1_700_000_000)).expect("time");
+        for entry in walkdir(dir) {
+            fs::File::open(&entry).expect("open").set_times(fs::FileTimes::new().set_modified(at)).expect("times");
+        }
+    }
+
+    /// Each file under `to` given the mtime its namesake under `from` has.
+    fn times_as(from: &Path, to: &Path) {
+        for entry in walkdir(to) {
+            let at = fs::metadata(from.join(entry.strip_prefix(to).expect("under"))).expect("meta").modified().expect("mtime");
+            fs::File::open(&entry).expect("open").set_times(fs::FileTimes::new().set_modified(at)).expect("times");
+        }
+    }
+
+    /// The files under a directory.
+    fn walkdir(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir).expect("list").flatten() {
+            let path = entry.path();
+            if path.is_dir() { files.extend(walkdir(&path)) } else { files.push(path) }
+        }
+        files
     }
 
     /// The names at the top of a directory, sorted.
@@ -876,6 +938,7 @@ mod tests {
         for (path, data) in [("keep", "kept"), ("change", "old"), ("gone", "bye"), ("dir/a", "a"), ("dir/sub/b", "b"), ("big/x", "x"), ("big/y", "y")] {
             write(&before.join(path), data);
         }
+        stamp(&before);
         let root = add(&mut catalog, &before);
         let anchor = catalog.new_anchor().expect("anchor");
         catalog.set_anchor(&anchor, &root).expect("set");
@@ -895,12 +958,14 @@ mod tests {
         catalog.set_overlay_mark(&anchor, Path::new("big"), &None).expect("mark");
         write(&mount.path.join("dir/sub"), "a file now");
         catalog.set_overlay_mark(&anchor, Path::new("dir/sub"), &None).expect("mark");
+        stamp(&mount.path);
         let value = catalog.import_overlay(&mount).expect("import");
 
         let after = scratch.path().join("after");
         for (path, data) in [("keep", "kept"), ("change", "new"), ("dir/a", "a"), ("dir/new/c", "c"), ("dir/sub", "a file now"), ("moved/x", "x"), ("moved/y", "y")] {
             write(&after.join(path), data);
         }
+        stamp(&after);
         assert_eq!(value, add(&mut catalog, &after));
         assert_eq!(catalog.anchor_value(&anchor).expect("value"), Some(value.clone()));
         assert_eq!(catalog.remount(&mount).expect("remount"), value, "again, the same");
@@ -965,7 +1030,8 @@ mod tests {
         let expected = scratch.path().join("expected");
         write(&expected.join("dir/big"), &leaves('b'));
         write(&expected.join("small"), "two leaf");
-        let importer = Importer { chunk_size: 1024, hidden: true, ..Importer::default() };
+        times_as(&mount.path, &expected);
+        let importer = Importer { chunk_size: 1024, hidden: true, preserve: true, ..Importer::default() };
         assert_eq!(second, AnyCid::V1(importer.add_path(&expected, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid));
 
         // Imported but never set, as when it's written to meanwhile, what
@@ -973,6 +1039,7 @@ mod tests {
         write(&small, "red leaf");
         assert_eq!(catalog.import_overlay_if(&mount, &|| false).expect("import"), None);
         write(&expected.join("small"), "red leaf");
+        times_as(&mount.path, &expected);
         let third = catalog.import_overlay(&mount).expect("commit");
         assert_eq!(third, AnyCid::V1(importer.add_path(&expected, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid));
     }
