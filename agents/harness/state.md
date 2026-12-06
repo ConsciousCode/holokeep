@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-05
+modified: 2026-12-06
 metadata:
   type: project
 ---
@@ -61,6 +61,22 @@ git and in the watch.
     lost if the node was writing as it ended, since the last flush, on
     the catalog's drop, didn't wait. Fixed in 0.5.6: the last flush
     waits like any write.
+  - `lost` failed once more in a full run (2026-12-06, after the fix
+    above); passed 6/6 alone and 4/4 as the suite's prefix with KEEP=1,
+    then the whole suite. Not reproduced: suspect the window between
+    `hk add --no-keep` and `hk keep add --copies 1`, where the mesh's 2
+    copies apply and an add triggers an audit.
+  - 0.5.7 (2026-12-06): overlay commits read only new or changed work
+    files; what a mount left is committed as the next serves, not in
+    FUSE init (theseus hung ~1 h per restart on 58 GB of work files);
+    `hk node doing` shows who holds the database and what each process
+    is doing ([[commits-read-every-work-file]]).
+  - Anchors left unwalked in `kept_reach` after the user was named by a
+    first event (2026-12-05), on ender and theseus: what members sent
+    became unreadable once holdings lapsed. 0.5.7 rebuilds once on
+    upgrade and walks missed holders daily, logging the count. The
+    cause isn't found ([[holders-left-unwalked]]): next, a node test of
+    a member taking the name up from others.
   - `hk node version` says whether the node and mounts run this build
     (2026-12-03): use it before assuming a restart took.
   - Who a mesh user is on each machine ([[users-map-to-local-uids]],

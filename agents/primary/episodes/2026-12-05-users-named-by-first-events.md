@@ -128,3 +128,34 @@ The full run after found `cache` failing once: a command's uses were
 dropped if the node was writing as the catalog closed, since the last
 flush didn't wait. Fixed in 0.5.6, test mutation-checked. Removed the
 21 containers my KEEP=1 loops left, listed first, by literal name.
+
+## 0.5.7 (session b6ebcb71-b473-4354-9509-33398b151b0d, continued)
+
+**Asked.** On theseus `~/soup/server` was a broken symlink, its root "no
+such block"; reading the soup seemed blocked by a big put; and a utility
+to see what hk is actually doing.
+
+**Done.**
+- Theseus's mount had been in FUSE init for 45 min, re-hashing 58 GB of
+  work files (overlay imports never reused fingerprints), holding the
+  write lock so the node couldn't store anything. Fixed: unchanged work
+  files keep their link, checked by fingerprint and range-by-range
+  against the base; the start-up commit runs on the committer's thread.
+- `server`: 54/55 anchors on each machine had no `kept_reach` since the
+  user was named, so blocks members sent were readable only by holdings,
+  which lapse in a week. Migration rebuilds once; the node walks missed
+  holders daily and logs how many. Root cause not found.
+- `hk node doing`: /proc/locks for the database writer, /proc per process
+  (threads, CPU, disk, open files), and what the node and mount say in
+  `<repo>/doing/<pid>`. It found the mount's state on theseus at a glance.
+
+**Surprised.** How much `/proc` alone told: D state, `io` bytes, an open
+work file, and byte 120 of the -shm lock. And that the index bug spans
+both machines with a clean time split.
+
+**Left open.** The cause of the unwalked holders; one `lost` failure not
+reproduced; the user's question whether rendezvous should skip members
+that won't hold a block (answered: refusers are already passed over;
+mismatched copy-loss is a disagreement about n, not placement).
+
+**Lessons.** [[commits-read-every-work-file]], [[holders-left-unwalked]].
