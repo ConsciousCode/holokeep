@@ -65,6 +65,7 @@ become. Add a line to the right index for each new note.
 - [root-rotation-by-pre-rotation](decisions/root-rotation-by-pre-rotation.md): accepted, partly superseded by user-named-by-inception; commitment built, rotation not: KERI pre-rotation, next key under a recovery code; old signatures count to a cutoff
 - [user-named-by-inception](decisions/user-named-by-inception.md): accepted, built in 0.5.0: a user named by their first event's hash; root keys stand for their user, so naming moves nothing; no witnesses; next key committed by hidden name
 - [bootstrap-peers-to-join-only](decisions/bootstrap-peers-to-join-only.md): Amino joins by kept peers, bootstrap peers only while too few, dropped once 20 others; hashed (RSA/ECDSA) peers never kept
+- [hard-links-are-second-names](decisions/hard-links-are-second-names.md): accepted, built in 0.5.1: a hard link is a second name for what a file is now, by block or copy, writes not shared; across anchors open
 - [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
 
 ## Lessons

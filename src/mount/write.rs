@@ -1279,6 +1279,52 @@ impl Soup {
         self.resolve_kept(parent, name)
     }
 
+    /// A hard link, as near as a soup has one: a second name for what a
+    /// file or symlink is now, in the same anchor. What the anchor had is
+    /// named again by its block, copying nothing; what's in the work
+    /// directory is copied, and its blocks are shared once it's committed.
+    /// The two names don't share what's written to them after, so each
+    /// still counts one link.
+    pub fn hard_link(&self, ino: u64, new_parent: u64, new_name: &OsStr) -> Result<FileAttr, Errno> {
+        let Inode::Path(anchor, from, _) = self.inode(ino)? else {
+            return Err(Errno::EPERM);
+        };
+        let (other, to) = self.overlay_of(new_parent)?;
+        if anchor != other {
+            return Err(Errno::EXDEV);
+        }
+        let to = to.join(new_name);
+        let catalog = self.catalog()?;
+        if self.at(&catalog, &anchor, &to)?.is_some() {
+            return Err(Errno::EEXIST);
+        }
+        let source = self.at(&catalog, &anchor, &from)?.ok_or(Errno::ENOENT)?;
+        if self.kind(&catalog, &Inode::Path(anchor.clone(), from.clone(), None))? == Kind::Directory {
+            return Err(Errno::EPERM);
+        }
+        self.prepare(&catalog, &anchor)?;
+        self.keep_committed(&catalog, &anchor, &to, true)?;
+        catalog.clear_overlay_marks(&anchor, &to).map_err(store_errno)?;
+        match source {
+            At::Base(cid, size) => catalog.set_overlay_mark(&anchor, &to, &Some((cid, size.unwrap_or_default()))).map_err(store_errno)?,
+            At::Work(meta) => {
+                let (work_from, work_to) = (self.work_path(&anchor, &from).ok_or(Errno::EROFS)?, self.work_path(&anchor, &to).ok_or(Errno::EROFS)?);
+                Self::parents(&work_to)?;
+                if meta.file_type().is_symlink() {
+                    std::os::unix::fs::symlink(fs::read_link(&work_from).map_err(|e| io_errno(&e))?, &work_to).map_err(|e| io_errno(&e))?;
+                } else {
+                    // What's still to be copied from what the anchor had is
+                    // copied first, or the copy would have holes
+                    self.filler.fill(&catalog, &anchor, &from, 0, usize::try_from(meta.len()).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;
+                    fs::copy(&work_from, &work_to).map_err(|e| io_errno(&e))?;
+                }
+            },
+        }
+        drop(catalog);
+        self.committer.touched(&anchor);
+        self.resolve_kept(new_parent, new_name)
+    }
+
     /// Mark a path gone if the anchor had anything there, else forget its
     /// marks.
     fn gone(catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<(), Errno> {

@@ -304,6 +304,14 @@ scenario_edits() {
     wait_for "two to read more" holds two /soup/wiki/other.md more
     sh_on two '! test -e /soup/wiki/turns.md' || fail "one brought it back"
     sh_on one '! test -e /soup/wiki/turns.md' || fail "one still shows it"
+    # Hard links moved in, as mv and cp -a keep them, are two names for
+    # what the file was, each written on its own after
+    sh_on one 'mkdir -p /tmp/linked/logs && echo log > /tmp/linked/logs/HEAD && ln /tmp/linked/logs/HEAD /tmp/linked/main && mv /tmp/linked /soup/wiki/' || fail "one couldn't move hard links in"
+    sh_on one '! test -e /tmp/linked' || fail "mv left what it moved behind"
+    wait_for "two to read both names" holds two /soup/wiki/linked/main log
+    holds two /soup/wiki/linked/logs/HEAD log || fail "two lost the first name"
+    sh_on one 'echo more >> /soup/wiki/linked/main && cp -a /soup/wiki/linked /soup/wiki/copied' || fail "one couldn't cp -a hard links"
+    holds one /soup/wiki/linked/logs/HEAD log || fail "a write to one name showed through the other"
 }
 
 # Where a block's copies are: here and on the other member, asked or as

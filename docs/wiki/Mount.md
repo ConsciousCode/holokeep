@@ -112,6 +112,14 @@ the soup).
 - **Removals** are recorded as **marks** on paths. Anything the anchor had that it no
   longer shows, because it was removed or renamed away, is marked either as gone or as
   being a block already in the soup. Renaming something large therefore copies nothing.
+- **Hard links** give a file or symlink a second name in the same anchor, so `mv` and
+  `cp -a` can move or copy trees that contain them. If the file is something the anchor
+  already had, the new name is a mark naming the same block, so nothing is copied. If
+  it's in the work directory, it's copied there, after any part still to be copied
+  from the anchor, so the work directory holds both copies.
+  The names don't share later writes, as real hard links would, so each counts one
+  link. A link to another anchor fails with `EXDEV`, as a rename does, and a link in a
+  served anchor fails with `EPERM`.
 - **Committing.** When a commit is due (see [[#Committing]]), the overlay is imported:
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new

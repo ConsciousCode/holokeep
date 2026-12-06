@@ -1417,6 +1417,19 @@ impl Filesystem for Soup {
         }
     }
 
+    fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry) {
+        // Served anchors take no hard links yet
+        if self.is_served(ino.0) || self.is_served(newparent.0) {
+            reply.error(Errno::EPERM);
+            return;
+        }
+        let _writing = self.writing();
+        match self.hard_link(ino.0, newparent.0, newname) {
+            Ok(attr) => reply.entry(&TTL, &attr, Generation(0)),
+            Err(e) => reply.error(e),
+        }
+    }
+
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         if let Some(ctx) = self.served_ctx_for(parent.0) {
             let name = name.to_owned();
@@ -3011,6 +3024,53 @@ mod tests {
         let by_cid = ino(&soup, &format!("cid/{root}/a")).expect("a");
         assert_eq!(soup.open(by_cid.ino.0, true, false).err(), Some(Errno::EROFS));
         assert_eq!(by_cid.perm, 0o444);
+    }
+
+    #[test]
+    fn a_hard_link_is_a_second_name_for_what_a_file_is_now() {
+        let scratch = Scratch::new("mount-link");
+        let (soup, anchor, repo) = writable(&scratch);
+        let at = |path: &str| ino(&soup, &format!("anchors/{anchor}/{path}"));
+        let (top, dir) = (at("").expect("anchor").ino.0, at("dir").expect("dir").ino.0);
+        let work = scratch.path().join("repo/work").join(anchor.to_string());
+        let big = vec![3u8; 3_000_000];
+
+        // What the anchor had is named again by its block, copying nothing
+        soup.hard_link(at("dir/b").expect("b").ino.0, top, OsStr::new("b")).expect("link");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/b")), b"bee");
+        assert!(!work.join("b").exists(), "linked by a mark alone");
+        // What's being written is copied, and goes its own way after
+        let (_, fh) = soup.create(top, OsStr::new("new")).expect("create");
+        soup.write(fh, 0, b"new").expect("write");
+        soup.release(fh);
+        let linked = soup.hard_link(at("new").expect("new").ino.0, dir, OsStr::new("new")).expect("link");
+        assert_eq!(linked.nlink, 1, "each name counts one link");
+        let fh = soup.open(linked.ino.0, true, false).expect("open");
+        soup.write(fh, 0, b"N").expect("write");
+        soup.release(fh);
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/new")), b"new", "untouched by a write to the other name");
+        // A file still being copied from what the anchor had is copied whole
+        let fh = soup.open(at("big").expect("big").ino.0, true, false).expect("open");
+        soup.write(fh, 0, b"B").expect("write");
+        soup.release(fh);
+        soup.hard_link(at("big").expect("big").ino.0, dir, OsStr::new("big")).expect("link");
+        let mut changed = big;
+        changed.splice(..1, *b"B");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/dir/big")), changed);
+        // A symlink is linked as a symlink
+        soup.symlink(top, OsStr::new("to-a"), Path::new("a")).expect("symlink");
+        soup.hard_link(at("to-a").expect("to-a").ino.0, dir, OsStr::new("to-a")).expect("link");
+        assert_eq!(std::fs::read_link(work.join("dir/to-a")).expect("link"), Path::new("a"));
+        soup.unlink(top, OsStr::new("to-a")).expect("unlink");
+        soup.unlink(dir, OsStr::new("to-a")).expect("unlink");
+
+        assert_eq!(soup.hard_link(dir, top, OsStr::new("dir2")).err(), Some(Errno::EPERM), "directories aren't linked");
+        assert_eq!(soup.hard_link(at("a").expect("a").ino.0, top, OsStr::new("b")).err(), Some(Errno::EEXIST));
+        soup.commit();
+        assert_eq!(
+            value(&repo, &anchor),
+            expect_tree(&scratch, &[("a", b"first"), ("b", b"bee"), ("big", &changed), ("dir/b", b"bee"), ("dir/big", &changed), ("dir/deep/c", b"sea"), ("dir/new", b"New"), ("new", b"new")]),
+        );
     }
 
     #[test]
