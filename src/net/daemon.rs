@@ -786,10 +786,12 @@ impl Balance {
 /// space they take are let go of, or handed to members they're worth more
 /// to, and copies are sent to members they're worth more to than the
 /// space they'd take. If `collecting`, garbage is collected too, a sample at a time.
-/// Once interrupted, or terminated, as a service is stopped.
-async fn stopped(terminate: &mut tokio::signal::unix::Signal) {
+/// Once interrupted, or terminated, as a service is stopped: by streams
+/// made once, which hold a signal that comes while the loop's busy with
+/// something else, where one made each time round misses it.
+async fn stopped((interrupt, terminate): &mut (tokio::signal::unix::Signal, tokio::signal::unix::Signal)) {
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
+        _ = interrupt.recv() => {},
         _ = terminate.recv() => {},
     }
 }
@@ -819,7 +821,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     }
     // What a client holds is a cache: what's lost is its member's to say
     let scanning = scanning && node.client_of().is_none();
-    let (control, mut terminate) = (control_socket(place, shared)?, tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?);
+    let (control, mut signals) = (control_socket(place, shared)?, (tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?, tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?));
     let mut redial = tokio::time::interval(REDIAL);
     let later = |delay| tokio::time::Instant::now().checked_add(delay).unwrap_or_else(tokio::time::Instant::now);
     let mut trickle = later(SETTLE);
@@ -945,7 +947,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                     unless_busy(watch.add_watched(node.catalog(), Some(&mount.path)).map(drop), "watching what's new")?;
                 }
             },
-            () = stopped(&mut terminate) => break Ok(()),
+            () = stopped(&mut signals) => break Ok(()),
         }
     };
     persisting.store(true, std::sync::atomic::Ordering::Relaxed);

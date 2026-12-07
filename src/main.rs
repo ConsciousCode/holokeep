@@ -53,9 +53,14 @@ enum Command {
         #[arg(long, conflicts_with = "only_hash")]
         nocopy: bool,
         /// Don't keep what's added: without a keep, what nothing kept links
-        /// to may in time be collected
+        /// to may in time be collected, and it's worth no copies meanwhile
         #[arg(long)]
         no_keep: bool,
+        /// Keep what's added at this many copies, as `hk keep add --copies`
+        /// would, rather than the copies the mesh runs with: said as it's
+        /// added, so it's never weighed by the mesh's copies first
+        #[arg(long, conflicts_with = "no_keep", value_parser = clap::value_parser!(u64).range(1..))]
+        copies: Option<u64>,
     },
     /// Write a file's contents to stdout, like `ipfs cat`
     Cat {
@@ -1806,7 +1811,8 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
             out!("member\t{}", client.member());
             ask(&client, &["whoami"])?;
         },
-        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy: false, no_keep } => {
+        Command::Add { copies: Some(_), only_hash: false, .. } | Command::Keep(KeepCommand::Add { copies: Some(_), .. }) => anyhow::bail!("how many copies to keep is the member's to say"),
+        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy: false, no_keep, .. } => {
             let importer = importer(&chunker, max_file_links, hidden)?;
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
@@ -1833,7 +1839,6 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
             let block = connect()?.get(std::slice::from_ref(&cid))?.into_iter().next().with_context(|| format!("block {cid} not found"))?;
             io::stdout().lock().write_all(block.data())?;
         },
-        Command::Keep(KeepCommand::Add { copies: Some(_), .. }) => anyhow::bail!("how many copies to keep is the member's to say"),
         Command::Keep(command) => ask(&connect()?, &keep_words(command).iter().map(String::as_str).collect::<Vec<_>>())?,
         Command::Tag(command) => ask(&connect()?, &tag_words(command).iter().map(String::as_str).collect::<Vec<_>>())?,
         Command::Anchor(AnchorCommand::Shared { anchor: None }) => ask(&connect()?, &["shared"])?,
@@ -1873,7 +1878,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         return thin(&dir, args.command);
     }
     match args.command {
-        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy, no_keep } => {
+        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy, no_keep, copies } => {
             let importer = importer(&chunker, max_file_links, hidden)?;
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
@@ -1885,7 +1890,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                     add(&importer, &path, quiet, &mut Copying::new(repo))?
                 };
                 if !no_keep {
-                    repo.keep(&kept)?;
+                    repo.keep_as(&kept, copies)?;
                 }
                 anyhow::Ok(())
             })

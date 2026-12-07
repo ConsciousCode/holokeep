@@ -61,11 +61,25 @@ git and in the watch.
     lost if the node was writing as it ended, since the last flush, on
     the catalog's drop, didn't wait. Fixed in 0.5.6: the last flush
     waits like any write.
-  - `lost` failed once more in a full run (2026-12-06, after the fix
-    above); passed 6/6 alone and 4/4 as the suite's prefix with KEEP=1,
-    then the whole suite. Not reproduced: suspect the window between
-    `hk add --no-keep` and `hk keep add --copies 1`, where the mesh's 2
-    copies apply and an add triggers an audit.
+  - `lost` (2026-12-06, 0.6.1): found. `hk add` sets off an audit, and
+    a block nothing keeps is weighed by the mesh's 2 copies
+    (`copies_target`'s default), so in the moment between `hk add
+    --no-keep` and `hk keep add --copies 1` it was copied to three, and one
+    then let its own go as one too many: nothing lost. The scenario now
+    uses `hk add --copies 1`, new in 0.6.1. The user: add `--copies` "then
+    we can leave them out of audits". Leaving unkept blocks out of audits
+    is built but set aside (scratchpad `audit-skips-unkept.patch`, gone
+    with the scratchpad): a friend holding a vault keeps what a writer
+    wrote under its own uncertified key, a keep that counts for no one,
+    and the blocks reach the owner only because audits copy unkept
+    blocks. Needs the vault to certify the friend's key, or a direct push.
+  - The daemon dropped a SIGINT that came while it was busy (0.6.1):
+    `ctrl_c()` was made afresh each time round its loop. No guard but the
+    mesh scenarios stopping nodes.
+  - `fork_merge` failed once (2026-12-06), "one and two to agree what it
+    says": both agreed minutes later, two heads and no churn, so two's
+    mount took over 60 s to come into step after reconnecting. Not hunted
+    yet; suspect the wiki's commit pace after earlier scenarios.
   - 0.5.7 (2026-12-06): overlay commits read only new or changed work
     files; what a mount left is committed as the next serves, not in
     FUSE init (theseus hung ~1 h per restart on 58 GB of work files);

@@ -429,8 +429,9 @@ scenario_lost() {
     wait_for "one and two to reconnect" sh_on one '! hk node peers | grep -q -- "	-	"'
     sh_on one 'echo "only here" > /tmp/only'
     local cid
-    cid=$(sh_on one 'hk add -q --nocopy --no-keep /tmp/only | tail -1')
-    on one hk keep add --copies 1 "$cid" >/dev/null
+    # Kept once as it's added: added unkept, an audit would weigh it by
+    # the mesh's 2 copies, and copy it out before a keep said 1
+    cid=$(sh_on one 'hk add -q --nocopy --copies 1 /tmp/only | tail -1')
     [ -z "$(on one hk lost scan --dry-run)" ] || fail "reported what's here"
     sleep 1
     sh_on one 'echo "changed since" > /tmp/only'
@@ -448,8 +449,7 @@ scenario_lost() {
     # The daemon's own scan reports what it finds, signed so it counts
     sh_on one 'echo "only here too" > /tmp/too'
     local too
-    too=$(sh_on one 'hk add -q --nocopy --no-keep /tmp/too | tail -1')
-    on one hk keep add --copies 1 "$too" >/dev/null
+    too=$(sh_on one 'hk add -q --nocopy --copies 1 /tmp/too | tail -1')
     sleep 1
     sh_on one 'echo "changed too" > /tmp/too'
     wait_for "one to notice it changed too" sh_on one "! hk block get $too"
