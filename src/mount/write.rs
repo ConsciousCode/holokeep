@@ -47,9 +47,10 @@ const FILLS: usize = 8;
 /// `Committer::fold`).
 const FOLDING: Duration = Duration::from_millis(50);
 
-/// Whether what's committed is folded out of work directories: only in
-/// tests, till it's found what dropped six of the wiki's pages from the
-/// first commit after a mount that folds started (2026-12-06).
+/// Whether what's committed is folded out of work directories, unless a
+/// test says otherwise: only in tests, till it's found what dropped six of
+/// the wiki's pages from the first commit after a mount that folds started
+/// (2026-12-06).
 const FOLDS: bool = cfg!(test);
 
 /// A file open: in an anchor's work directory, and whether it's open to
@@ -453,15 +454,24 @@ pub struct Committer {
     stop: AtomicBool,
     /// Asked to commit what's whole now, whatever its pace (`COMMIT_NOW`).
     asked: AtomicBool,
+    /// Whether it folds (`FOLDS`), which a test can turn off, to be a
+    /// mount from before folding.
+    folds: AtomicBool,
 }
 
 impl Committer {
     pub fn new(open: Arc<dyn Fn() -> crate::store::Result<Catalog> + Send + Sync>, filler: Arc<Filler>) -> Self {
-        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writers: Mutex::new(HashMap::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false) }
+        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writers: Mutex::new(HashMap::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false), folds: AtomicBool::new(FOLDS) }
     }
 
     pub(super) fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
         locked(&self.writing)
+    }
+
+    /// Fold, or not, as a mount from before folding didn't.
+    #[cfg(test)]
+    pub(super) fn set_folds(&self, folds: bool) {
+        self.folds.store(folds, Ordering::Relaxed);
     }
 
     fn revisions(&self) -> std::sync::MutexGuard<'_, Vec<(Link, Link)>> {
@@ -641,7 +651,7 @@ impl Committer {
                         (was != it.pace).then_some(it.pace)
                     });
                     eprintln!("{anchor} is {value} now");
-                    if FOLDS {
+                    if self.folds.load(Ordering::Relaxed) {
                         self.fold(catalog, &mount);
                     }
                     match pace.and_then(|pace| PACES.get(pace)) {

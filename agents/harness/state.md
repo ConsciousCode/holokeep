@@ -94,7 +94,11 @@ git and in the watch.
     on 0.6.0 gives every file in a work directory a new root (same
     leaves). A mode taking away the owner's read or write is kept as
     0600. Older builds read the roots; their UnixFS store keeps them as
-    raw blocks. Not yet: `hk add --preserve`, directories' modes, an
+    raw blocks. Not yet: `hk add --preserve`, directories' modes and mtimes
+    (the user: add modes "whenever is convenient ... it might cause issues
+    later if we forget"; a directory's mtime moves only when its node is
+    rewritten anyway, but the mount's own work in `work/` moves real
+    directories' mtimes), an
     mtime-only change re-fingerprinting instead of copying the
     committed blocks out first.
   - `hk node version` says whether the node and mounts run this build

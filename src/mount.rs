@@ -3551,6 +3551,55 @@ mod tests {
         assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("four", b"four"), ("one", b"one"), ("renamed", b"first"), ("three", b"three"), ("two", b"two")]));
     }
 
+    /// The history of the six wiki pages lost on 2026-12-06: each renamed
+    /// from what the anchor had (`Data_Soup.md` to `Data Soup.md`), then
+    /// saved over many times, in place and by renaming a new file over it,
+    /// committed under a mount that didn't fold; then a mount that folds
+    /// starts, another file's saved, and that's committed. Nothing's lost.
+    #[test]
+    fn whats_renamed_then_saved_over_survives_the_first_fold() {
+        let scratch = Scratch::new("mount-fold-renamed");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        soup.committer.set_folds(false);
+        let commit = |soup: &Soup| soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        // As an editor saves: a new file renamed over the old
+        let save_by_rename = |soup: &Soup, name: &str, data: &[u8]| {
+            let top = ino(soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+            let (_, fh) = soup.create(top, OsStr::new(".tmp")).expect("create");
+            soup.write(fh, 0, data).expect("write");
+            soup.release(fh);
+            soup.rename(top, OsStr::new(".tmp"), top, OsStr::new(name), false).expect("rename");
+        };
+        let save_in_place = |soup: &Soup, name: &str, data: &[u8]| {
+            let file = ino(soup, &format!("anchors/{anchor}/{name}")).expect("file").ino.0;
+            soup.truncate(file, None, 0).expect("truncate");
+            let fh = soup.open(file, true, false).expect("open");
+            soup.write(fh, 0, data).expect("write");
+            soup.release(fh);
+        };
+        soup.rename(top, OsStr::new("a"), top, OsStr::new("a b"), false).expect("rename");
+        commit(&soup);
+        save_in_place(&soup, "a b", b"second");
+        commit(&soup);
+        save_by_rename(&soup, "a b", b"third");
+        commit(&soup);
+        save_in_place(&soup, "a b", b"fourth");
+        commit(&soup);
+        // What it's saved over by renaming stays marked gone beneath it
+        assert!(Catalog::open_repo(&repo).expect("catalog").overlay_marks(&anchor).expect("marks").contains_key(Path::new("a b")));
+        drop(soup);
+
+        let opened = repo.clone();
+        let again = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None).writable(repo.join("work"));
+        again.committer.recover();
+        save_by_rename(&again, "big", &vec![3u8; 3_000_000]);
+        commit(&again);
+        assert_eq!(read(&again, &format!("anchors/{anchor}/a b")), b"fourth");
+        let big = vec![3u8; 3_000_000];
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a b", b"fourth"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+    }
+
     #[test]
     fn whats_left_to_copy_is_copied_when_next_mounted() {
         let scratch = Scratch::new("mount-partial-recover");

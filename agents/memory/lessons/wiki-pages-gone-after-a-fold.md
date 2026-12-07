@@ -43,5 +43,14 @@ on for a month. Next: a test that replays that history (base with
 `A_b.md`, rename to `A b.md` through the mount, write it, commit, restart
 with folding, write another file, commit) and checks `A b.md` survives.
 
+**The replay (same day).** `whats_renamed_then_saved_over_survives_the_first_fold`
+replays it: rename, saves in place and by renaming over, commits with
+folding off (`Committer::set_folds`), then a mount that folds, another
+save, a commit. It passes. It confirms half the suspect: a file saved by
+renaming over stays marked gone beneath its working copy, commit after
+commit, so ender likely had such marks on those six. What brought them
+to the surface at 14:46 is still unknown: anything that takes the working
+copy away without clearing marks would. Folding clears them first.
+
 **What to do next time.** Read the mount's log for "marked gone, as":
 it names what asked. Restore from `hk fs log`'s version before.
