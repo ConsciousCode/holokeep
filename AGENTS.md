@@ -39,6 +39,12 @@ snapshot of the one in the soup) says how each piece works.
   apart on every machine; the minor version (`0.3.0`) for one that changes
   a format or protocol older builds can't follow, such as raising
   `SCHEMA`. Commits of only docs, the wiki or `agents/` leave it.
+- **Sweep `target` with each minor version raise**:
+  `PATH=$HOME/.cargo/bin:$PATH cargo sweep --maxsize 10GB` drops the
+  oldest build files till it's under 10 GB. Every build leaves its old
+  test binaries and incremental cache behind, and `target` once grew to
+  357 GB, filling the disk, so the user's node let its copies go to make
+  room.
 - **Never run `cargo fmt`.** The repo isn't rustfmt-formatted: lines are
   long on purpose, and fmt rewrites every file. It was run once by
   mistake and undone.
