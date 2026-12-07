@@ -1086,6 +1086,9 @@ mod tests {
         assert_eq!(catalog.import_overlay(&mount).expect("import"), root);
         write(&mount.path, "after");
         write(&scratch.path().join("after"), "after");
+        // The same mtime, now that it's kept, though written in two seconds
+        let at = fs::metadata(scratch.path().join("after")).expect("meta").modified().expect("mtime");
+        fs::File::open(&mount.path).expect("open").set_times(fs::FileTimes::new().set_modified(at)).expect("times");
         assert_eq!(catalog.import_overlay(&mount).expect("import"), add(&mut catalog, &scratch.path().join("after")));
     }
 }
