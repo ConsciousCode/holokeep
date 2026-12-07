@@ -49,6 +49,8 @@ pub enum Error {
     Invalid(String),
     #[error("its latest head is older than one read before: what has it may be out of date, or keeping the latest from you")]
     Behind,
+    #[error("{} sealed blocks aren't here", .0.len())]
+    Lacking(Vec<Link>),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1114,8 +1116,96 @@ pub struct Taken {
 /// is the anchor's, as for any fork. What's taken in is published again
 /// with the rest.
 pub fn take_in(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault) -> Result<Vec<Taken>> {
-    let secret = secret(vault);
     let mut taken = Vec::new();
+    for Wrote { anchor, said, signed, snapshot } in writes(catalog, vault)?.0 {
+        let inner_cid = crate::claim::Claim::Set(said.clone()).cid();
+        // Not all here yet, as while it's still arriving: next time
+        let blocks = match unseal(catalog, &snapshot) {
+            Ok(blocks) => blocks,
+            Err(Error::Store(e)) if e.is_busy() => return Err(Error::Store(e)),
+            Err(e) => {
+                eprintln!("what a writer wrote of {anchor} can't be taken in yet: {e}");
+                continue;
+            },
+        };
+        let prev: Vec<Link> = said.prev().unwrap_or_default().iter().cloned().chain([inner_cid.clone()]).collect();
+        let value = said.value().clone();
+        catalog.batch(|catalog| {
+            for block in &blocks {
+                catalog.put_block(block, crate::cid::CidVersion::V1)?;
+            }
+            catalog.put_block(&crate::claim::Claim::Set(said).block(), crate::cid::CidVersion::V1)?;
+            catalog.put_block(&crate::claim::Claim::Sign(signed).block(), crate::cid::CidVersion::V1)?;
+            // Not counting as a visitor's, as without the mesh's grant, it's
+            // set as the owner's, after it: the owner key's grants let it write
+            if !catalog.sets_of(&anchor)?.iter().any(|(set, ..)| *set == inner_cid) {
+                catalog.set_anchor_wrote(&anchor, &value, prev, &[])?;
+            }
+            Ok::<_, Error>(())
+        })?;
+        taken.push(Taken { anchor, set: inner_cid });
+    }
+    Ok(taken)
+}
+
+/// The sealed blocks to fetch for `take_in` to take in what writers
+/// wrote.
+///
+/// Of each write's head, the head's block if it isn't here, or the first
+/// level of its sealed tree that isn't all here, as only the level above
+/// names it. A friend holding the vault keeps what's written at its
+/// door, and the owner's machines fetch it from there, a level at a time:
+/// only what a set that counts names, so a holder can't fill them with
+/// anything else.
+pub fn wanted(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault) -> Result<Vec<Link>> {
+    let (writes, mut wanted) = writes(catalog, vault)?;
+    for Wrote { snapshot, .. } in writes {
+        match unseal(&Lacking(catalog), &snapshot) {
+            Err(Error::Lacking(lacking)) => wanted.extend(lacking),
+            Err(Error::Store(e)) if e.is_busy() => return Err(Error::Store(e)),
+            _ => {},
+        }
+    }
+    Ok(wanted)
+}
+
+/// A catalog as a source of sealed blocks, which says which of a level it
+/// lacks rather than fetching any.
+struct Lacking<'a>(&'a crate::store::Catalog);
+
+impl Source for Lacking<'_> {
+    fn sealed(&self, wanted: &[(Link, [u8; 32])]) -> Result<Vec<Vec<u8>>> {
+        let mut lacking = Vec::new();
+        for (cid, _) in wanted {
+            if !crate::store::BlockIndex::has(self.0, cid.multihash())? {
+                lacking.push(cid.clone());
+            }
+        }
+        if !lacking.is_empty() {
+            return Err(Error::Lacking(lacking));
+        }
+        self.0.sealed(wanted)
+    }
+}
+
+/// A writer's write of an anchor the vault publishes, not yet taken in:
+/// the plaintext set its head carries, signed by its writer, and the
+/// sealed tree to unseal.
+struct Wrote {
+    anchor: Link,
+    said: crate::claim::Set,
+    signed: crate::claim::Sign,
+    snapshot: Snapshot,
+}
+
+/// What writers wrote of the anchors the vault publishes, as `take_in`
+/// takes it in: each set that counts in a sealed view whose head carries a
+/// plaintext set of the anchor it's published from, signed by its writer,
+/// and that isn't here yet. Returns too the head blocks of sets that count
+/// which aren't here, so can't be opened yet.
+fn writes(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault) -> Result<(Vec<Wrote>, Vec<Link>)> {
+    let secret = secret(vault);
+    let (mut writes, mut heads) = (Vec::new(), Vec::new());
     for Said { anchor, epoch, .. } in published_at(catalog, vault)? {
         let published = Published::at(&secret, &anchor, epoch)?;
         let claims = claims_about(catalog, &published.view)?;
@@ -1125,6 +1215,7 @@ pub fn take_in(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault)
         }
         for (_, set, ..) in counting_among(&gathered, &published.owner.id(), &published.anchor, &std::collections::HashSet::new())? {
             let Some(block) = catalog.get_block(set.value())? else {
+                heads.push(set.value().clone());
                 continue;
             };
             let Some((head, key)) = open_head_with(published.keys(), block.data()) else {
@@ -1144,34 +1235,10 @@ pub fn take_in(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault)
             if catalog.claims().map(|claims| claims.signed_by(&inner_cid, signed.by())).transpose()?.unwrap_or(false) {
                 continue;
             }
-            // Not all here yet, as while it's still arriving: next time
-            let blocks = match unseal(catalog, &Snapshot::new(head.root.clone(), head.plain.clone(), key)) {
-                Ok(blocks) => blocks,
-                Err(Error::Store(e)) if e.is_busy() => return Err(Error::Store(e)),
-                Err(e) => {
-                    eprintln!("what a writer wrote of {anchor} can't be taken in yet: {e}");
-                    continue;
-                },
-            };
-            let prev: Vec<Link> = said.prev().unwrap_or_default().iter().cloned().chain([inner_cid.clone()]).collect();
-            let value = said.value().clone();
-            catalog.batch(|catalog| {
-                for block in &blocks {
-                    catalog.put_block(block, crate::cid::CidVersion::V1)?;
-                }
-                catalog.put_block(&crate::claim::Claim::Set(said).block(), crate::cid::CidVersion::V1)?;
-                catalog.put_block(&crate::claim::Claim::Sign(signed).block(), crate::cid::CidVersion::V1)?;
-                // Not counting as a visitor's, as without the mesh's grant, it's
-                // set as the owner's, after it: the owner key's grants let it write
-                if !catalog.sets_of(&anchor)?.iter().any(|(set, ..)| *set == inner_cid) {
-                    catalog.set_anchor_wrote(&anchor, &value, prev, &[])?;
-                }
-                Ok::<_, Error>(())
-            })?;
-            taken.push(Taken { anchor: anchor.clone(), set: inner_cid });
+            writes.push(Wrote { anchor: anchor.clone(), said, signed, snapshot: Snapshot::new(head.root.clone(), head.plain.clone(), key) });
         }
     }
-    Ok(taken)
+    Ok((writes, heads))
 }
 
 /// A sealed anchor's heads as a catalog holds them: every head's set, to

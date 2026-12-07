@@ -72,7 +72,10 @@ git and in the watch.
     with the scratchpad): a friend holding a vault keeps what a writer
     wrote under its own uncertified key, a keep that counts for no one,
     and the blocks reach the owner only because audits copy unkept
-    blocks. Needs the vault to certify the friend's key, or a direct push.
+    blocks. Done in 0.6.2 another way, the user's: a friend's node holds
+    a vault as opaque blobs and audits none; the owner's vault-mesh node
+    fetches door writes on each tend (`cap::wanted`), a sealed level a
+    time. See decision friends-hold-vaults-opaquely.
   - The daemon dropped a SIGINT that came while it was busy (0.6.1):
     `ctrl_c()` was made afresh each time round its loop. No guard but the
     mesh scenarios stopping nodes.

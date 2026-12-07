@@ -600,8 +600,9 @@ current (see [[#Writing, as it is now]]).
 **A friend's door** also keeps what's written. When it accepts the last request, the door acts, in turn, for each account in
 its repo, other than its own, that has a key there, and for any account that keeps a manifest of the sealed view (as a
 friend's account holding the vault does). For that account it keeps a manifest of the write's blocks, `{blocks}` without a
-`view`, collecting the blocks over all the requests. So the vault's protected meshes hold the write and carry it to the
-owner's machines, which take it in the next time they're running. The friend never unseals it: the friend has no read key and
+`view`, collecting the blocks over all the requests. So the vault's protected meshes hold the write, and the owner's
+machines fetch it from them and take it in the next time they're running (see
+[[Protected Meshes#Holding for a friend]]). The friend never unseals it: the friend has no read key and
 holds only ciphertext. Meanwhile, readers at the friend's door see the write, and merge it with anything else that's new.
 
 ## Judging a sealed view

@@ -68,6 +68,7 @@ become. Add a line to the right index for each new note.
 - [hard-links-are-second-names](decisions/hard-links-are-second-names.md): accepted, built in 0.5.1: a hard link is a second name for what a file is now, by block or copy, writes not shared; moves between anchors are renames (0.5.3)
 - [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
 - [modes-in-unixfs](decisions/modes-in-unixfs.md): accepted, built in 0.6.0: modes and mtimes kept on each committed file's root in UnixFS, not beside the DAG; owner rw always kept
+- [friends-hold-vaults-opaquely](decisions/friends-hold-vaults-opaquely.md): accepted, built in 0.6.1–0.6.2: unkept blocks aren't audited (`hk add --copies`); a friend's vault is opaque blobs its holder never audits; the owner fetches door writes
 
 ## Lessons
 

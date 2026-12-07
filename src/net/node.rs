@@ -381,6 +381,9 @@ pub struct Node {
     weighing: Weighing,
     /// The fetch asking members for what a scan found gone, if it's underway.
     lost_scan: Option<FetchId>,
+    /// Fetching what writers wrote at a friend's door, as a vault's node
+    /// does (see `fetch_written`).
+    written_fetch: Option<FetchId>,
     /// How far through lost claims this has looked for what's here.
     lost_cursor: i64,
     /// The trickle's audit under way, and whether more arrived than it
@@ -580,7 +583,7 @@ impl Node {
             trickle_trim: TrickleTrim::default(),
             next_trim: 0,
             weighing: Weighing::default(),
-            lost_scan: None,
+            lost_scan: None, written_fetch: None,
             lost_cursor: 0,
             trickling: None,
             cursors,
@@ -2125,6 +2128,12 @@ impl Node {
     fn audit_of_keys(&mut self, copies: usize, mut keys: Vec<Multihash>) -> Result<AuditId> {
         // What's to be collected isn't worth more copies
         keys.retain(|key| !self.condemned.is_condemned(key.as_ref()).unwrap_or(false));
+        // A friend's vault held here is opaque blobs, kept till the vault
+        // lets them go: how many copies it wants is the owner's machines'
+        // to see to, which send what's short and fetch what's written here
+        if self.members.protected()?.is_some() {
+            keys.clear();
+        }
         self.tell_hosts()?;
         let group = self.next_audit;
         self.next_audit = group.wrapping_add(1);
@@ -2496,7 +2505,30 @@ impl Node {
     /// changed of what's published (see `keep_published`).
     pub fn tend(&mut self, repo: &std::path::Path) -> Result<()> {
         self.expire()?;
+        self.fetch_written(repo)?;
         self.keep_published(repo).map(drop)
+    }
+
+    /// As a vault's node, on the owner's machine, fetch what writers wrote
+    /// at a friend's door from the friends holding the vault, for the
+    /// owner's node to take in (see `cap::wanted`): a level of each write
+    /// a tend, one fetch at a time. Friends hold the vault's blocks and
+    /// send none, so what's written there waits to be fetched.
+    fn fetch_written(&mut self, repo: &std::path::Path) -> Result<()> {
+        let Some(owner) = crate::vault::vault_owner(self.catalog.uid()) else {
+            return Ok(());
+        };
+        if self.written_fetch.is_some_and(|id| self.fetches.contains_key(&id)) {
+            return Ok(());
+        }
+        let vault = crate::vault::Vault::open(repo, owner).map_err(|e| Error::Invalid(e.to_string()))?;
+        let wanted = crate::cap::wanted(&mut self.catalog, &vault).map_err(|e| match e {
+            crate::cap::Error::Store(e) => Error::Store(e),
+            crate::cap::Error::Io(e) => Error::Io(e),
+            e => Error::Invalid(e.to_string()),
+        })?;
+        self.written_fetch = if wanted.is_empty() { None } else { Some(self.fetch_blocks(wanted)?) };
+        Ok(())
     }
 
     /// Publish again each anchor this account's vault keeps published

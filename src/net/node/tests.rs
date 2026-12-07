@@ -367,6 +367,7 @@ async fn a_fetch_waits_for_a_member_being_dialled() {
 #[tokio::test]
 async fn what_one_reports_lost_another_makes_good() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let leaf = blocks.get(2).expect("leaf");
     b.catalog().report_lost(&link(leaf)).expect("report").expect("a claim");
     assert!(b.catalog().lost_at(&link(leaf)).expect("lost").is_some());
@@ -554,6 +555,30 @@ fn wide() -> Vec<Block> {
     leaves.into_iter().chain([root]).collect()
 }
 
+/// Put a block on a node and keep it there, as `hk add` does: what nothing
+/// keeps isn't audited.
+fn put_kept(node: &Node, block: &Block) {
+    node.catalog().put_block(block, CidVersion::V1).expect("put");
+    node.catalog().keep(&link(block)).expect("keep");
+}
+
+/// Keep what nothing else among these blocks links to, as `hk add` keeps
+/// the root it adds: what nothing keeps isn't audited.
+fn keep_roots(node: &Node, blocks: &[Block]) {
+    let linked: std::collections::HashSet<Vec<u8>> = blocks.iter()
+        .flat_map(|block| crate::links::links(crate::cid::BaseCid::codec(block.cid()), block.data()).expect("links"))
+        .map(|link| link.multihash().to_bytes())
+        .collect();
+    for block in blocks.iter().filter(|block| !linked.contains(&block.cid().multihash().to_bytes())) {
+        node.catalog().keep(&link(block)).expect("keep");
+    }
+}
+
+/// Whether a node has heard of a keep of each of these blocks it holds.
+fn knows_kept(node: &Node, blocks: &[Block]) -> bool {
+    blocks.iter().filter(|block| has(node, block)).all(|block| node.catalog().kept_under(block.cid().multihash()).expect("kept"))
+}
+
 fn has(node: &Node, block: &Block) -> bool {
     node.catalog().has(block.cid().multihash()).expect("has")
 }
@@ -561,6 +586,7 @@ fn has(node: &Node, block: &Block) -> bool {
 #[tokio::test]
 async fn short_blocks_are_copied_to_a_member() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let id = a.audit(2).expect("audit");
     assert_eq!(audited(&mut [&mut a, &mut b], &[(0, id)]).await, [report(4, 4, 0)]);
     for block in &blocks {
@@ -581,21 +607,22 @@ async fn whole_chunks_are_copied_and_fetched() {
     let (mut a, mut b, _) = Box::pin(holding()).await;
     let chunks: Vec<Block> = (0..3u8).map(|i| raw(&vec![i; 1 << 20])).collect();
     for chunk in &chunks {
-        a.catalog().put_block(chunk, CidVersion::V1).expect("put");
+        put_kept(&a, chunk);
     }
     let id = a.audit(2).expect("audit");
     audited(&mut [&mut a, &mut b], &[(0, id)]).await;
     assert!(chunks.iter().all(|chunk| has(&b, chunk)));
     let big = raw(&vec![9; 3 << 20]);
-    b.catalog().put_block(&big, CidVersion::V1).expect("put");
+    put_kept(&b, &big);
     assert_eq!(fetch(&mut b, &mut a, link(&big)).await, (1, vec![]));
 }
 
 #[tokio::test]
 async fn a_copy_a_member_has_is_sighted_not_sent() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let branch = blocks.get(1).expect("branch");
-    b.catalog().put_block(branch, CidVersion::V1).expect("put");
+    put_kept(&b, branch);
     let id = a.audit(2).expect("audit");
     assert_eq!(audited(&mut [&mut a, &mut b], &[(0, id)]).await, [report(4, 3, 0)]);
     assert_eq!(a.sightings().of(branch.cid().multihash()).expect("sightings").len(), 1);
@@ -608,6 +635,7 @@ async fn a_lone_node_reports_whats_short() {
     for block in wide() {
         a.catalog().put_block(&block, CidVersion::V1).expect("put");
     }
+    keep_roots(&a, &wide());
     let id = a.audit(2).expect("audit");
     assert_eq!(audited(&mut [&mut a], &[(0, id)]).await, [report(17, 0, 17)]);
     // One copy is all it takes failing to lose one
@@ -622,6 +650,7 @@ async fn each_block_goes_to_one_member() {
     for block in &blocks {
         a.catalog().put_block(block, CidVersion::V1).expect("put");
     }
+    keep_roots(&a, &blocks);
     let id = a.audit(2).expect("audit");
     assert_eq!(audited(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await, [report(17, 17, 0)]);
     let on_b = blocks.iter().filter(|block| has(&b, block)).count();
@@ -630,9 +659,13 @@ async fn each_block_goes_to_one_member() {
     assert!(on_b > 0 && on_c > 0, "spread: {on_b} on b, {on_c} on c");
     // Three copies takes all three; a sees to those it's responsible for
     // among the two holders, the other holder to the rest
+    // once the holders have heard of the keep, as what nothing keeps isn't
+    // audited
+    assert!(until(&mut [&mut a, &mut b, &mut c], |n| n.iter().all(|node| knows_kept(node, &blocks))).await);
     let audits = [(0, a.audit(3).expect("audit")), (1, b.audit(3).expect("audit")), (2, c.audit(3).expect("audit"))];
     let reports = audited(&mut [&mut a, &mut b, &mut c], &audits).await;
-    assert_eq!(reports.iter().map(|report| report.copied).sum::<usize>(), 17, "{reports:?}");
+    // None sent twice: one may have gone with the keep instead
+    assert!(reports.iter().map(|report| report.copied).sum::<usize>() <= 17, "{reports:?}");
     assert!(blocks.iter().all(|block| has(&b, block) && has(&c, block)));
 }
 
@@ -641,8 +674,8 @@ async fn holders_auditing_at_once_send_each_block_once() {
     let (mut a, mut b, mut c) = Box::pin(three()).await;
     let blocks = wide();
     for block in &blocks {
-        a.catalog().put_block(block, CidVersion::V1).expect("put");
-        b.catalog().put_block(block, CidVersion::V1).expect("put");
+        put_kept(&a, block);
+        put_kept(&b, block);
     }
     // Neither knows the other holds them, so both advertise everything;
     // the answers tell each which of them is responsible for which
@@ -726,6 +759,7 @@ async fn copies_take_what_links_to_them_along() {
     for block in &blocks {
         a.catalog().put_block(block, CidVersion::V1).expect("put");
     }
+    keep_roots(&a, &blocks);
     // Only what's copied, not what's noticed from a's cursor
     for (peer, node) in [(b.peer_id(), &a), (c.peer_id(), &a)] {
         let latest = node.catalog().structure_since(0, usize::MAX).expect("latest").1;
@@ -890,11 +924,24 @@ async fn a_write_a_friend_keeps_reaches_the_owner_which_takes_it_in() {
     }
     assert!(cap::keep_written(b.catalog(), &view, &written.all().iter().map(|block| AnyCid::V1(block.cid().clone())).collect::<Vec<_>>()).expect("keep"), "kept as the vault's");
 
-    // It reaches the owner's machine, which takes it in
+    // The friend holds it and sends nothing, its audits seeing to none of
+    // a vault it holds; the owner's machine, tending, fetches it, a level
+    // at a time, and takes it in
+    b.members().set_account(friend).expect("account");
+    b.members().set_protected(None).expect("protected");
     b.reload().expect("reload");
+    b.announce().expect("announce");
     let id = b.audit(2).expect("audit");
-    audited(&mut [&mut a, &mut b], &[(1, id)]).await;
-    assert!(until(&mut [&mut a, &mut b], |n| written.all().iter().all(|block| holds(n[0], &AnyCid::V1(block.cid().clone())))).await, "every block written");
+    assert_eq!(audited(&mut [&mut a, &mut b], &[(1, id)]).await, [report(0, 0, 0)], "the friend sends nothing");
+    let mut fetched = false;
+    for _ in 0..20 {
+        a.tend(scratch.path()).expect("tend");
+        fetched = within(Duration::from_millis(500), &mut [&mut a, &mut b], |n| written.all().iter().all(|block| holds(n[0], &AnyCid::V1(block.cid().clone())))).await;
+        if fetched {
+            break;
+        }
+    }
+    assert!(fetched, "every block written fetched");
     a.catalog_mut().act_for(owner_uid, owner_key).expect("act");
     assert_eq!(cap::take_in(a.catalog_mut(), &vault).expect("take in").len(), 1);
     assert_eq!(a.catalog().anchor_value(&anchor).expect("value"), Some(edited));
@@ -982,6 +1029,7 @@ async fn a_devices_claims_count_where_they_go_and_a_strangers_dont() {
 #[tokio::test]
 async fn the_trickle_copies_what_arrives() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let id = a.trickle(2).expect("trickle").expect("connected");
     assert_eq!(audited(&mut [&mut a, &mut b], &[(0, id)]).await, [report(4, 4, 0)]);
     assert!(blocks.iter().all(|block| has(&b, block)));
@@ -996,7 +1044,7 @@ async fn the_trickle_copies_what_arrives() {
     assert!(a.trickle_interval() > before, "{:?} after {before:?}", a.trickle_interval());
     // Until something new arrives
     assert!(!a.arrived().expect("arrived"));
-    a.catalog().put_block(&raw(b"new"), CidVersion::V1).expect("put");
+    put_kept(&a, &raw(b"new"));
     assert!(a.arrived().expect("arrived"));
     assert_eq!(a.trickle_interval(), durability::ALERT);
 }
@@ -1012,6 +1060,7 @@ async fn the_trickle_trims_its_page_and_waits_by_what_went() {
         for block in &blocks {
             node.catalog().put_block(block, CidVersion::V1).expect("put");
         }
+        keep_roots(node, &blocks);
     }
     let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit")), (2, c.audit(2).expect("audit"))];
     audited(&mut [&mut a, &mut b, &mut c], &audits).await;
@@ -1088,6 +1137,7 @@ async fn surplus_copies_are_let_go_of_once() {
         for block in &blocks {
             node.catalog().put_block(block, CidVersion::V1).expect("put");
         }
+        keep_roots(node, &blocks);
     }
     // Each learns the others hold everything
     let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit")), (2, c.audit(2).expect("audit"))];
@@ -1128,6 +1178,7 @@ async fn where_space_is_spare_blocks_have_more_copies_than_asked_till_its_dear()
     for block in &blocks {
         a.catalog().put_block(block, CidVersion::V1).expect("put");
     }
+    keep_roots(&a, &blocks);
     // Each all but empty, so space costs next to nothing, and a third copy
     // of two is worth having
     for node in [&mut a, &mut b, &mut c] {
@@ -1159,8 +1210,9 @@ async fn where_space_is_spare_blocks_have_more_copies_than_asked_till_its_dear()
 #[tokio::test]
 async fn sightings_arent_trusted_with_the_last_copies() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let leaf = blocks.get(2).expect("leaf");
-    b.catalog().put_block(leaf, CidVersion::V1).expect("put");
+    put_kept(&b, leaf);
     let id = a.audit(2).expect("audit");
     audited(&mut [&mut a, &mut b], &[(0, id)]).await;
     // a believes b holds it, but b has let it go without saying
@@ -1282,6 +1334,7 @@ async fn a_copy_dear_where_it_is_moves_to_a_cheaper_volume_here() {
 async fn a_node_no_member_will_take_a_copy_from_settles_for_another_disk() {
     use crate::config::Capacity::Bytes;
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    keep_roots(&a, &blocks);
     let leaf = &blocks[2];
     // b's full, so no copy's worth its space there; a has a second volume,
     // on a disk, where its own are in memory
@@ -1436,7 +1489,8 @@ async fn files_imported_in_place_which_change_are_let_go_of_and_said_so() {
     let file = scratch.path().join("file");
     std::fs::write(&file, vec![9u8; 3000]).expect("write");
     let importer = crate::import::Importer { chunk_size: 1000, ..crate::import::Importer::default() };
-    importer.add_path(&file, &mut crate::store::InPlace::new(a.catalog_mut()), &mut |_, _| {}).expect("import");
+    let root = importer.add_path(&file, &mut crate::store::InPlace::new(a.catalog_mut()), &mut |_, _| {}).expect("import").expect("root");
+    a.catalog().keep(&AnyCid::V1(root.cid)).expect("keep");
     let leaf = raw(&[9u8; 1000]);
     assert!(has(&a, &leaf));
     // b has a copy, and knows a has one
@@ -1639,6 +1693,7 @@ async fn an_audit_finishes_beside_another_writer() {
     for block in &blocks {
         b.catalog().put_block(block, CidVersion::V1).expect("put");
     }
+    keep_roots(&b, &blocks);
     let id = b.audit(2).expect("audit");
     writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
     let reports = audited(&mut [&mut a, &mut b], &[(1, id)]).await;
@@ -1713,8 +1768,8 @@ async fn a_users_blocks_go_only_to_machines_hosting_them() {
     let (mut server, mut mine, mut theirs, other) = Box::pin(shared()).await;
     let home = server.catalog().uid();
     let (ours, yours) = (raw(b"mine"), raw(b"theirs"));
-    mine.catalog().put_block(&ours, CidVersion::V1).expect("put");
-    theirs.catalog().put_block(&yours, CidVersion::V1).expect("put");
+    put_kept(&mine, &ours);
+    put_kept(&theirs, &yours);
 
     // Each laptop's copies go to the server, for the account of its user,
     // with what certifies its devices
@@ -1920,7 +1975,7 @@ async fn a_client_reads_and_writes_through_its_member() {
 async fn a_clients_copies_count_for_nothing() {
     let (mut member, mut client, _) = Box::pin(with_client()).await;
     let held = raw(b"on the member");
-    member.catalog().put_block(&held, CidVersion::V1).expect("put");
+    put_kept(&member, &held);
     assert_eq!(fetch(&mut member, &mut client, link(&held)).await.0, 1);
     // The client says it holds a copy, which the member doesn't believe in
     let id = client.audit(3).expect("audit");

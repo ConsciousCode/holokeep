@@ -74,6 +74,15 @@ account is the vault's key, which your friend obtains on their side with
 about, stores and serves that vault's encrypted blocks, manifests and keeps, and it
 accepts no more than the quota. `hk node status` totals the space used.
 
+To your node the vault is opaque blobs: it keeps what the vault's keeps name until
+they're let go of, answers whether it has a block, and serves it, but never audits
+the vault's blocks or sends copies anywhere. How many copies the vault's data has is
+for your friend's machines to see to, which send copies where they're short. What a
+writer writes at your door (see [[Capabilities#Writes through a door]]) your node keeps until your
+friend's machines fetch it: the vault's node there, each time it tends (every 10 s),
+fetches what a writer's head that counts names and isn't there yet, a level of the
+sealed tree at a time, as only the level above says what's below.
+
 To hold data for each other, each of you invites the other. Each direction is a
 separate mesh.
 

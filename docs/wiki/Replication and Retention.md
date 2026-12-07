@@ -59,6 +59,17 @@ looked up, not walked, from what each holder holds (see
    to takes the mesh's setting.
 3. The block's target is the highest of these.
 
+A block in no holder's reach, one nothing keeps, isn't audited at all: it's a
+cache, which [[#Garbage collection|collection]] will take, and worth no copies
+elsewhere. `hk add` keeps what it adds; `hk add --copies 1` keeps it at that
+count from the start, so it's never weighed by the mesh's setting first; and
+`hk add --no-keep` leaves it a cache. The node only audits for keeps that
+count for someone, whichever account they're for.
+
+A friend's vault held in a [[Protected Meshes|protected mesh]] isn't audited by
+the friend's node either: the owner's machines see to its copies (see
+[[Protected Meshes#Holding for a friend]]).
+
 So for the data under it, a nearer keep overrides a farther one. For example,
 you can use `hk keep add --copies 1` on something that's easy to recreate. And
 a block that's shared with something more precious is kept as safe as the

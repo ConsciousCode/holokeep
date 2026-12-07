@@ -847,6 +847,12 @@ impl Audit {
             if key.code() == IDENTITY || audit.blocks.contains_key(&key.to_bytes()) {
                 continue;
             }
+            // What nothing keeps is a cache, to be collected, worth no
+            // copies: `hk add --no-keep` is to be left so, and `hk add
+            // --copies` says how many it wants as it's added
+            if own && !catalog.kept_under(key.as_ref())? {
+                continue;
+            }
             let ours = if own { catalog.replicas(key.as_ref())? } else { Vec::new() };
             // A client's done once a member holds it, whose audits see to
             // the rest
@@ -1369,9 +1375,27 @@ mod tests {
     }
 
     #[test]
+    fn what_nothing_keeps_isnt_audited() {
+        let (db, catalog, blocks) = catalog_of(1);
+        let block = blocks.first().expect("block");
+        let key = decode(&block.cid().multihash().to_bytes()).expect("key");
+        let sightings = Sightings::open(db).expect("open");
+        let (me, peer) = (PeerId::random(), PeerId::random());
+        let advertised = || Audit::start(&catalog, &sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()]).expect("start").0.report.advertised;
+        // A cache, to be collected: worth no copies
+        assert_eq!(advertised(), 0);
+        // Kept, it's short one
+        catalog.keep(&crate::cid::AnyCid::V1(block.cid().clone())).expect("keep");
+        assert_eq!(advertised(), 1);
+    }
+
+    #[test]
     fn copies_elsewhere_are_sighted_again_before_theyre_forgotten() {
         let (db, catalog, blocks) = catalog_of(1);
-        let key = decode(&blocks.first().expect("block").cid().multihash().to_bytes()).expect("key");
+        let block = blocks.first().expect("block");
+        // Kept, as what nothing keeps isn't audited
+        catalog.keep(&crate::cid::AnyCid::V1(block.cid().clone())).expect("keep");
+        let key = decode(&block.cid().multihash().to_bytes()).expect("key");
         let me = PeerId::random();
         // A peer this node outranks, so it's the one to refresh
         let peer = std::iter::repeat_with(PeerId::random)
