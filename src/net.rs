@@ -16,6 +16,7 @@ pub mod credit;
 pub mod durability;
 pub mod grants;
 pub mod hosts;
+pub mod local;
 pub mod mesh;
 pub mod node;
 pub mod presence;

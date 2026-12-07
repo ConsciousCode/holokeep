@@ -162,7 +162,15 @@ git and in the watch.
     the passphrase and recovery code, signs a `rotate` claim and the old
     root's say again with the new root in one sign, and prints a new
     code. The `root_chain` view works out each user's root events.
-    Next: devices apart from machines, and named roles.
+    On 2026-12-07 the user moved user utilities ahead of devices and roles,
+    and widened roles into groups beyond any one mesh
+    ([[groups-beyond-the-mesh]], proposed); the owner's own device key is
+    opt-in for existing repos ([[owner-device-split-opt-in]]). User
+    utilities are built (0.7.1): the host's users add and read through a
+    shared daemon, their own `hk` importing and writing files, the daemon
+    passed only blocks (`get`/`put` on the socket), so no descriptors.
+    Next: devices apart from machines (opt-in split), then groups, then
+    shared anchors.
     The mount takes hard links (0.5.1, [[hard-links-are-second-names]]):
     a second name in the same anchor, by block or copy, writes not
     shared. Anything moves between anchors as a rename (0.5.2 mount

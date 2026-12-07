@@ -810,6 +810,39 @@ scenario_accounts() {
     [ "$as" = "$user	root (0)	config.toml says" ] || fail "root's own config doesn't make one's user root on it: $as"
 }
 
+# Another of two's host users, dana, adds and reads through two's node,
+# shared, as her own account: her hk reads her files and writes what she
+# gets, the node only blocks, so she can't add what only root may read;
+# what she adds is hers, not the owner's, and the owner's isn't hers
+scenario_local() {
+    local args theirs ours
+    sh_on two 'id dana >/dev/null 2>&1 || useradd -m -s /bin/sh dana'
+    sh_on two 'chmod 711 ~ ~/.holokeep'
+    args=$(node_args two)
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args --shared
+    local as_dana="su dana -s /bin/sh -c"
+    sh_on two "$as_dana 'echo \"a note of dana'\''s\" > ~/note && mkdir -p ~/album && echo song > ~/album/song'"
+    theirs=$(sh_on two "$as_dana 'hk --repo /root/.holokeep add -q ~/note'") || fail "dana couldn't add through two's node"
+    [ "$(sh_on two "$as_dana 'hk --repo /root/.holokeep cat $theirs'")" = "a note of dana's" ] || fail "dana couldn't read back what she added"
+    sh_on two "$as_dana 'hk --repo /root/.holokeep keep ls'" | grep -q "^$theirs$" || fail "what dana added isn't kept as hers"
+    local album
+    album=$(sh_on two "$as_dana 'hk --repo /root/.holokeep add -q ~/album | tail -1'") || fail "dana couldn't add a directory"
+    sh_on two "$as_dana 'hk --repo /root/.holokeep get $album -o /tmp/dana-album && cat /tmp/dana-album/song'" | grep -q '^song$' || fail "dana couldn't get a directory back"
+    [ "$(sh_on two 'stat -c %U /tmp/dana-album/song')" = dana ] || fail "what dana got isn't hers"
+    ! on two hk block get "$theirs" >/dev/null 2>&1 || fail "two's owner reads dana's note"
+    ours=$(sh_on two 'echo "a note of root'"'"'s" | hk add -q -')
+    ! sh_on two "$as_dana 'hk --repo /root/.holokeep cat $ours'" >/dev/null 2>&1 || fail "dana reads the owner's note"
+    sh_on two 'echo secret > /root/secret && chmod 600 /root/secret'
+    ! sh_on two "$as_dana 'hk --repo /root/.holokeep add -q /root/secret'" >/dev/null 2>&1 || fail "dana added a file only root may read"
+    ! sh_on two "$as_dana 'hk --repo /root/.holokeep add -q --nocopy ~/note'" >/dev/null 2>&1 || fail "dana added in place, for the node to read later"
+    sh_on two 'rm -f /root/secret; chmod 700 ~ ~/.holokeep'
+    node_down two
+    # shellcheck disable=SC2086
+    node_up two $args
+}
+
 # Another user sharing the mesh's machines: one serves an account for them,
 # made as it invites their machine, which hosts only them; their copies go
 # to one, and neither user's blocks reach the other's machines
@@ -1358,7 +1391,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate restore revoke shared accounts local client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

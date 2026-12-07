@@ -314,8 +314,21 @@ only once, and are retained as long as any account has them.
 socket. The daemon identifies them with `SO_PEERCRED` (the operating
 system's report of who is connected). The repo owner and root (the system
 administrator) may ask for anything. Others may fetch, keep and tag as their
-own accounts. What a host user fetches is fetched for that user's account, if
-the mesh serves it.
+own accounts, and add and read: `hk add`, `cat`, `get` and `block get`, run
+against a repo another user owns, go through its daemon. What a host user
+fetches is fetched for that user's account, if the mesh serves it.
+
+Adding and reading work as a thin client's do through its member (see
+[[Mesh#Thin clients]]): the host user's own `hk` reads and imports their files,
+as them, and passes the daemon the blocks (`put`), which keeps each that
+matches its CID for their account, if there's room and it's within the
+account's quota; to read, it gets the blocks their account may see (`get`)
+and writes the files itself. So the daemon, running as the repo's owner,
+opens nothing of theirs, and they can add only what they can read. Blocks
+travel on the socket in base64. `--nocopy` is refused, since the daemon
+would read the files later, as its owner, and so is `--copies`, which is the
+owner's to say. The repo's directory, and those above it, must let the host
+user through (mode 711) to reach the socket.
 
 Besides the host's users, a repo has internal accounts:
 

@@ -1547,7 +1547,8 @@ fn tag_here_or_there(repo: Option<PathBuf>, command: TagCommand) -> anyhow::Resu
 fn keep_here_or_there(repo: Option<PathBuf>, command: KeepCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo)?;
     if foreign(&dir) {
-        if let KeepCommand::Add { cids, .. } = &command {
+        if let KeepCommand::Add { cids, copies } = &command {
+            anyhow::ensure!(copies.is_none(), "this repo is another user's: how many copies to keep is its owner's to say");
             for cid in cids {
                 fetch_first(Some(&dir), cid)?;
             }
@@ -1888,12 +1889,72 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Reading and adding in a repo another of the host's users owns, through
+/// its daemon, as this one's account: this process reads and writes the
+/// files, as this user, and the daemon only blocks (see
+/// `holokeep::net::local`).
+#[cfg(feature = "net")]
+fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
+    use holokeep::net::local::Local;
+    use holokeep::net::thin::Sink;
+    let local = Local::new(holokeep::net::mesh::Place::main(dir));
+    let fetched = |cid: &Link| -> anyhow::Result<()> {
+        local.fetch_dag(cid)?;
+        anyhow::ensure!(!local.get(std::slice::from_ref(cid))?.is_empty(), "block {cid} not found");
+        Ok(())
+    };
+    match command {
+        Command::Add { nocopy: true, .. } => anyhow::bail!("this repo is another user's: --nocopy would have its node read your files later, as its owner"),
+        Command::Add { copies: Some(_), only_hash: false, .. } => anyhow::bail!("this repo is another user's: how many copies to keep is its owner's to say"),
+        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, no_keep, .. } => {
+            let importer = importer(&chunker, max_file_links, hidden)?;
+            if only_hash {
+                return add(&importer, &path, quiet, &mut NullSink).map(drop);
+            }
+            let mut sink = Sink::new(&local);
+            let root = add(&importer, &path, quiet, &mut sink)?;
+            sink.finish()?;
+            if !no_keep {
+                local.ask(&["keep".to_owned(), "add".to_owned(), root.to_string()])?;
+            }
+        },
+        Command::Cat { cid } => {
+            fetched(&cid)?;
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            export::cat(&local, &cid, &mut out)?;
+            out.flush()?;
+        },
+        Command::Get { cid, output } => {
+            fetched(&cid)?;
+            let dest = output.unwrap_or_else(|| PathBuf::from(cid.to_string()));
+            export::get(&local, &cid, &dest).with_context(|| format!("writing {}", dest.display()))?;
+        },
+        Command::Block(BlockCommand::Get { cid }) => {
+            fetched(&cid)?;
+            let block = local.get(std::slice::from_ref(&cid))?.into_iter().next().with_context(|| format!("block {cid} not found"))?;
+            io::stdout().lock().write_all(block.data())?;
+        },
+        _ => anyhow::bail!("not something to ask through another user's node"),
+    }
+    Ok(())
+}
+
+/// Whether a command reads or adds, which `through_owner` does for a repo
+/// another user owns.
+#[cfg(feature = "net")]
+const fn reads_or_adds(command: &Command) -> bool {
+    matches!(command, Command::Add { .. } | Command::Cat { .. } | Command::Get { .. } | Command::Block(BlockCommand::Get { .. }))
+}
+
 fn run(args: Args) -> anyhow::Result<()> {
     #[cfg(feature = "net")]
-    if let Ok(dir) = repo_dir(args.repo.clone())
-        && holokeep::net::thin::is_thin(&dir)
-    {
-        return thin(&dir, args.command);
+    if let Ok(dir) = repo_dir(args.repo.clone()) {
+        if holokeep::net::thin::is_thin(&dir) {
+            return thin(&dir, args.command);
+        }
+        if reads_or_adds(&args.command) && foreign(&dir) {
+            return through_owner(&dir, args.command);
+        }
     }
     match args.command {
         Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy, no_keep, copies } => {

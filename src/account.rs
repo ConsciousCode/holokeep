@@ -9,7 +9,7 @@
 //! A command is words separated by tabs, so a tag's name may have
 //! spaces; it's answered by lines, an error by a line starting "error: ".
 
-use crate::cid::CidRef as _;
+use crate::cid::{BaseCid as _, CidRef as _};
 use crate::claim;
 use crate::model::Link;
 use crate::store::{Catalog, Error};
@@ -18,6 +18,63 @@ use crate::store::{Catalog, Error};
 pub fn answer(catalog: &mut Catalog, command: &str) -> Vec<String> {
     let words: Vec<&str> = command.split('\t').collect();
     respond(catalog, &words).unwrap_or_else(|e| vec![format!("error: {e}")])
+}
+
+/// Answer a command from one of the host's users, on the daemon's socket.
+///
+/// Besides what any account may ask, blocks, read and written, as a thin
+/// client gets and pushes them through its member. Their `hk` reads their
+/// files and imports them itself, so the daemon reads nothing of theirs.
+///
+/// - `get` and CIDs: a line for each, `<cid>\t<base64 data>` for what the
+///   account may see here, `missing\t<cid>` for the rest.
+/// - `put`, then CIDs each followed by its data in base64: each block that
+///   matches its CID is kept for the account, if there's room for them all,
+///   within its quota; answered `kept\t<count>`.
+pub fn answer_local(catalog: &mut Catalog, command: &str) -> Vec<String> {
+    let words: Vec<&str> = command.split('\t').collect();
+    let answered = match words.as_slice() {
+        ["get", rest @ ..] => get(catalog, rest),
+        ["put", rest @ ..] => put(catalog, rest),
+        _ => return answer(catalog, command),
+    };
+    answered.unwrap_or_else(|e| vec![format!("error: {e}")])
+}
+
+fn get(catalog: &Catalog, words: &[&str]) -> Result<Vec<String>, String> {
+    let failed = |e: Error| e.to_string();
+    let mut out = Vec::new();
+    for cid in cids(words)? {
+        let block = if catalog.visible(cid.multihash()).map_err(failed)? { catalog.get_block(&cid).map_err(failed)? } else { None };
+        out.push(block.map_or_else(|| format!("missing\t{cid}"), |block| format!("{cid}\t{}", multibase::Base::Base64.encode(block.data()))));
+    }
+    Ok(out)
+}
+
+fn put(catalog: &Catalog, words: &[&str]) -> Result<Vec<String>, String> {
+    let failed = |e: Error| e.to_string();
+    let (pairs, rest) = words.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("put takes CIDs each followed by its block's data".into());
+    }
+    let mut blocks = Vec::with_capacity(pairs.len());
+    for [cid, data] in pairs {
+        let cid: Link = cid.parse().map_err(|_| format!("not a CID: {cid}"))?;
+        let data = multibase::Base::Base64.decode(data).map_err(|_| format!("not base64, the data of {cid}"))?;
+        let block = crate::block::Block::verify(cid.clone().into(), data.into_boxed_slice()).map_err(|_| format!("the data isn't {cid}'s"))?;
+        blocks.push((cid, block));
+    }
+    let size = blocks.iter().fold(0u64, |size, (_, block)| size.saturating_add(u64::try_from(block.data().len()).unwrap_or(u64::MAX)));
+    if catalog.room().map_err(failed)?.is_some_and(|room| size > room) {
+        return Err("there's no room here for that".into());
+    }
+    if catalog.quota_left().map_err(failed)?.is_some_and(|(_, left)| size > left) {
+        return Err("that's past the account's quota here".into());
+    }
+    for (cid, block) in &blocks {
+        catalog.put_block(block, cid.version()).map_err(failed)?;
+    }
+    Ok(vec![format!("kept\t{}", blocks.len())])
 }
 
 fn cids(words: &[&str]) -> Result<Vec<Link>, String> {
@@ -144,6 +201,39 @@ mod tests {
     use crate::block::Block;
     use crate::cid::{AnyCid, CidVersion, Cidv1Spec};
     use crate::testutil::Scratch;
+
+    /// One of the host's users puts blocks and gets them back through the
+    /// daemon, as their account: what they put is theirs to see, not
+    /// another account's, and only blocks matching their CIDs are taken,
+    /// within the quota.
+    #[test]
+    fn an_account_puts_and_gets_its_own_blocks() {
+        let scratch = Scratch::new("account-blocks");
+        let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+        let owner = (repo.uid(), repo.signer().expect("signer").clone());
+        repo.act_for(owner.0.wrapping_add(1), crate::keys::Key::generate().expect("key")).expect("act");
+        let block: Block = Block::hash(Cidv1Spec::default(), b"theirs"[..].into());
+        let cid = AnyCid::V1(block.cid().clone()).to_string();
+        let data = multibase::Base::Base64.encode(block.data());
+
+        assert_eq!(answer_local(&mut repo, &format!("get\t{cid}")), [format!("missing\t{cid}")]);
+        let wrong = multibase::Base::Base64.encode(b"not theirs");
+        assert!(answer_local(&mut repo, &format!("put\t{cid}\t{wrong}")).first().is_some_and(|line| line.starts_with("error: ")), "not its CID's");
+        assert!(answer_local(&mut repo, &format!("put\t{cid}")).first().is_some_and(|line| line.starts_with("error: ")), "no data");
+        assert_eq!(answer_local(&mut repo, &format!("put\t{cid}\t{data}")), ["kept\t1"]);
+        assert_eq!(answer_local(&mut repo, &format!("get\t{cid}")), [format!("{cid}\t{data}")]);
+        // What any account may ask is asked as before
+        assert_eq!(answer_local(&mut repo, &format!("keep\tadd\t{cid}")).len(), 1);
+
+        let big: Block = Block::hash(Cidv1Spec::default(), vec![7u8; 1000].into_boxed_slice());
+        repo.set_quota(Some(100));
+        let (big_cid, big_data) = (AnyCid::V1(big.cid().clone()).to_string(), multibase::Base::Base64.encode(big.data()));
+        assert!(answer_local(&mut repo, &format!("put\t{big_cid}\t{big_data}")).first().is_some_and(|line| line.contains("quota")));
+        repo.set_quota(None);
+
+        repo.act_for(owner.0, owner.1).expect("act");
+        assert_eq!(answer_local(&mut repo, &format!("get\t{cid}")), [format!("missing\t{cid}")], "another account's");
+    }
 
     #[test]
     fn an_account_says_and_sees_its_own() {

@@ -70,6 +70,8 @@ become. Add a line to the right index for each new note.
 - [modes-in-unixfs](decisions/modes-in-unixfs.md): accepted, built in 0.6.0: modes and mtimes kept on each committed file's root in UnixFS, not beside the DAG; owner rw always kept
 - [friends-hold-vaults-opaquely](decisions/friends-hold-vaults-opaquely.md): accepted, built in 0.6.1–0.6.2: unkept blocks aren't audited (`hk add --copies`); a friend's vault is opaque blobs its holder never audits; the owner fetches door writes
 - [rotation-re-signs-and-duplicity-voids](decisions/rotation-re-signs-and-duplicity-voids.md): accepted, built in 0.7.0: the new root re-signs what the old one signed up to its last sign; every root names the user, only the latest signs; two rotations from one event void each other
+- [groups-beyond-the-mesh](decisions/groups-beyond-the-mesh.md): proposed: named roles become groups, histories of grants of their own that can span meshes, with /group/invite and /group/disinvite
+- [owner-device-split-opt-in](decisions/owner-device-split-opt-in.md): accepted: the owner's own device key, apart from node.key, opt-in for existing repos by a command with the passphrase
 
 ## Lessons
 

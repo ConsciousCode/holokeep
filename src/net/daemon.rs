@@ -1299,12 +1299,12 @@ fn report(event: &Event) {
 fn as_account(node: &mut Node, dir: &Path, uid: u32, command: &str) -> Result<Vec<String>> {
     let home = node.catalog().uid();
     if uid == home {
-        return Ok(crate::account::answer(node.catalog_mut(), command));
+        return Ok(crate::account::answer_local(node.catalog_mut(), command));
     }
     let key = crate::keys::account_key(dir, uid)?;
     let back = crate::keys::account_key(dir, home)?;
     node.catalog_mut().act_for(uid, key)?;
-    let lines = crate::account::answer(node.catalog_mut(), command);
+    let lines = crate::account::answer_local(node.catalog_mut(), command);
     node.catalog_mut().act_for(home, back)?;
     Ok(lines)
 }

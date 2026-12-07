@@ -76,7 +76,9 @@ encryption, because nothing on the other side enforces anything.
 ### Clients and visitors
 
 - **Local clients.** With `hk node run --shared`, other users of the host computer send
-  requests to the daemon over its socket, as their own accounts.
+  requests to the daemon over its socket, as their own accounts, adding and reading as a
+  thin client does: their `hk` reads their files and passes the daemon blocks, so the
+  daemon reads only what they can (see [[Keys and Users#Accounts]]).
 - **Remote clients.** A device doesn't have to be a machine of the mesh. A **client** keeps
   its own repo as a cache, and connects to one member, on the port where that member listens
   for clients, without having the swarm key. It acts as its user and sees only what that user

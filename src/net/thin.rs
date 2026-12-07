@@ -533,16 +533,28 @@ impl crate::export::Fetch for Blocking {
     }
 }
 
-/// Where a thin client puts what it imports: pushed to its member a few
-/// megabytes at a time.
+/// What takes the blocks a client imports: its member, over the mesh, or
+/// a repo another of the host's users owns, through its daemon (see
+/// `crate::net::local`).
+pub trait Pushes {
+    fn push(&self, blocks: Vec<Block>) -> Result<()>;
+}
+
+impl Pushes for Blocking {
+    fn push(&self, blocks: Vec<Block>) -> Result<()> {
+        Self::push(self, blocks)
+    }
+}
+
+/// Where a client puts what it imports: pushed a few megabytes at a time.
 pub struct Sink<'a> {
-    client: &'a Blocking,
+    client: &'a dyn Pushes,
     pending: Vec<Block>,
     size: usize,
 }
 
 impl<'a> Sink<'a> {
-    pub const fn new(client: &'a Blocking) -> Self {
+    pub const fn new(client: &'a dyn Pushes) -> Self {
         Self { client, pending: Vec::new(), size: 0 }
     }
 
@@ -553,7 +565,11 @@ impl<'a> Sink<'a> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.size = 0;
-        self.client.push(std::mem::take(&mut self.pending)).map_err(io::Error::other)
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.client.push(pending).map_err(io::Error::other)
     }
 }
 
