@@ -130,6 +130,10 @@ listing() { sh_on "$1" "ls -1 '$2' | sort"; }
 
 same_listing() { [ "$(listing "$1" "$3")" = "$(listing "$2" "$3")" ]; }
 
+# Whether two nodes read the same at a path, both read again each time
+# it's asked, as `wait_for` asks
+same_content() { [ "$(sh_on "$1" "cat '$3'")" = "$(sh_on "$2" "cat '$3'")" ]; }
+
 holds() { [ "$(sh_on "$1" "cat '$2'")" = "$3" ]; }
 
 # --- Scenarios -----------------------------------------------------------
@@ -749,7 +753,7 @@ scenario_fork_merge() {
     wait_for "one to see two's change" sh_on one 'test -e /soup/wiki/only-two.md'
     wait_for "two to see one's change" sh_on two 'test -e /soup/wiki/only-one.md'
     wait_for "one and two to agree" same_listing one two /soup/wiki
-    wait_for "one and two to agree what it says" sh_on one "test \"\$(cat /soup/wiki/page.md)\" = \"$(sh_on two 'cat /soup/wiki/page.md')\""
+    wait_for "one and two to agree what it says" same_content one two /soup/wiki/page.md
     listing one /soup/wiki | grep -q '^page (conflict ......)\.md$' \
         || fail "no conflict beside page.md: $(listing one /soup/wiki | tr '\n' ' ')"
 }

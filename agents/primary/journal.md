@@ -205,3 +205,16 @@ passed since. None was this change's, and all were real: state one
 scenario leaves is the next one's input. A fourth, the client ticket
 missing the first event, was mine, and only `client` caught it. Naming scenarios saves ten minutes and skips exactly
 this; the whole suite before a commit that adds steps.
+
+## 2026-12-06, late
+
+Two flakes today, and both turned out to be real bugs, though only one
+was in hk. `lost` was the mesh doing what it was told with a block nobody
+had told it about yet. `fork_merge` was a `$(…)` that ran once. I guessed
+twice on that one before logging; the trace answered in one run. I keep
+relearning it.
+
+The friend's vault turned out nicer than either option I offered. A
+holder that only holds and answers is the right shape for a guest's
+hoard. And 357 GB of build cache starving the user's real node is a
+dragon sitting on the wrong pile.

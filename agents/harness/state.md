@@ -79,10 +79,12 @@ git and in the watch.
   - The daemon dropped a SIGINT that came while it was busy (0.6.1):
     `ctrl_c()` was made afresh each time round its loop. No guard but the
     mesh scenarios stopping nodes.
-  - `fork_merge` failed once (2026-12-06), "one and two to agree what it
-    says": both agreed minutes later, two heads and no churn, so two's
-    mount took over 60 s to come into step after reconnecting. Not hunted
-    yet; suspect the wiki's commit pace after earlier scenarios.
+  - `fork_merge` (2026-12-06): found, the test's own. Its last wait read
+    two's page once, as `$(…)` in `wait_for`'s arguments; read in the
+    second two was letting go of its work directory, it was compared
+    against for 60 s. `same_content` reads both each try; 12 of 12 passed.
+    Merging after a network change takes ~40 s: a dead connection is
+    only noticed by a failed ping (10 s, 10 s to answer).
   - 0.5.7 (2026-12-06): overlay commits read only new or changed work
     files; what a mount left is committed as the next serves, not in
     FUSE init (theseus hung ~1 h per restart on 58 GB of work files);

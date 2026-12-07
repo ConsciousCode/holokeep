@@ -101,6 +101,7 @@ become. Add a line to the right index for each new note.
 - [holders-left-unwalked](lessons/holders-left-unwalked.md): most anchors had no reach after the user was named, so what members sent became unreadable; a daily guard walks them
 - [a-question-on-an-unchecked-premise](lessons/a-question-on-an-unchecked-premise.md): asked the user to choose how to keep mode and mtime through the shard/work split, though the mount never showed them
 - [wiki-pages-gone-after-a-fold](lessons/wiki-pages-gone-after-a-fold.md): six wiki pages dropped by the first commit after ender restarted on 0.5.9; restored; cause open, gone marks now logged with who asked
+- [a-wait-read-its-answer-once](lessons/a-wait-read-its-answer-once.md): fork_merge's flake, a `$(…)` in a wait's arguments read once; guard `same_content`
 
 ## Episodes
 
