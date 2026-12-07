@@ -252,7 +252,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 20;
+pub const SCHEMA: i64 = 21;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -606,6 +606,19 @@ impl Mount {
             ..crate::import::Importer::default()
         }
     }
+}
+
+/// What a rotation of the user's root seals its keys with, and how much of
+/// the old root's say it signs again: see `Catalog::rotate_root`.
+#[derive(Clone, Copy)]
+pub struct Rotation<'a> {
+    /// The passphrase the new root's sealed with
+    pub passphrase: &'a [u8],
+    /// The recovery code the key to succeed it is sealed with
+    pub code: &'a [u8],
+    pub cost: crate::keys::Cost,
+    /// The old root's last signs to trust, one for each fork of its chain
+    pub cutoffs: &'a [Link],
 }
 
 /// A claim a device signed, as `Catalog::signed_in` tells it.
@@ -1240,6 +1253,45 @@ impl Catalog {
         Ok(named)
     }
 
+    /// Rotate the user's root key to the key their latest root event
+    /// committed to, `next`, opened with the recovery code. In one sign by
+    /// the new root, a rotation claim, committing to a new key sealed under
+    /// a new code, and every claim but signs the old root signed in its
+    /// chains up to `cutoffs`, so what it said counts still and what it
+    /// signs later doesn't (see `root_chain`). The new root's sealed with
+    /// the passphrase; the old root's seals and the spent next key's are
+    /// kept no more. Returns the new root's ID.
+    pub fn rotate_root(&self, old: &crate::keys::Key, next: &crate::keys::Key, keys: Rotation<'_>) -> Result<Link> {
+        let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
+        let user = self.user()?.ok_or_else(|| Error::User("this repo has no user".into()))?;
+        if claims.signing_root(&user)?.as_ref() != Some(&old.id()) {
+            return Err(Error::User("the user isn't named by a first event with that key as their root: `hk device recovery` names them so".into()));
+        }
+        let (event, committed) = claims.latest_event(&user)?.ok_or(Error::NoClaims)?;
+        if crate::keys::hidden(&next.id()).as_ref() != Some(&committed) {
+            return Err(Error::User("that's not the key the root committed to".into()));
+        }
+        let spent = self.next_seals()?;
+        let old_seals = self.seals()?;
+        let then = crate::keys::Key::generate()?;
+        let hidden = crate::keys::hidden(&then.id()).ok_or(Error::NoClaims)?;
+        let block = crate::keys::Sealed::seal_hidden(&then, crate::keys::NEXT, keys.code, keys.cost)?.block();
+        self.put_block(&block, CidVersion::V1)?;
+        self.keep(&crate::cid::AnyCid::V1(block.cid().clone()))?;
+        let rotate = Claim::Rotate(crate::claim::Rotate::new(event, next.id(), hidden).ok_or(Error::NoClaims)?);
+        self.put_block(&rotate.block(), CidVersion::V1)?;
+        let again = claims.signed_in_chains(&old.id(), keys.cutoffs)?;
+        self.sign_with(next, std::iter::once(rotate.cid()).chain(again))?;
+        let new = self.seal(next, keys.passphrase, keys.cost)?;
+        // Every keep of each, counting or not, so none counts again
+        for (cid, _) in old_seals.iter().chain(&spent).filter(|(cid, _)| *cid != new) {
+            for keep in claims.keeps_of(cid.multihash())? {
+                self.put_claim(&Claim::Tomb(Tomb::new([keep]).ok_or(Error::NoClaims)?))?;
+            }
+        }
+        Ok(next.id())
+    }
+
     /// Have each account here whose user is a root key take up the name of
     /// the user its first event names, if exactly one does: as on the
     /// user's other machines, once they've heard of it. Two first events
@@ -1294,32 +1346,33 @@ impl Catalog {
         Ok(new)
     }
 
-    /// The user's root key, sealed, wherever it's here, by CID: but for
-    /// seals retired by a change of passphrase (see `change_passphrase`).
+    /// The user's root key, the one that signs now, sealed, wherever it's
+    /// here, by CID: but for seals retired by a change of passphrase (see
+    /// `change_passphrase`).
     pub fn seals(&self) -> Result<Vec<(Link, crate::keys::Sealed)>> {
         let Some(user) = self.user()? else {
             return Ok(Vec::new());
         };
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
         let mut found = Vec::new();
-        for root in claims.roots_of(&user)? {
-            for source in self.backrefs(root.multihash())? {
-                if let Some(cid) = self.cid_of(source.as_ref())?
-                    && let Some(block) = self.get_block(&cid)?
-                    && let Some(sealed) = crate::keys::Sealed::parse(block.data())
-                    && *sealed.key() == root
-                    && sealed.what().is_none()
-                    && !claims.retired(cid.multihash())?
-                {
-                    found.push((cid, sealed));
-                }
+        // The root that signs now: a root rotated away from opens nothing
+        let root = claims.signing_root(&user)?.unwrap_or(user);
+        for source in self.backrefs(root.multihash())? {
+            if let Some(cid) = self.cid_of(source.as_ref())?
+                && let Some(block) = self.get_block(&cid)?
+                && let Some(sealed) = crate::keys::Sealed::parse(block.data())
+                && *sealed.key() == root
+                && sealed.what().is_none()
+                && !claims.retired(cid.multihash())?
+            {
+                found.push((cid, sealed));
             }
         }
         Ok(found)
     }
 
-    /// The keys the user's root speaks through: the user itself, if it's a
-    /// key, and the key their first event names, if they're named by one.
+    /// The keys that name the user: the user itself, if it's a key, and
+    /// every root key they've had, if they're named by a first event.
     pub fn root_keys(&self) -> Result<Vec<Link>> {
         let Some(user) = self.user()? else {
             return Ok(Vec::new());
@@ -1335,12 +1388,24 @@ impl Catalog {
         self.claims.as_ref().ok_or(Error::NoClaims)?.first_event(&user)
     }
 
-    /// The key the user's first event committed to as the next root, sealed
-    /// with the recovery code, wherever it's here, by CID.
+    /// The root the user signs with now and the hidden name of the key it's
+    /// committed to succeed it, if they're named by a first event: from
+    /// their latest root event, the first or a rotation.
+    pub fn latest_root(&self) -> Result<Option<(Link, Link)>> {
+        let (Some(user), Some(claims)) = (self.user()?, self.claims.as_ref()) else {
+            return Ok(None);
+        };
+        let (Some(root), Some((_, next))) = (claims.signing_root(&user)?, claims.latest_event(&user)?) else {
+            return Ok(None);
+        };
+        Ok(Some((root, next)))
+    }
+
+    /// The key the user's latest root event committed to as the next root,
+    /// sealed with the recovery code, wherever it's here, by CID.
     pub fn next_seals(&self) -> Result<Vec<(Link, crate::keys::Sealed)>> {
         let mut found = Vec::new();
-        if let Some(first) = self.first()? {
-            let key = first.next().clone();
+        if let Some((_, key)) = self.latest_root()? {
             for source in self.backrefs(key.multihash())? {
                 if let Some(cid) = self.cid_of(source.as_ref())?
                     && let Some(block) = self.get_block(&cid)?
@@ -1403,10 +1468,24 @@ impl Catalog {
         if seals.is_empty() {
             return Err(Error::User("there's no sealed root key here: import one, from `hk dag export --sealed-root`".into()));
         }
-        let root = seals.iter()
-            .find_map(|sealed| sealed.open(passphrase))
-            .ok_or_else(|| Error::User("that's not the passphrase of any root key here".into()))?;
-        let user = self.speaks_for(&root)?;
+        let opened: Vec<crate::keys::Key> = seals.iter().filter_map(|sealed| sealed.open(passphrase)).collect();
+        if opened.is_empty() {
+            return Err(Error::User("that's not the passphrase of any root key here".into()));
+        }
+        // A root rotated away from signs nothing: the one that signs now
+        let mut signing = None;
+        for root in opened {
+            let user = self.speaks_for(&root)?;
+            let rotated = match &self.claims {
+                Some(claims) => claims.signing_root(&user)?.is_some_and(|signs| signs != root.id()),
+                None => false,
+            };
+            if !rotated {
+                signing = Some((root, user));
+                break;
+            }
+        }
+        let (root, user) = signing.ok_or_else(|| Error::User("that passphrase opens only root keys the user has rotated away from".into()))?;
         if self.user()?.is_some_and(|had| had != user) {
             return Err(Error::User("this repo has another user".into()));
         }

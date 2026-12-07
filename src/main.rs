@@ -1032,6 +1032,24 @@ enum DeviceCommand {
         #[arg(long)]
         check: bool,
     },
+    /// Rotate the user's root key to the key it committed to, opened with
+    /// the recovery code (or `HK_RECOVERY_CODE`) and the passphrase: the
+    /// new root signs again what the old one signed, up to its last sign
+    /// here, so it counts still, and what the old root signs after doesn't.
+    /// It commits in turn to a new key, under a new recovery code, printed
+    /// once. The user keeps their name, and every root they've had still
+    /// names them. Once for each commitment: two rotations from the same
+    /// event, both signed by the key committed to, void each other
+    Rotate {
+        /// The old root's last signs to trust, one for each fork of its
+        /// chain: needed if it forks, a copy of the old root having signed
+        #[arg(long)]
+        until: Vec<Link>,
+        /// Seal the new root with a new passphrase, asked for, or from
+        /// `HK_NEW_PASSPHRASE`, instead of the old one
+        #[arg(long)]
+        new_passphrase: bool,
+    },
     /// Give devices, with the user's passphrase, what only the user's root
     /// key may give them in the user's name: /serve/shell, a shell on the
     /// user's machines, or /serve, every such service. A device holds none
@@ -3250,9 +3268,9 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::List => {
             let user = repo.user()?.context("this repo has no user: it makes one when it invites a node to its mesh")?;
             let sealed = if repo.seals()?.is_empty() { "\tno sealed root here" } else { "" };
-            let named = repo.first()?.map_or_else(
+            let named = repo.latest_root()?.map_or_else(
                 || "\tnamed by its root key".to_owned(),
-                |first| format!("\troot {}\tnext {}", first.root().map(keys::peer_id).unwrap_or_default(), first.next()),
+                |(root, next)| format!("\troot {}\tnext {next}", keys::peer_id(&root)),
             );
             out!("user\t{}{sealed}{named}", keys::peer_id(&user));
             let me = repo.signer().map(Key::id);
@@ -3302,6 +3320,7 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::Revoke { peer, until, dry_run, yes } => revoke_device(dir, &repo, &peer, &until, dry_run, yes)?,
         DeviceCommand::Passphrase => change_passphrase(dir, &mut repo)?,
         DeviceCommand::Recovery { check } => recovery(dir, &mut repo, check)?,
+        DeviceCommand::Rotate { until, new_passphrase } => rotate(dir, &mut repo, until, new_passphrase)?,
     }
     Ok(())
 }
@@ -3311,12 +3330,8 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
 fn recovery(dir: &Path, repo: &mut Catalog, check: bool) -> anyhow::Result<()> {
     use holokeep::keys::{self, Cost};
     if check {
-        let code = match std::env::var("HK_RECOVERY_CODE") {
-            Ok(code) => zeroize::Zeroizing::new(code),
-            Err(_) => zeroize::Zeroizing::new(rpassword::prompt_password("recovery code: ")?),
-        };
         // Not saying which key, which stays hidden till it's used
-        repo.next_key(keys::recovery_secret(&code).as_bytes())?;
+        repo.next_key(keys::recovery_secret(&recovery_code()?).as_bytes())?;
         out!("opens");
         return Ok(());
     }
@@ -3331,12 +3346,17 @@ fn recovery(dir: &Path, repo: &mut Catalog, check: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Change the user's passphrase: see `DeviceCommand::Passphrase`.
-fn change_passphrase(dir: &Path, repo: &mut Catalog) -> anyhow::Result<()> {
-    use holokeep::keys::Cost;
-    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no sealed root key for its user");
-    let old = passphrase(false)?;
-    let root = repo.root(old.as_bytes())?;
+/// The recovery code: `HK_RECOVERY_CODE` if it's set, otherwise asked for.
+fn recovery_code() -> anyhow::Result<zeroize::Zeroizing<String>> {
+    Ok(match std::env::var("HK_RECOVERY_CODE") {
+        Ok(code) => zeroize::Zeroizing::new(code),
+        Err(_) => zeroize::Zeroizing::new(rpassword::prompt_password("recovery code: ")?),
+    })
+}
+
+/// A new passphrase for the user's root key, other than `old`:
+/// `HK_NEW_PASSPHRASE` if it's set, otherwise asked for twice.
+fn new_passphrase(old: &str) -> anyhow::Result<zeroize::Zeroizing<String>> {
     let new: zeroize::Zeroizing<String> = if let Ok(new) = std::env::var("HK_NEW_PASSPHRASE") {
         new.into()
     } else {
@@ -3347,15 +3367,62 @@ fn change_passphrase(dir: &Path, repo: &mut Catalog) -> anyhow::Result<()> {
     };
     anyhow::ensure!(!new.is_empty(), "the passphrase can't be empty");
     anyhow::ensure!(*new != *old, "that's the passphrase already");
-    repo.batch(|repo| repo.change_passphrase(&root, new.as_bytes(), Cost::RECOMMENDED))?;
-    eprintln!("sealed the root key with the new passphrase; the old one opens nothing here, nor on the other machines once they hear");
-    if holokeep::vault::reseal(repo, dir, new.as_bytes(), Cost::RECOMMENDED)? {
+    Ok(new)
+}
+
+/// Seal again, with the passphrase, what holds the user's root key sealed
+/// besides the repo: the vault, for friends holding it, and this
+/// machine's superblocks.
+fn reseal_beyond(dir: &Path, repo: &mut Catalog, passphrase: &str) -> anyhow::Result<()> {
+    use holokeep::keys::Cost;
+    if holokeep::vault::reseal(repo, dir, passphrase.as_bytes(), Cost::RECOMMENDED)? {
         eprintln!("sealed the vault again, for friends holding it");
     }
-    for path in write_superblocks_with(dir, repo, &[], &new)? {
+    for path in write_superblocks_with(dir, repo, &[], passphrase)? {
         eprintln!("wrote {} again", path.display());
     }
+    Ok(())
+}
+
+/// Change the user's passphrase: see `DeviceCommand::Passphrase`.
+fn change_passphrase(dir: &Path, repo: &mut Catalog) -> anyhow::Result<()> {
+    use holokeep::keys::Cost;
+    anyhow::ensure!(!repo.seals()?.is_empty(), "this repo has no sealed root key for its user");
+    let old = passphrase(false)?;
+    let root = repo.root(old.as_bytes())?;
+    let new = new_passphrase(&old)?;
+    repo.batch(|repo| repo.change_passphrase(&root, new.as_bytes(), Cost::RECOMMENDED))?;
+    eprintln!("sealed the root key with the new passphrase; the old one opens nothing here, nor on the other machines once they hear");
+    reseal_beyond(dir, repo, &new)?;
     eprintln!("copies taken already still open with the old passphrase: on each other machine with volumes, `hk volume seal` writes its superblocks again");
+    Ok(())
+}
+
+/// Rotate the user's root key: see `DeviceCommand::Rotate`.
+fn rotate(dir: &Path, repo: &mut Catalog, until: Vec<Link>, change: bool) -> anyhow::Result<()> {
+    use holokeep::keys::{self, Cost};
+    let (signing, _) = repo.latest_root()?.context("the user isn't named by a first event, so there's no key to rotate to: `hk device recovery` names them so")?;
+    let claims = repo.claims().context("this repo keeps no claims")?;
+    let cutoffs = if until.is_empty() {
+        let heads = claims.sign_heads(&signing)?;
+        anyhow::ensure!(heads.len() <= 1, "the old root's chain of signs forks, a copy of it having signed: --until each sign to trust, of these, one for each fork ({})", heads.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "));
+        heads
+    } else {
+        until
+    };
+    let old_passphrase = passphrase(false)?;
+    let old = repo.root(old_passphrase.as_bytes())?;
+    let next = repo.next_key(keys::recovery_secret(&recovery_code()?).as_bytes())?;
+    let passphrase = if change { new_passphrase(&old_passphrase)? } else { old_passphrase };
+    let code = keys::recovery_code()?;
+    let secret = keys::recovery_secret(&code);
+    let rotation = holokeep::store::Rotation { passphrase: passphrase.as_bytes(), code: secret.as_bytes(), cost: Cost::RECOMMENDED, cutoffs: &cutoffs };
+    let root = repo.batch(|repo| repo.rotate_root(&old, &next, rotation))?;
+    eprintln!("rotated the user's root to {}, which signs again what the old root signed; what the old root signs from now on counts nowhere, once the other machines hear", keys::peer_id(&root));
+    reseal_beyond(dir, repo, &passphrase)?;
+    eprintln!("committed the new root to a key to succeed it, sealed under this recovery code:");
+    out!("{}", *code);
+    eprintln!("write it down and keep it off these machines, in place of the old one, which opens nothing now: it's shown this once");
     Ok(())
 }
 

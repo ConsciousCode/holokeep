@@ -152,6 +152,17 @@ git and in the watch.
     each machine taking the name up as it hears. Root keys stand for
     their user, so nothing moved. The user ran `hk device recovery` on
     ender on 2026-12-05. Next: rotation.
+    The user's order from here (2026-12-06): "root rotation,
+    devices/named roles, then move user utilities up to after that":
+    rotating the root key, devices apart from machines and named roles,
+    then adding files and reading as another account through the daemon,
+    then shared anchors.
+    Rotation is built (0.7.0, SCHEMA 21,
+    [[rotation-re-signs-and-duplicity-voids]]): `hk device rotate` takes
+    the passphrase and recovery code, signs a `rotate` claim and the old
+    root's say again with the new root in one sign, and prints a new
+    code. The `root_chain` view works out each user's root events.
+    Next: devices apart from machines, and named roles.
     The mount takes hard links (0.5.1, [[hard-links-are-second-names]]):
     a second name in the same anchor, by block or copy, writes not
     shared. Anything moves between anchors as a rename (0.5.2 mount

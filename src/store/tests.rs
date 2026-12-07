@@ -2874,6 +2874,99 @@ fn a_user_named_by_their_root_key_is_named_by_a_first_event_once() {
     assert_eq!(claims.user_of_root(&copied.id()).expect("user"), None, "it stands for neither");
 }
 
+/// A rotation makes the key the root committed to the user's root: the
+/// new root signs again what the old one signed, so devices it certified
+/// and the mesh it founded stand, and the user keeps their name; what the
+/// old root signs after counts nowhere, though it still names the user.
+#[test]
+fn a_rotation_hands_the_root_to_the_key_committed_to() {
+    use crate::keys::Cost;
+    let scratch = Scratch::new("rotate");
+    let repo = Catalog::open_repo(scratch.path()).expect("open");
+    let device = repo.signer().expect("signer").id();
+    let (old, code) = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    let user = repo.user().expect("user").expect("a user");
+    let genesis = repo.found_grants(&old).expect("grants");
+    let laptop = crate::keys::Key::generate().expect("key");
+    repo.certify(&old, &laptop.id()).expect("certify");
+    let claims = repo.claims().expect("claims");
+    let next = repo.next_key(crate::keys::recovery_secret(&code).as_bytes()).expect("next");
+    let cutoffs = claims.sign_heads(&old.id()).expect("heads");
+    assert_eq!(cutoffs.len(), 1);
+    let rotation = |code: &'static [u8], cutoffs| Rotation { passphrase: b"correct horse", code, cost: Cost::NONE, cutoffs };
+
+    // Not by a key it wasn't committed to, nor from a root it isn't
+    let stranger = crate::keys::Key::generate().expect("key");
+    assert!(repo.rotate_root(&old, &stranger, rotation(b"new code", &cutoffs)).is_err(), "not committed to");
+    assert!(repo.rotate_root(&stranger, &next, rotation(b"new code", &cutoffs)).is_err(), "not the root");
+
+    let new = repo.rotate_root(&old, &next, rotation(b"new code", &cutoffs)).expect("rotate");
+    assert_eq!(new, next.id());
+    assert_eq!(repo.user().expect("user"), Some(user.clone()), "named as before");
+    assert_eq!(claims.signing_root(&user).expect("root"), Some(new.clone()));
+    assert_eq!(repo.root_keys().expect("roots"), { let mut both = vec![old.id(), new.clone()]; both.sort_by_key(Link::to_bytes); both });
+    for key in [&old.id(), &new] {
+        assert_eq!(claims.user_of_root(key).expect("user"), Some(user.clone()), "every root names the user");
+    }
+    assert!(claims.authorizes(&user, &new).expect("new") && !claims.authorizes(&user, &old.id()).expect("old"));
+    for certified in [&device, &laptop.id()] {
+        assert!(claims.authorizes(&user, certified).expect("device"), "certified by the old root, signed again");
+    }
+    let state = repo.grant_state(&genesis).expect("state").expect("a mesh");
+    assert_eq!(state.founder(), &user);
+    // Sealed anew with the passphrase; the old seal and the spent code open
+    // nothing, the new code the key to succeed it
+    assert_eq!(repo.root(b"correct horse").expect("root").id(), new);
+    assert_eq!(repo.seals().expect("seals").len(), 1);
+    assert!(repo.next_key(crate::keys::recovery_secret(&code).as_bytes()).is_err(), "spent");
+    let then = repo.next_key(b"new code").expect("the new commitment");
+    assert_eq!(repo.latest_root().expect("latest").map(|(_, next)| next), crate::keys::hidden(&then.id()));
+
+    // What the old root signs now counts nowhere
+    let late = crate::keys::Key::generate().expect("key");
+    repo.certify(&old, &late.id()).expect("certify");
+    assert!(!claims.authorizes(&user, &late.id()).expect("late"), "the old root signs nothing now");
+    repo.certify(&next, &late.id()).expect("certify");
+    assert!(claims.authorizes(&user, &late.id()).expect("late"), "the new root does");
+    // A restore takes the new root, though the old seal's here too and
+    // opens with the same passphrase
+    assert_eq!(repo.restore_user(b"correct horse").expect("restore"), user);
+    assert!(claims.authorizes(&user, &device).expect("device"));
+}
+
+/// Two rotations from the same event, both signed by the key committed
+/// to, are a copy of it at work: neither counts, and the root stays.
+#[test]
+fn two_rotations_from_one_event_void_each_other() {
+    use crate::keys::Cost;
+    let scratch = Scratch::new("rotate-twice");
+    let repo = Catalog::open_repo(scratch.path()).expect("open");
+    let (old, code) = repo.found_user(b"correct horse", Cost::NONE).expect("found");
+    let user = repo.user().expect("user").expect("a user");
+    let claims = repo.claims().expect("claims");
+    let next = repo.next_key(crate::keys::recovery_secret(&code).as_bytes()).expect("next");
+    let (event, _) = claims.latest_event(&user).expect("latest").expect("an event");
+    let rotate = || {
+        let then = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
+        let rotate = Claim::Rotate(crate::claim::Rotate::new(event.clone(), next.id(), then).expect("rotate"));
+        repo.put_block(&rotate.block(), CidVersion::V1).expect("put");
+        rotate.cid()
+    };
+    // Signed by a key it doesn't commit to, a rotation's nothing
+    let stranger = crate::keys::Key::generate().expect("key");
+    let forged = Claim::Rotate(crate::claim::Rotate::new(event.clone(), stranger.id(), crate::keys::hidden(&stranger.id()).expect("hidden")).expect("rotate"));
+    repo.put_block(&forged.block(), CidVersion::V1).expect("put");
+    sign(&repo, &stranger, &forged.cid());
+    assert_eq!(claims.signing_root(&user).expect("root"), Some(old.id()), "not committed to");
+    let first = rotate();
+    sign(&repo, &next, &first);
+    assert_eq!(claims.signing_root(&user).expect("root"), Some(next.id()), "one counts");
+    let second = rotate();
+    sign(&repo, &next, &second);
+    assert_eq!(claims.signing_root(&user).expect("root"), Some(old.id()), "two void each other");
+    assert!(claims.authorizes(&user, &old.id()).expect("old") && !claims.authorizes(&user, &next.id()).expect("next"));
+}
+
 #[test]
 fn a_root_anchor_is_the_devices_then_the_users_naming_the_same() {
     let scratch = Scratch::new("root-anchor");
@@ -3481,20 +3574,27 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
-/// still opens, upgraded in place, with all it had.
-/// A repo an older build made can hold a user's first event now.
+/// A repo an older build made can hold a user's first event now, and a
+/// rotation of their root.
 fn holds_a_first_event_now(repo: &Catalog, name: &str) {
-    let root = crate::keys::Key::generate().expect("key");
-    let first = crate::claim::User::new(root.id(), crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden")).expect("user");
+    let (root, next) = (crate::keys::Key::generate().expect("key"), crate::keys::Key::generate().expect("key"));
+    let first = crate::claim::User::new(root.id(), crate::keys::hidden(&next.id()).expect("hidden")).expect("user");
     let claim = Claim::User(first.clone());
     repo.put_block(&claim.block(), CidVersion::V1).expect("put");
     sign(repo, &root, &claim.cid());
     let claims = repo.claims().expect("claims");
     assert_eq!(claims.firsts(&root.id()).expect("firsts"), vec![first.clone()], "{name}");
     assert_eq!(claims.roots_of(&first.name()).expect("roots"), vec![root.id()], "{name}");
+    let then = crate::keys::hidden(&crate::keys::Key::generate().expect("key").id()).expect("hidden");
+    let rotate = Claim::Rotate(crate::claim::Rotate::new(first.name(), next.id(), then).expect("rotate"));
+    repo.put_block(&rotate.block(), CidVersion::V1).expect("put");
+    sign(repo, &next, &rotate.cid());
+    assert_eq!(claims.signing_root(&first.name()).expect("root"), Some(next.id()), "{name}");
+    assert_eq!(claims.user_of_root(&root.id()).expect("user"), Some(first.name()), "{name}: the old root names them still");
 }
 
+/// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
+/// still opens, upgraded in place, with all it had.
 #[test]
 fn repos_earlier_builds_made_still_open() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");

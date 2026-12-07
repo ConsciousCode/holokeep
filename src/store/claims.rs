@@ -221,13 +221,35 @@ const AUTH_TABLES: &str = "
          -- counts only for a user one of whose keys signs it.
          CREATE VIEW IF NOT EXISTS users (key) AS
              SELECT DISTINCT coalesce(user, device) FROM accounts WHERE coalesce(user, device) IS NOT NULL;
-         -- The key each user named by a first event speaks through, as the
-         -- user claim says, which that key signs (see `claim::User`): the
-         -- claim's multihash is the user's name's.
+         -- The root events that count, each with the user it's of: a first
+         -- event, signed by the key it names, whose multihash is the user's
+         -- name's (see `claim::User`); and each rotation after an event that
+         -- counts, signed by the key that event committed to, unless another
+         -- rotation after it is signed by that key too (see `claim::Rotate`).
+         CREATE VIEW IF NOT EXISTS root_chain (user, event, prior, key) AS
+             WITH RECURSIVE chain (user, event, prior, key, next) AS (
+                 SELECT c.claim, c.claim, NULL, e.key, e.next FROM root_events e JOIN claims c ON c.id = e.id
+                 WHERE e.prior IS NULL AND EXISTS (
+                     SELECT 1 FROM claim_targets st JOIN sign_claims sg ON sg.id = st.claim WHERE st.target = c.claim AND sg.by = e.key)
+                 UNION
+                 SELECT ch.user, c.claim, ch.event, e.key, e.next FROM chain ch
+                 JOIN root_events e ON e.prior = ch.event AND e.hidden = ch.next JOIN claims c ON c.id = e.id
+                 WHERE EXISTS (
+                     SELECT 1 FROM claim_targets st JOIN sign_claims sg ON sg.id = st.claim WHERE st.target = c.claim AND sg.by = e.key)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM root_events e2 JOIN claims c2 ON c2.id = e2.id
+                     WHERE e2.prior = ch.event AND e2.hidden = ch.next AND e2.id != e.id AND EXISTS (
+                         SELECT 1 FROM claim_targets st JOIN sign_claims sg ON sg.id = st.claim WHERE st.target = c2.claim AND sg.by = e2.key))
+             )
+             SELECT user, event, prior, key FROM chain;
+         -- Every root key each user named by a first event has had: each
+         -- names them, wherever a key's named.
+         CREATE VIEW IF NOT EXISTS user_keys (user, key) AS
+             SELECT DISTINCT user, key FROM root_chain;
+         -- The root key each such user signs with now: the latest, which no
+         -- rotation that counts follows.
          CREATE VIEW IF NOT EXISTS user_roots (user, key) AS
-             SELECT c.claim, t.target FROM claims c JOIN claim_targets t ON t.claim = c.id JOIN claim_keys ck ON ck.claim = c.id
-             WHERE c.kind = 'user' AND EXISTS (
-                 SELECT 1 FROM claim_targets st JOIN sign_claims sg ON sg.id = st.claim WHERE st.target = ck.key AND sg.by = t.target);
+             SELECT r.user, r.key FROM root_chain r WHERE NOT EXISTS (SELECT 1 FROM root_chain s WHERE s.prior = r.event);
          -- The keys each user has authorized, kept up to date as
          -- certificates and revocations arrive.
          CREATE TABLE IF NOT EXISTS authorized (
@@ -376,7 +398,7 @@ const SCHEMA: &str =
          CREATE TABLE IF NOT EXISTS claims (
              id INTEGER PRIMARY KEY,
              claim INTEGER UNIQUE REFERENCES multihashes (id),
-             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user'))
+             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate'))
          );
          -- Every claim's targets, which every type has.
          CREATE TABLE IF NOT EXISTS claim_targets (
@@ -427,11 +449,23 @@ const SCHEMA: &str =
          );
          -- A grant, as its canonical bytes: they're read only to work out
          -- who holds what in a mesh, all at once.
-         -- User claims, whole: a user's first event.
+         -- A user's root events, whole: their first, a user claim, and
+         -- rotations of their root key.
          CREATE TABLE IF NOT EXISTS user_claims (
              id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
              data BLOB NOT NULL
          );
+         -- The same, by multihash, as SQL can't work it out: the event a
+         -- rotation follows, none for a first; the key it makes root, that
+         -- key's hidden name, and the hidden name it commits to succeed it.
+         CREATE TABLE IF NOT EXISTS root_events (
+             id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
+             prior INTEGER REFERENCES multihashes (id),
+             key INTEGER NOT NULL REFERENCES multihashes (id),
+             hidden INTEGER NOT NULL REFERENCES multihashes (id),
+             next INTEGER NOT NULL REFERENCES multihashes (id)
+         );
+         CREATE INDEX IF NOT EXISTS root_events_prior ON root_events (prior);
          CREATE TABLE IF NOT EXISTS grant_claims (
              id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
              data BLOB NOT NULL
@@ -629,6 +663,10 @@ impl ClaimStore {
         if !db.conn().prepare("SELECT 1 FROM pragma_table_info('authorized') WHERE name = 'user'")?.exists([])? {
             db.conn().execute_batch("DROP TABLE IF EXISTS authorized")?;
         }
+        // From before rotations: a user's root was their first event's key
+        if !db.conn().prepare("SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'root_chain'")?.exists([])? {
+            db.conn().execute_batch("DROP VIEW IF EXISTS user_roots")?;
+        }
         db.conn().execute_batch(AUTH_TABLES)?;
         if let Some(user) = single {
             db.conn().execute(
@@ -657,6 +695,7 @@ impl ClaimStore {
         widen_kinds(&db)?;
         let store = Self { db, acting, viewing, catalog: std::cell::Cell::new(false) };
         store.key_claims()?;
+        store.event_rows()?;
         // Stale, as another build or a crash can leave it: whatever was
         // walked while it was so is walked again with it
         if !store.authorized_current()? {
@@ -687,19 +726,50 @@ impl ClaimStore {
         Ok(())
     }
 
+    /// Give every root event its row in `root_events`, for first events put
+    /// before there was the table.
+    fn event_rows(&self) -> Result<()> {
+        let rows: Vec<(Id, Vec<u8>)> = self.db.conn()
+            .prepare_cached("SELECT id, data FROM user_claims WHERE id NOT IN (SELECT id FROM root_events)")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, data) in rows {
+            if let Some(claim) = Claim::parse(&data) {
+                self.root_event(id, &claim)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A root event's row in `root_events`, if it's one (see `root_chain`).
+    fn root_event(&self, id: Id, claim: &Claim) -> Result<()> {
+        let (prior, key, next) = match claim {
+            Claim::User(user) => (None, user.root(), user.next()),
+            Claim::Rotate(rotate) => (rotate.prior(), Some(rotate.key()), rotate.next()),
+            _ => return Ok(()),
+        };
+        let (Some(key), Some(hidden)) = (key, key.and_then(crate::keys::hidden)) else {
+            return Ok(());
+        };
+        let prior = prior.map(|prior| self.db.intern(prior.multihash())).transpose()?;
+        self.db.conn()
+            .prepare_cached("INSERT OR IGNORE INTO root_events (id, prior, key, hidden, next) VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![id, prior, self.db.intern(key.multihash())?, self.db.intern(hidden.multihash())?, self.db.intern(next.multihash())?])?;
+        Ok(())
+    }
+
     /// Whether a claim coming might change the keys users have authorized:
     /// see `AUTHORIZED`. That's a certificate, which may be signed already; a
     /// tomb of one; or a user's signature, of either. A device's signature,
     /// which most are, says nothing about who's authorized.
     fn changes_who_is_authorized(&self, claim: &Claim) -> Result<bool> {
         Ok(match claim {
-            Claim::Device(_) | Claim::User(_) => true,
-            // A root's, which may sign a user claim too
+            Claim::Device(_) | Claim::User(_) | Claim::Rotate(_) => true,
+            // A root's, which may sign a root event too
             Claim::Sign(sign) => self.db.conn()
                 .prepare_cached(
                     "SELECT 1 FROM multihashes m WHERE m.multihash = ?1
-                     AND (m.id IN (SELECT key FROM users) OR m.id IN (SELECT key FROM mesh_users)
-                         OR m.id IN (SELECT t.target FROM claims c JOIN claim_targets t ON t.claim = c.id WHERE c.kind = 'user'))",
+                     AND (m.id IN (SELECT key FROM users) OR m.id IN (SELECT key FROM mesh_users) OR m.id IN (SELECT key FROM root_events))",
                 )?
                 .exists([sign.by().multihash().to_bytes()])?,
             Claim::Tomb(tomb) => {
@@ -888,7 +958,7 @@ impl ClaimStore {
     pub fn firsts(&self, root: &Link) -> Result<Vec<crate::claim::User>> {
         let ids: Vec<Id> = self.db.conn()
             .prepare_cached(
-                "SELECT c.id FROM user_roots r JOIN claims c ON c.claim = r.user AND c.kind = 'user' JOIN multihashes k ON k.id = r.key
+                "SELECT c.id FROM root_chain r JOIN claims c ON c.claim = r.event AND c.kind = 'user' JOIN multihashes k ON k.id = r.key
                  WHERE k.multihash = ?1 ORDER BY c.claim",
             )?
             .query_map([root.multihash().to_bytes()], |r| r.get(0))?
@@ -914,12 +984,13 @@ impl ClaimStore {
         .transpose()
     }
 
-    /// The keys a user speaks through as root: itself, if it's a key, and
-    /// the key its first event names, if it's named by one.
+    /// The keys that name a user: itself, if it's a key, and every root key
+    /// it's had, if it's named by a first event. Only the latest signs as
+    /// its root (see `signing_root`).
     pub fn roots_of(&self, user: &Link) -> Result<Vec<Link>> {
         let rows: Vec<Vec<u8>> = self.db.conn()
             .prepare_cached(
-                "SELECT k.multihash FROM user_roots r JOIN multihashes u ON u.id = r.user JOIN multihashes k ON k.id = r.key
+                "SELECT k.multihash FROM user_keys r JOIN multihashes u ON u.id = r.user JOIN multihashes k ON k.id = r.key
                  WHERE u.multihash = ?1 ORDER BY k.multihash",
             )?
             .query_map([user.multihash().to_bytes()], |r| r.get(0))?
@@ -931,12 +1002,42 @@ impl ClaimStore {
         Ok(roots)
     }
 
+    /// The key a user named by a first event signs with as root now: the
+    /// latest of their roots, which no rotation that counts follows.
+    pub fn signing_root(&self, user: &Link) -> Result<Option<Link>> {
+        let row: Option<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT k.multihash FROM user_roots r JOIN multihashes u ON u.id = r.user JOIN multihashes k ON k.id = r.key
+                 WHERE u.multihash = ?1",
+            )?
+            .query_row([user.multihash().to_bytes()], |r| r.get(0))
+            .optional()?;
+        row.map(|multihash| link(&KEY_PREFIX, &multihash)).transpose()
+    }
+
+    /// The latest root event of a user named by a first event that
+    /// counts, and the hidden name of the key it commits to: what a
+    /// rotation follows, signed by that key.
+    pub fn latest_event(&self, user: &Link) -> Result<Option<(Link, Link)>> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.db.conn()
+            .prepare_cached(
+                "SELECT ev.multihash, nx.multihash FROM root_chain r JOIN multihashes u ON u.id = r.user
+                 JOIN root_events e ON e.id = (SELECT id FROM claims WHERE claim = r.event)
+                 JOIN multihashes ev ON ev.id = r.event JOIN multihashes nx ON nx.id = e.next
+                 WHERE u.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM root_chain s WHERE s.prior = r.event)",
+            )?
+            .query_row([user.multihash().to_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        row.map(|(event, next)| Ok((claim_link(&event)?, link(&KEY_PREFIX, &next)?))).transpose()
+    }
+
     /// The user whose first event speaks through this key, if one does:
-    /// the user it stands for wherever it's named.
+    /// the user it stands for wherever it's named, whether it's their root
+    /// now or was.
     pub fn user_of_root(&self, key: &Link) -> Result<Option<Link>> {
         let rows: Vec<Vec<u8>> = self.db.conn()
             .prepare_cached(
-                "SELECT u.multihash FROM user_roots r JOIN multihashes u ON u.id = r.user JOIN multihashes k ON k.id = r.key
+                "SELECT u.multihash FROM user_keys r JOIN multihashes u ON u.id = r.user JOIN multihashes k ON k.id = r.key
                  WHERE k.multihash = ?1 ORDER BY u.multihash",
             )?
             .query_map([key.multihash().to_bytes()], |r| r.get(0))?
@@ -1022,7 +1123,7 @@ impl ClaimStore {
              WHERE d.kind = 'device' AND EXISTS (
                  SELECT 1 FROM claim_targets rt JOIN sign_claims rs ON rs.id = rt.claim JOIN multihashes b ON b.id = rs.by
                  WHERE rt.target = dk.key AND (b.multihash = ?1 OR rs.by IN (
-                     SELECT r.key FROM user_roots r JOIN multihashes u ON u.id = r.user WHERE u.multihash = ?1))
+                     SELECT r.key FROM user_keys r JOIN multihashes u ON u.id = r.user WHERE u.multihash = ?1))
              ) ORDER BY m.multihash",
         )?;
         let mut keys = Vec::new();
@@ -1054,6 +1155,39 @@ impl ClaimStore {
                      AND (acting_user() IS NULL OR au.user = (SELECT id FROM multihashes WHERE multihash = acting_user())))",
             &[&key.multihash().to_bytes(), &chain],
         )
+    }
+
+    /// The CIDs of claims, other than signs, which a key signed in one of
+    /// its signs `cutoffs` or one before it in its chain, one for each fork:
+    /// what a rotation's new root signs again for the old.
+    pub fn signed_in_chains(&self, key: &Link, cutoffs: &[Link]) -> Result<Vec<Link>> {
+        let mut ids = Vec::new();
+        for cutoff in cutoffs {
+            ids.extend(self.chain(key, cutoff)?);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let chain = format!("[{}]", ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","));
+        self.claims_where(
+            "c.kind != 'sign' AND EXISTS (
+                 SELECT 1 FROM claim_targets st JOIN claims sc ON sc.id = st.claim
+                 WHERE st.target = ck.key AND sc.claim IN (SELECT value FROM json_each(?1)))",
+            &[&chain],
+        )
+    }
+
+    /// The signs a key made last, here: one for each fork of its chain.
+    pub fn sign_heads(&self, key: &Link) -> Result<Vec<Link>> {
+        let rows: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT m.multihash FROM sign_claims s JOIN claims c ON c.id = s.id JOIN multihashes m ON m.id = c.claim
+                 JOIN multihashes b ON b.id = s.by
+                 WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = c.claim)
+                 ORDER BY m.multihash",
+            )?
+            .query_map([key.multihash().to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|multihash| sign_cid(multihash)).collect()
     }
 
     /// The CIDs of what it'd cost to revoke a key, signing nothing again:
@@ -1238,11 +1372,11 @@ impl ClaimStore {
                 .ok_or_else(|| Error::Invalid { store: NAME, reason: "a device claim of no keys".into() }),
             // 0.4.0's commitments, which no repo but a test's ever held
             "next" => Err(Error::Invalid { store: NAME, reason: "a next claim, which a user claim's commitment replaced".into() }),
-            "user" => {
+            "user" | "rotate" => {
                 let data: Vec<u8> = self.db.conn().prepare_cached("SELECT data FROM user_claims WHERE id = ?1")?.query_row([id], |row| row.get(0))?;
                 Claim::parse(&data)
-                    .filter(|claim| matches!(claim, Claim::User(_)))
-                    .ok_or_else(|| Error::Invalid { store: NAME, reason: "a user claim that isn't one".into() })
+                    .filter(|claim| claim.kind() == kind)
+                    .ok_or_else(|| Error::Invalid { store: NAME, reason: format!("a {kind} claim that isn't one") })
             },
             "lost" => {
                 let at: i64 = self.db.conn().prepare_cached("SELECT at FROM lost_claims WHERE id = ?1")?.query_row([id], |row| row.get(0))?;
@@ -1706,7 +1840,7 @@ impl ClaimStore {
                 same
             },
             // Never dissolved
-            Claim::Sign(_) | Claim::Grant(_) | Claim::Serve(_) | Claim::Same(_) | Claim::User(_) => None,
+            Claim::Sign(_) | Claim::Grant(_) | Claim::Serve(_) | Claim::Same(_) | Claim::User(_) | Claim::Rotate(_) => None,
             Claim::Lost(lost) => self.db.conn()
                 .prepare_cached(
                     "SELECT c.id FROM claims c JOIN lost_claims l ON l.id = c.id JOIN claim_targets t ON t.claim = c.id
@@ -1878,8 +2012,9 @@ impl ClaimStore {
         if let Claim::Grant(_) = claim {
             conn.prepare_cached("INSERT INTO grant_claims (id, data) VALUES (?1, ?2)")?.execute(params![row, claim.block().data()])?;
         }
-        if let Claim::User(_) = claim {
+        if let Claim::User(_) | Claim::Rotate(_) = claim {
             conn.prepare_cached("INSERT INTO user_claims (id, data) VALUES (?1, ?2)")?.execute(params![row, claim.block().data()])?;
+            self.root_event(row, claim)?;
         }
         if let Claim::Serve(serve) = claim {
             let owner = serve.owner().map(|owner| self.db.intern(owner.multihash())).transpose()?;
@@ -2571,7 +2706,7 @@ impl ClaimStore {
 /// constraint, which doesn't touch how rows are stored, is rewritten in
 /// place, as `SQLite` documents for such changes.
 fn widen_kinds(db: &Db) -> Result<()> {
-    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user'))";
+    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate'))";
     let conn = db.conn();
     let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'claims'", [], |row| row.get(0))?;
     if sql.contains(KINDS) {

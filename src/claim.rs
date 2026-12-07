@@ -147,6 +147,24 @@ pub struct User {
     next: Link,
 }
 
+/// "After the event targeted, `key` speaks for its user as root, and is
+/// committed to succeed itself by the key `next` hides": a rotation of the
+/// root key, signed by `key`.
+///
+/// It counts if `key` is the one the event before committed to, by its
+/// hidden name, and that event counts: the user's first event (see
+/// `User`), or a rotation that counts. Two rotations after one event, each
+/// signed by the key committed to, are a copy of that key at work, and
+/// neither counts. Every root a user has had names them; only the latest
+/// signs as their root. Never dissolved, as rotations are named by hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rotate {
+    /// The event it follows.
+    target: Vec<Link>,
+    key: Link,
+    next: Link,
+}
+
 /// "As of `at`, in seconds since the epoch, the targets couldn't be found."
 ///
 /// A report, not a fact about them: a copy may yet turn up, or the same bytes
@@ -270,6 +288,7 @@ pub enum Claim {
     Sign(Sign),
     Device(Device),
     User(User),
+    Rotate(Rotate),
     Lost(Lost),
     Grant(Grant),
     Serve(Serve),
@@ -471,6 +490,26 @@ impl User {
     pub fn name(&self) -> Link {
         crate::keys::user_name(&Claim::User(self.clone()).cid())
     }
+}
+
+impl Rotate {
+    /// A rotation after the event `prior`, a first event or a rotation,
+    /// to the root key `key`, committing to the key `next` hides, if
+    /// they're that.
+    pub fn new(prior: Link, key: Link, next: Link) -> Option<Self> {
+        (crate::keys::is_key(&key) && crate::keys::is_hidden(&next)).then(|| Self { target: vec![prior], key, next })
+    }
+
+    pub fn target(&self) -> &[Link] { &self.target }
+
+    /// The event it follows.
+    pub fn prior(&self) -> Option<&Link> { self.target.first() }
+
+    /// The root key from now on.
+    pub const fn key(&self) -> &Link { &self.key }
+
+    /// The hidden name of the key to succeed it.
+    pub const fn next(&self) -> &Link { &self.next }
 }
 
 impl Serve {
@@ -727,6 +766,7 @@ impl Claim {
             Self::Sign(sign) => sign.signs(),
             Self::Device(device) => device.target(),
             Self::User(user) => user.target(),
+            Self::Rotate(rotate) => rotate.target(),
             Self::Lost(lost) => lost.target(),
             Self::Grant(grant) => grant.target(),
             Self::Serve(serve) => serve.target(),
@@ -746,6 +786,7 @@ impl Claim {
             Self::Sign(_) => "sign",
             Self::Device(_) => "device",
             Self::User(_) => "user",
+            Self::Rotate(_) => "rotate",
             Self::Lost(_) => "lost",
             Self::Grant(_) => "grant",
             Self::Serve(_) => "serve",
@@ -788,6 +829,10 @@ impl Claim {
             Self::Sign(sign) => return Ipld::Map(sign.fields()),
             Self::Device(_) => ("device", BTreeMap::new()),
             Self::User(user) => ("user", BTreeMap::from([("next".to_owned(), Ipld::Link(user.next.clone()))])),
+            Self::Rotate(rotate) => ("rotate", BTreeMap::from([
+                ("key".to_owned(), Ipld::Link(rotate.key.clone())),
+                ("next".to_owned(), Ipld::Link(rotate.next.clone())),
+            ])),
             Self::Lost(lost) => ("lost", BTreeMap::from([("at".to_owned(), Ipld::Integer(lost.at.into()))])),
             Self::Grant(grant) => {
                 let strings = |commands: &[String]| Ipld::List(commands.iter().cloned().map(Ipld::String).collect());
@@ -857,7 +902,7 @@ impl Claim {
     /// Whether the claim is dissolved: one target, and small enough to be
     /// its own CID.
     pub fn dissolves(&self) -> bool {
-        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_) | Self::User(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
+        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_) | Self::User(_) | Self::Rotate(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
     }
 
     /// The claim as a dag-cbor block: an identity block if it dissolves,
@@ -957,6 +1002,10 @@ impl Claim {
             "device" => Self::Device(Device::new(target.clone())?),
             "user" => match (target.as_slice(), map.remove("next")) {
                 ([root], Some(Ipld::Link(next))) => Self::User(User::new(root.clone(), next)?),
+                _ => return None,
+            },
+            "rotate" => match (target.as_slice(), map.remove("key"), map.remove("next")) {
+                ([prior], Some(Ipld::Link(key)), Some(Ipld::Link(next))) => Self::Rotate(Rotate::new(prior.clone(), key, next)?),
                 _ => return None,
             },
             "grant" => Self::Grant(parse_grant(&mut map, target.clone())?),

@@ -645,6 +645,28 @@ scenario_recovery() {
     wait_for "the code to open the next key on two" sh_on two "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check"
 }
 
+# The root rotated to the key it committed to, with the code: the user keeps
+# their name, the devices the old root certified stay, the old code opens
+# nothing and the new one the next key, on one and, once it hears, on two
+scenario_rotate() {
+    local user old new_code root
+    [ -n "$recovery_code" ] || fail "no recovery code: run recovery first"
+    user=$(on one hk device list | sed -n 1p | cut -f2)
+    old=$(on one hk device list | sed -n 1p | grep -o 'root [^	]*')
+    new_code=$(sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device rotate 2>/dev/null") || fail "the root didn't rotate"
+    [ -n "$new_code" ] || fail "the rotation printed no recovery code"
+    root=$(on one hk device list | sed -n 1p | grep -o 'root [^	]*')
+    [ "$root" != "$old" ] || fail "the root's the same"
+    [ "$(on one hk device list | sed -n 1p | cut -f2)" = "$user" ] || fail "the user's named otherwise"
+    ! on one hk device list | grep -v '^user' | grep -v certified >/dev/null || fail "a device the old root certified doesn't count on one"
+    ! sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check" >/dev/null 2>&1 || fail "the old code opens a key still"
+    ! sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device rotate" >/dev/null 2>&1 || fail "rotated twice with one code"
+    sh_on one "HK_RECOVERY_CODE='$new_code' hk device recovery --check" >/dev/null || fail "the new code doesn't open the next key"
+    wait_for "two to hear of the new root" sh_on two "hk device list | sed -n 1p | grep -F '$root' >/dev/null"
+    ! on two hk device list | grep -v '^user' | grep -v certified >/dev/null || fail "a device the old root certified doesn't count on two"
+    recovery_code=$new_code
+}
+
 # Every device gone, a new machine with a backup and the passphrase is the user
 # again, and has the soup; without the passphrase it's only got ciphertext
 scenario_restore() {
@@ -1336,7 +1358,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate restore revoke shared accounts client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

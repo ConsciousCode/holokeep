@@ -69,6 +69,7 @@ become. Add a line to the right index for each new note.
 - [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
 - [modes-in-unixfs](decisions/modes-in-unixfs.md): accepted, built in 0.6.0: modes and mtimes kept on each committed file's root in UnixFS, not beside the DAG; owner rw always kept
 - [friends-hold-vaults-opaquely](decisions/friends-hold-vaults-opaquely.md): accepted, built in 0.6.1–0.6.2: unkept blocks aren't audited (`hk add --copies`); a friend's vault is opaque blobs its holder never audits; the owner fetches door writes
+- [rotation-re-signs-and-duplicity-voids](decisions/rotation-re-signs-and-duplicity-voids.md): accepted, built in 0.7.0: the new root re-signs what the old one signed up to its last sign; every root names the user, only the latest signs; two rotations from one event void each other
 
 ## Lessons
 

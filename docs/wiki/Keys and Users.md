@@ -23,15 +23,17 @@ mode 0600 (readable only by its owner).
   it reads like an RSA peer ID (`Qm…`). Users made before 0.5.0 were named by
   the root key itself, until they're named by a first event once (see [[#A
   user named by their first event]]).
-- The root key signs only certificates, and the user's first event. A
+- The root key signs only certificates, and the user's root events: their
+  first, and each rotation (see [[#Rotating]]). A
   certificate is a `device` claim that names device keys: signed by the root
   key, it says those devices act for the user. To revoke a device, the root
   key signs a `tomb` (retraction) of that claim.
 - Devices sign everything else.
 
 Wherever it's judged who signed or what was granted, a root key stands for the
-user whose first event it signed: a grant naming the root key, or signed by
-it, is the user's.
+user whose first event it signed, or who rotated to it: a grant naming the
+root key, or signed by it, is the user's. Every root a user has had names
+them so; only the latest signs for them.
 
 A repo has no user until it creates a mesh (a group of machines that share
 data). The first `hk node invite` generates the root key, signs the user's
@@ -170,9 +172,6 @@ has. That needs a new root key (see [[#Root key rotation]]).
 
 ## Root key rotation
 
-The commitment, the recovery code and naming a user by their first event are
-implemented; rotating is not yet.
-
 ### The next key
 
 When a user is made, or named by their first event (below):
@@ -243,18 +242,45 @@ Views of anchors are named by their owner, so a view another user was given
 under the root key's name isn't carried over to the new one; holokeep had
 one user when this was made, with none.
 
-### Rotating (planned)
+### Rotating
 
-- A rotation counts only if the key committed to signs it, and it commits to
-  the one after.
-- **What still counts.** A rotation names the last of the old root's
-  signatures it trusts, as revoking a device does. What the old root signed up
-  to there counts, and nothing after. Device certificates it signed before
-  stay, so every device and everything they signed still counts: nothing is
-  signed again. A forked chain names a signature for each fork.
+`hk device rotate` asks for the passphrase and the recovery code (or takes
+`HK_PASSPHRASE` and `HK_RECOVERY_CODE`), opens the key committed to, and makes
+it the root. In one signature by the new root, it says:
 
-Every machine would work out the same answer, whatever order claims arrive in,
-since a rotation names its cutoff by hash.
+```
+{"claim": "rotate", "target": [<the event it follows>], "key": <new root>, "next": <hidden name>}
+```
+
+- **The event it follows** is the user's latest root event: their first, or
+  the last rotation. `key` is the key that event committed to, and `next`
+  commits the new root in turn to a new key, made and sealed under a new
+  recovery code as above, printed once. The old code opens nothing after.
+- **What still counts.** The same signature signs again every claim the old
+  root signed, but signatures, up to its last signature here, so the device
+  certificates and grants it signed count still. The old root then signs
+  nothing that counts. `--until` names the last signature to trust instead,
+  one for each fork, and is needed if the old root's chain has forked: a copy
+  of it has signed, and which fork to trust is the user's to say.
+- **What doesn't change.** The user's name, their root anchor, their
+  accounts, and every root they've had naming them. Grants and views naming
+  an old root are the user's still.
+- The new root is sealed with the passphrase, or a new one with
+  `--new-passphrase` (asked for, or from `HK_NEW_PASSPHRASE`). The old root's
+  seals, and the spent next key's, are retired, as a change of passphrase
+  retires its old seal, and the vault and this machine's superblocks are
+  sealed again.
+
+A rotation counts only if the key its event committed to signs it. Each
+machine works out the chain of root events from the first, so a rotation
+signed by any other key is nothing, whatever order claims arrive in.
+
+Two rotations from the same event, both signed by the key committed to, mean
+that key has been copied, or the user rotated twice at once: **neither
+counts**, and the root stays as it was before them. First seen would let
+machines disagree, and the smallest CID winning would let whoever holds a
+copy of the key grind for a smaller one. It takes a purposeful mistake, so there's
+no remedy yet short of a purge, which holokeep lacks.
 
 ## Accounts
 

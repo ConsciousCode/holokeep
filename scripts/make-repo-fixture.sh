@@ -69,7 +69,7 @@ h lost add "$lost" >/dev/null
 # did, and the mesh's grants
 peer() { "$hk" --repo "$tmp/$1" node id; }
 HK_PASSPHRASE=fixture h node invite "$(peer other)" --account 4000000000 >/dev/null 2>&1
-HK_PASSPHRASE=fixture h node invite "$(peer third)" >/dev/null 2>&1
+code=$(HK_PASSPHRASE=fixture h node invite "$(peer third)" 2>&1 >/dev/null | awk '/its recovery code/ { getline; print }')
 root=$(h anchor root | head -1)
 # The owner lets the other account's user read and write their view of
 # the anchor, which is an anchor of its own, the owner's view of it
@@ -83,7 +83,9 @@ h serve add --persist "$anchor" fixture >/dev/null
 h node name fixture-device >/dev/null
 named=$(h node name --peer "$(peer third)" fixture-third)
 # The user's named by a first event, which the first invite made, the
-# root committed to the key to succeed it under a recovery code
+# root committed to the key to succeed it under a recovery code; then the
+# root rotated to that key, committing to another
+HK_PASSPHRASE=fixture HK_RECOVERY_CODE=$code h device rotate >/dev/null
 
 mkdir -p "$out"
 cp -a "$repo/." "$out/"
