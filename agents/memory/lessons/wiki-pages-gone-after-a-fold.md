@@ -33,5 +33,15 @@ file shadow it: under 0.5.8 such marks lived on, shadowed. A fold that
 removed the shadowing files without the marks going would give exactly
 this, but the code clears marks first, and a test of that state passes.
 
+**A lead (2026-12-06, later).** The six are exactly the pages first
+snapshotted with underscores (`Data_Soup.md` and so on, 31e9674) and renamed
+to spaces on 2026-11-03 (2917351). No page made with spaces from the start
+was lost, nor any one-word page. A rename of what the anchor had leaves a
+gone mark at the old name and a block mark at the new, and a later write
+there shadows the block mark, so marks from those renames may have lived
+on for a month. Next: a test that replays that history (base with
+`A_b.md`, rename to `A b.md` through the mount, write it, commit, restart
+with folding, write another file, commit) and checks `A b.md` survives.
+
 **What to do next time.** Read the mount's log for "marked gone, as":
 it names what asked. Restore from `hk fs log`'s version before.
