@@ -8,7 +8,7 @@
 //! they are, and there's only ever one of each. Only the machine sets
 //! them; it's the shell's serve claim, naming it, that lets it serve.
 //!
-//! Machines go by the names their device certificates give (see `hk
+//! Machines go by the names name claims give their keys (see `hk
 //! device`). A name two machines share, or one that won't do as a file's,
 //! is said as the machine's peer ID instead. The mount shows each machine
 //! that keeps an anchor in `machines/`, by name, and `hk shell <name>`
@@ -51,9 +51,21 @@ fn fit_name(name: &str) -> bool {
 /// name it goes by here, sorted by it: its name, unless another shares it
 /// or it won't do as a file's, else its peer ID.
 ///
-/// A revoked device is none of them, whatever it was called.
+/// A revoked device is none of them, whatever it was called: revoking
+/// takes away every anchor it served. A machine its user's device was
+/// split from (`hk device split`) is no device either, but serves what it
+/// served, and is one still.
 pub fn known(catalog: &Catalog) -> Result<Vec<(String, Link)>> {
-    let revoked: std::collections::HashSet<Vec<u8>> = catalog.devices()?.into_iter().filter(|(_, ok)| !ok).map(|(key, _)| key.to_bytes()).collect();
+    let mut revoked = std::collections::HashSet::new();
+    for (key, ok) in catalog.devices()? {
+        let serving = match catalog.claims() {
+            Some(claims) => !claims.served_by(&node_of(&key))?.is_empty(),
+            None => false,
+        };
+        if !ok && !serving {
+            revoked.insert(key.to_bytes());
+        }
+    }
     let mut named = catalog.device_names()?;
     named.retain(|(key, _)| !revoked.contains(&key.to_bytes()));
     let mut known: Vec<(String, Link)> = named

@@ -409,6 +409,10 @@ pub struct Node {
     /// may be recognized only once the grants making them one arrive.
     hosting: HashMap<PeerId, Hosting>,
     hosts_said: HashMap<PeerId, Hosts>,
+    /// What made the grants count when they were last worked out, by CID:
+    /// a certificate or a revocation may arrive with no grant changing, as
+    /// splitting a device from its machine makes, and is news all the same.
+    evidence: Vec<Link>,
     /// Connected members which know what this node hosts as it now is, so
     /// may be asked things: until then, nothing's asked of one.
     heard: HashSet<PeerId>,
@@ -592,7 +596,7 @@ impl Node {
             pushed: HashMap::new(),
             others: Vec::new(),
             told: (Vec::new(), Hosts::default()),
-            hosting: HashMap::new(),
+            hosting: HashMap::new(), evidence: Vec::new(),
             hosts_said: HashMap::new(),
             heard: HashSet::new(),
             telling: HashMap::new(),
@@ -921,12 +925,13 @@ impl Node {
     fn refresh_grants(&mut self) -> Result<bool> {
         // The grants worked out, and what's sent of them: evidence alone
         // may hold a grant before it's worked out, as what's about a key
-        // whose certificate goes with them
+        // whose certificate goes with them; the evidence as it was when last
+        // worked out, as what's here now may have come since, unseen
         let cids = |node: &Self| -> Result<(Vec<Link>, Vec<Link>)> {
             let grants = node.granted.as_ref().map(|(_, state)| state.grants().chain(state.waiting()).cloned().collect()).unwrap_or_default();
             Ok((grants, node.grant_evidence()?.into_iter().map(|(cid, _)| cid).collect()))
         };
-        let before = cids(self)?;
+        let before = (cids(self)?.0, std::mem::take(&mut self.evidence));
         // What a grant gave till a time that's passed, gone: news as much
         let lapsed = self.granted.as_ref().and_then(|(_, state)| state.next_expiry()).is_some_and(|until| until <= now_secs());
         self.granted = match self.members.genesis()? {
@@ -941,6 +946,7 @@ impl Node {
         };
         let after = cids(self)?;
         let changed = before != after || lapsed;
+        self.evidence = after.1;
         // Who may read and write whose views of anchors, for counting sets:
         // only a mesh with grants says, so another mesh's daemon leaves it
         if changed && let Some((_, state)) = &self.granted {

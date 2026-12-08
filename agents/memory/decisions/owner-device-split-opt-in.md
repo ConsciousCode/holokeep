@@ -21,5 +21,6 @@ the start. Old builds keep interoperating.
 **Why.** The user chose "Opt-in command" over certifying a new key as a
 side effect of the next invite, or skipping it.
 
-**How to apply.** Comes after user utilities, which the user moved ahead
+**How to apply.** Built in 0.8.0 (`hk device split`; see
+[[a-split-machine-is-only-a-machine]]). Came after user utilities, which the user moved ahead
 of devices and groups on 2026-12-07.

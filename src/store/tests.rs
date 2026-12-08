@@ -3352,6 +3352,53 @@ fn a_revoked_machine_serves_nothing_and_goes_by_no_name() {
     assert!(machine::anchors(&router).expect("anchors").is_empty());
 }
 
+/// Split from the machine, the account signs with a device key of its
+/// own: what the machine key signed counts still, signed again, and what
+/// it signs from then on doesn't; it serves what it served, by its name,
+/// and a catalog opened before is refused its signing.
+#[test]
+fn a_split_gives_the_account_a_device_apart_from_the_machine() {
+    use crate::machine;
+    let scratch = Scratch::new("split");
+    let mut repo = Catalog::open_repo(scratch.path()).expect("open");
+    let stale = Catalog::open_repo(scratch.path()).expect("open");
+    let machine_key = repo.signer().expect("signer").clone();
+    let (root, _) = repo.found_user(b"correct horse", crate::keys::Cost::NONE).expect("found");
+    let user = repo.user().expect("user").expect("a user");
+    let before = raw(b"kept before");
+    repo.put_block(&before, CidVersion::V1).expect("put");
+    repo.keep(&link(&before)).expect("keep");
+    let shell = machine::keep(&mut repo, &machine_key.id(), machine::SHELL).expect("keep");
+    repo.name_device(&machine_key.id(), "theseus").expect("name");
+    let heads = repo.claims().expect("claims").sign_heads(&machine_key.id()).expect("heads");
+    assert_eq!(heads.len(), 1);
+
+    let device = crate::keys::Key::generate().expect("key");
+    assert!(repo.split(&root, device.clone(), &heads).expect("split") > 0);
+    assert_eq!(repo.signer().map(crate::keys::Key::id), Some(device.id()));
+    let claims = repo.claims().expect("claims");
+    assert!(claims.authorizes(&user, &device.id()).expect("device"));
+    assert!(!claims.authorizes(&user, &machine_key.id()).expect("machine"), "the machine speaks for the user no more");
+    let kept = |block: &Block| claims.kept(block.cid().multihash()).expect("kept");
+    assert!(kept(&before), "signed again with the device key");
+    assert!(repo.serving(&shell).expect("serving").is_some_and(|serve| serve.node() == machine::node_of(&machine_key.id())));
+    assert_eq!(machine::named(&repo, "theseus").expect("named"), Some(machine_key.id()), "a machine still, by name");
+
+    // What it says now counts, signed with the device key
+    let after = raw(b"kept after");
+    repo.put_block(&after, CidVersion::V1).expect("put");
+    repo.keep(&link(&after)).expect("keep");
+    assert!(kept(&after));
+    // What the machine key signs now counts for no one, and a catalog
+    // opened before the split, signing with it, is refused
+    let stray = raw(b"kept by the machine key");
+    stale.put_block(&stray, CidVersion::V1).expect("put");
+    assert!(stale.keep(&link(&stray)).is_err(), "signing with the machine key");
+    let stray_keep = Claim::Keep(crate::claim::Keep::new([link(&stray)]).expect("keep"));
+    repo.sign_with_key(&machine_key, [stray_keep.cid()]).expect("sign");
+    assert!(!kept(&stray));
+}
+
 #[test]
 fn a_batch_says_what_it_says_in_one_sign_and_signs_follow_each_other() {
     let root = crate::keys::Key::generate().expect("key");

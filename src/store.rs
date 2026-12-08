@@ -868,13 +868,13 @@ impl Catalog {
         Ok(rows.len())
     }
 
-    /// Act for the user running this, signing with this node's key, made
-    /// if there's none yet. Until the account makes or joins a mesh, its
-    /// device key is its user; once it has one, what this node signed
-    /// counts once the user certifies it.
+    /// Act for the user running this, signing with their device key here
+    /// (see `keys::account_key`), made if there's none yet. Until the
+    /// account makes or joins a mesh, its device key is its user; once it
+    /// has one, what this node signed counts once the user certifies it.
     fn sign_as(&mut self, dir: &Path) -> Result<()> {
-        let key = crate::keys::Key::load_or_make(&dir.join(crate::keys::NODE_KEY))?;
-        self.act_for(rustix::process::getuid().as_raw(), key)
+        let uid = rustix::process::getuid().as_raw();
+        self.act_for(uid, crate::keys::account_key(dir, uid)?)
     }
 
     /// Act for one of the host's users, signing with its key here: what
@@ -1100,7 +1100,7 @@ impl Catalog {
     pub fn put_claim(&self, claim: &Claim) -> Result<Link> {
         self.put_block(&claim.block(), CidVersion::V1)?;
         let cid = claim.cid();
-        if let Some(key) = &self.signer {
+        if let Some(key) = self.own_signer()? {
             if self.batching > 0 {
                 self.unsigned.borrow_mut().push(cid.clone());
             } else {
@@ -1108,6 +1108,23 @@ impl Catalog {
             }
         }
         Ok(cid)
+    }
+
+    /// The key this signs with as its account, if it's the account's still:
+    /// refused if another process has given the account a key of its own
+    /// since this was opened (`hk device split`), as what the old one signs
+    /// counts for no one now.
+    fn own_signer(&self) -> Result<Option<&crate::keys::Key>> {
+        let (Some(key), Some(claims)) = (&self.signer, &self.claims) else {
+            return Ok(self.signer.as_ref());
+        };
+        match claims.account(self.uid)?.and_then(|account| account.device) {
+            Some(device) if device != key.id() => Err(Error::User(format!(
+                "this account signs with another key now, {}, given it since this was opened (hk device split): start this again, as the mount and the node",
+                crate::keys::peer_id(&device)
+            ))),
+            _ => Ok(Some(key)),
+        }
     }
 
     /// Sign claims with a key, those it hasn't already, in one sign which
@@ -1152,7 +1169,7 @@ impl Catalog {
     /// Sign what a batch has said so far.
     fn sign_batch(&self) -> Result<()> {
         let unsigned = std::mem::take(&mut *self.unsigned.borrow_mut());
-        if let Some(key) = &self.signer {
+        if let Some(key) = self.own_signer()? {
             self.sign_with(key, unsigned)?;
         }
         Ok(())
@@ -1712,6 +1729,29 @@ impl Catalog {
         for (anchor, _) in claims.served_by(&node)? {
             self.unserve_anchor(&anchor)?;
         }
+        Ok(count)
+    }
+
+    /// Give this account a device key of its own, apart from the machine's
+    /// (see `hk device split`): certify `device` with the root, and retract
+    /// the certificate of the key signing now, signing again with `device`
+    /// what it alone signed in its signs `trusted` or before them, so it
+    /// still counts. Unlike revoking, what routes anchors to the machine
+    /// still does, and is signed again too: it's still the machine serving
+    /// them. Returns how many claims were signed again. Then it signs as
+    /// the account with `device`.
+    pub fn split(&mut self, root: &crate::keys::Key, device: crate::keys::Key, trusted: &[Link]) -> Result<usize> {
+        let old = self.signer.as_ref().filter(|key| key.id() != device.id()).ok_or(Error::NoClaims)?.id();
+        self.certify(root, &device.id())?;
+        let orphans = self.trusted_alone(&old, trusted)?;
+        let certificate = Claim::Device(crate::claim::Device::new([old]).ok_or(Error::NoClaims)?);
+        let tomb = Claim::Tomb(Tomb::new([certificate.cid()]).ok_or(Error::NoClaims)?);
+        self.put_block(&tomb.block(), CidVersion::V1)?;
+        self.sign_with(root, [tomb.cid()])?;
+        let count = orphans.len();
+        self.sign_with(&device, orphans)?;
+        self.act_for(self.uid, device)?;
+        self.keep_root()?;
         Ok(count)
     }
 

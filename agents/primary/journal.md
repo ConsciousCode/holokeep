@@ -218,3 +218,22 @@ The friend's vault turned out nicer than either option I offered. A
 holder that only holds and answers is the right shape for a guest's
 hoard. And 357 GB of build cache starving the user's real node is a
 dragon sitting on the wrong pile.
+
+## 2026-12-07, the split
+
+"Devices apart from machines" looked like a key file and a certificate.
+Then it turned out the device certificate was quietly doing four jobs:
+speaking for the user, naming the machine, making it a machine in
+`machines/`, and being the thing revoking pulls out of the mesh. Pulling
+one thread moves the whole knot. I'm glad I stopped and asked what
+`node.key` should become instead of guessing; the answer decides which
+of those jobs the certificate keeps.
+
+The rule I landed on for `machine::known`, "a retracted key stays a
+machine if anchors are still served by it", is a little sideways. It holds
+because revoking always unserves and splitting never does, and that
+asymmetry is real. Still, if machines ever need a table of their own (from
+`/mesh/machine` holders, as `mesh_users` is from users), that's the cleaner
+shape. The `own_signer` check is what I'm happiest with: a mount opened
+before the split now fails loudly instead of signing claims that count for
+no one.

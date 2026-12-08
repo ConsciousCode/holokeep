@@ -658,13 +658,37 @@ scenario_rotate() {
     root=$(on one hk device list | sed -n 1p | grep -o 'root [^	]*')
     [ "$root" != "$old" ] || fail "the root's the same"
     [ "$(on one hk device list | sed -n 1p | cut -f2)" = "$user" ] || fail "the user's named otherwise"
-    ! on one hk device list | grep -v '^user' | grep -v certified >/dev/null || fail "a device the old root certified doesn't count on one"
+    ! on one hk device list | grep -v '^user' | grep -v -e certified -e machine >/dev/null || fail "a device the old root certified doesn't count on one"
     ! sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device recovery --check" >/dev/null 2>&1 || fail "the old code opens a key still"
     ! sh_on one "HK_RECOVERY_CODE='$recovery_code' hk device rotate" >/dev/null 2>&1 || fail "rotated twice with one code"
     sh_on one "HK_RECOVERY_CODE='$new_code' hk device recovery --check" >/dev/null || fail "the new code doesn't open the next key"
     wait_for "two to hear of the new root" sh_on two "hk device list | sed -n 1p | grep -F '$root' >/dev/null"
-    ! on two hk device list | grep -v '^user' | grep -v certified >/dev/null || fail "a device the old root certified doesn't count on two"
+    ! on two hk device list | grep -v '^user' | grep -v -e certified -e machine >/dev/null || fail "a device the old root certified doesn't count on two"
     recovery_code=$new_code
+}
+
+# The machine that made the mesh signs for the user with a device key of its
+# own from the start; two, which joined, is split with the passphrase. Each
+# machine is the mesh's still, by its grant, and what each says counts on both
+scenario_split() {
+    local one_machine two_machine device block
+    one_machine=$(on one hk node id)
+    on one hk device list | grep "^$one_machine	machine	this machine" >/dev/null || fail "one's machine key speaks for the user still: $(on one hk device list)"
+    on one hk device list | grep "certified	this node" >/dev/null || fail "one has no device key of its own"
+    two_machine=$(on two hk node id)
+    on two hk device list | grep "^$two_machine	certified	this node" >/dev/null || fail "two isn't its user's device before splitting"
+    device=$(on two hk device split 2>/dev/null) || fail "two couldn't split"
+    [ -n "$device" ] && [ "$device" != "$two_machine" ] || fail "two's device key is its machine's"
+    ! on two hk device split >/dev/null 2>&1 || fail "two split twice"
+    on two hk device list | grep "^$device	certified	this node" >/dev/null || fail "two's device key isn't certified"
+    on two hk device list | grep "^$two_machine	machine	this machine" >/dev/null || fail "two's machine key speaks for the user still"
+    wait_for "one to hear two split" sh_on one "hk device list | grep -q '^$device	certified' && hk device list | grep -q '^$two_machine	machine'"
+    on one hk node grant ls | grep "$two_machine" | grep -q /mesh/machine || fail "two isn't the mesh's machine now"
+    [ -z "$(on two hk node name --peer "$device")" ] || fail "two's device key was given the machine's name"
+    # What two says now counts on one, signed by its device key
+    block=$(sh_on two 'echo "said after splitting" | hk add -q -')
+    wait_for "one to hold what two kept" sh_on one "hk keep ls | grep -q '$block'"
+    [ "$(on one hk cat "$block")" = "said after splitting" ] || fail "one couldn't read what two added"
 }
 
 # Every device gone, a new machine with a backup and the passphrase is the user
@@ -1391,7 +1415,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate restore revoke shared accounts local client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

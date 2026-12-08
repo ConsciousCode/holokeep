@@ -1050,6 +1050,20 @@ enum DeviceCommand {
         #[arg(long)]
         new_passphrase: bool,
     },
+    /// Give this account a device key of its own, apart from the machine's,
+    /// with the user's passphrase: the root certifies a new key, kept in
+    /// accounts/, and retracts the machine key's certificate, the new key
+    /// signing again what the machine key alone signed, up to its last
+    /// sign here, so it counts still. The machine is still the mesh's, by
+    /// its /mesh/machine grant, and serves what it served, but signs for
+    /// the user no more, and revoking the new key leaves it a machine.
+    /// Meshes made now are split so on the machine that makes them
+    Split {
+        /// The machine key's last signs to trust, one for each fork of its
+        /// chain: needed if it forks, a copy of it having signed
+        #[arg(long)]
+        until: Vec<Link>,
+    },
     /// Give devices, with the user's passphrase, what only the user's root
     /// key may give them in the user's name: /serve/shell, a shell on the
     /// user's machines, or /serve, every such service. A device holds none
@@ -2486,6 +2500,13 @@ fn invite(place: &holokeep::net::mesh::Place, peer: &str, device: Option<&str>, 
         eprintln!("made a user for this mesh, {}: its root key is sealed with the passphrase, in the mesh", holokeep::keys::peer_id(&user));
         eprintln!("its recovery code, which rotating the root key will take, shown this once: write it down and keep it off these machines:");
         eprintln!("{}", *code);
+        // The user's device here is apart from the machine from the start
+        if place.is_main() && uid == rustix::process::getuid().as_raw() {
+            match split(dir, &mut repo, &root, Vec::new()) {
+                Ok(_) => eprintln!("this account signs for the user with a device key of its own, apart from the machine's"),
+                Err(e) => eprintln!("warning: this machine's key signs for the user still, as no device key of its own was made: {e}"),
+            }
+        }
         root
     };
     repo.batch(|repo| repo.certify(&root, &device))?;
@@ -3339,11 +3360,17 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             let served = devices_served(dir, &repo, &user)?;
             #[cfg(not(feature = "net"))]
             let served: Vec<(Link, Vec<String>)> = Vec::new();
+            #[cfg(feature = "net")]
+            let (machines, machine) = (mesh_machines(dir, &repo)?.unwrap_or_default(), Some(peer_key(&holokeep::net::mesh::node_key(dir)?.public().to_peer_id())?));
+            #[cfg(not(feature = "net"))]
+            let (machines, machine): (Vec<Link>, Option<Link>) = (Vec::new(), None);
             for (device, ok) in repo.devices()? {
-                let this = if me.as_ref() == Some(&device) { "\tthis node" } else { "" };
+                let this = if me.as_ref() == Some(&device) { "\tthis node" } else if machine.as_ref() == Some(&device) { "\tthis machine" } else { "" };
                 let forked = if repo.forks(&device)?.is_empty() { "" } else { "\tforked" };
                 let held = served.iter().find(|(key, _)| *key == device).map(|(_, held)| held.join(" ")).filter(|held| !held.is_empty()).map(|held| format!("\t{held}")).unwrap_or_default();
-                out!("{}\t{}{forked}{this}{held}", keys::peer_id(&device), if ok { "certified" } else { "revoked" });
+                // A machine a device was split from is the mesh's still
+                let state = if ok { "certified" } else if machines.contains(&device) { "machine" } else { "revoked" };
+                out!("{}\t{state}{forked}{this}{held}", keys::peer_id(&device));
             }
         },
         DeviceCommand::Restore => {
@@ -3372,7 +3399,7 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             let place = holokeep::net::mesh::Place::main(dir);
             let genesis = holokeep::net::daemon::members(&place)?.genesis()?.context("this mesh has no grants: `hk node grant init` to keep who's in it as grants")?;
             anyhow::ensure!(claim::is_command(&command), "not a command: {command} (lower case names, each after a /)");
-            let devices = devices.iter().map(|name| device_named(&repo, name)).collect::<anyhow::Result<Vec<_>>>()?;
+            let devices = devices.iter().map(|name| device_named(dir, &repo, name)).collect::<anyhow::Result<Vec<_>>>()?;
             let root = root_key(&repo, dir)?;
             let (add, del) = if rm { (Vec::new(), vec![command]) } else { (vec![command], Vec::new()) };
             out!("{}", repo.batch(|repo| repo.grant_devices(&root, &genesis, &devices, &add, &del))?);
@@ -3382,6 +3409,22 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::Passphrase => change_passphrase(dir, &mut repo)?,
         DeviceCommand::Recovery { check } => recovery(dir, &mut repo, check)?,
         DeviceCommand::Rotate { until, new_passphrase } => rotate(dir, &mut repo, until, new_passphrase)?,
+        DeviceCommand::Split { until } => {
+            let user = repo.user()?.context("this repo has no user: it makes one when it invites a node to its mesh")?;
+            #[cfg(feature = "net")]
+            {
+                let me = holokeep::net::mesh::node_key(dir)?.public().to_peer_id();
+                let machines = mesh_machines(dir, &repo)?.context("the mesh has no grants, so the machine would be the mesh's by nothing once it's no device: `hk node grant init` first")?;
+                anyhow::ensure!(machines.contains(&peer_key(&me)?), "this machine isn't given /mesh/machine in the mesh's grants, so it would be the mesh's by nothing once it's no device");
+            }
+            let root = root_key(&repo, dir)?;
+            let count = split(dir, &mut repo, &root, until)?;
+            out!("{}", keys::peer_id(&repo.signer().context("no key")?.id()));
+            eprintln!("this account signs for {} with a key of its own now, above; the machine key's {count} claims signed by it alone are signed again with it", keys::peer_id(&user));
+            #[cfg(feature = "net")]
+            reload(&holokeep::net::mesh::Place::main(dir))?;
+            eprintln!("restart the mount, if it's running: what it signs with the machine key is refused now");
+        },
     }
     Ok(())
 }
@@ -3487,10 +3530,57 @@ fn rotate(dir: &Path, repo: &mut Catalog, until: Vec<Link>, change: bool) -> any
     Ok(())
 }
 
-/// A device of the user's, by the name it goes by here or its peer ID.
+/// Give the account running this a device key of its own, apart from the
+/// machine's, with the root: see `DeviceCommand::Split`. The key's kept
+/// in `accounts/` only once the claims saying so are in. Returns how many
+/// claims were signed again.
+fn split(dir: &Path, repo: &mut Catalog, root: &holokeep::keys::Key, until: Vec<Link>) -> anyhow::Result<usize> {
+    use holokeep::keys::{self, Key};
+    let uid = repo.uid();
+    anyhow::ensure!(uid == rustix::process::getuid().as_raw(), "a device key of their own is for the account running this");
+    let own = keys::own_key(dir, uid);
+    anyhow::ensure!(!own.exists(), "this account has a device key of its own already, {}", own.display());
+    let machine = repo.signer().context("this repo has no key to sign with")?.id();
+    let claims = repo.claims().context("this repo keeps no claims")?;
+    let cutoffs = if until.is_empty() {
+        let heads = claims.sign_heads(&machine)?;
+        anyhow::ensure!(heads.len() <= 1, "the machine key's chain of signs forks, a copy of it having signed: --until each sign to trust, of these, one for each fork ({})", heads.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "));
+        heads
+    } else {
+        until
+    };
+    let device = Key::generate()?;
+    let pending = own.with_extension("split");
+    device.save(&pending)?;
+    let count = repo.batch(|repo| repo.split(root, device, &cutoffs))?;
+    std::fs::rename(&pending, &own)?;
+    Ok(count)
+}
+
+/// The machines the main mesh's grants give /mesh/machine, if it has
+/// grants.
 #[cfg(feature = "net")]
-fn device_named(repo: &Catalog, name: &str) -> anyhow::Result<Link> {
-    holokeep::machine::named(repo, name)?.map_or_else(|| key_named(name).with_context(|| format!("no device goes by {name} here")), Ok)
+fn mesh_machines(dir: &Path, repo: &Catalog) -> anyhow::Result<Option<Vec<Link>>> {
+    let Some(genesis) = holokeep::net::daemon::members(&holokeep::net::mesh::Place::main(dir))?.genesis()? else {
+        return Ok(None);
+    };
+    let state = repo.grant_state(&genesis)?.context("the mesh's grants aren't here")?;
+    Ok(Some(state.holders().into_iter().map(|(who, _)| who).filter(|who| state.holds(who, holokeep::grants::MACHINE)).collect()))
+}
+
+/// A device of the user's, by the name it goes by here or its peer ID:
+/// a machine, or one of the mesh's machines a device was split from,
+/// which serving nothing isn't known as one otherwise.
+#[cfg(feature = "net")]
+fn device_named(dir: &Path, repo: &Catalog, name: &str) -> anyhow::Result<Link> {
+    if let Some(key) = holokeep::machine::named(repo, name)? {
+        return Ok(key);
+    }
+    let machines = mesh_machines(dir, repo)?.unwrap_or_default();
+    if let Some((key, _)) = repo.device_names()?.into_iter().find(|(key, called)| called == name && machines.contains(key)) {
+        return Ok(key);
+    }
+    key_named(name).with_context(|| format!("no device goes by {name} here"))
 }
 
 /// What each of the user's devices holds in their name, as the main
@@ -3512,6 +3602,8 @@ fn revoke_device(dir: &Path, repo: &Catalog, peer: &str, until: &[String], dry_r
     use holokeep::keys;
     let device = keys::from_peer_id(peer).context("not an ed25519 peer ID")?;
     anyhow::ensure!(repo.signer().is_some_and(|key| key.id() != device), "a node can't revoke itself");
+    #[cfg(feature = "net")]
+    anyhow::ensure!(holokeep::keys::from_peer_id(&holokeep::net::mesh::node_key(dir)?.public().to_peer_id().to_string()).is_none_or(|machine| machine != device), "a node can't revoke the machine it's on");
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let mut trusted = Vec::new();
     if until.is_empty() {

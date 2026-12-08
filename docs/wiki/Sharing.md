@@ -39,9 +39,11 @@ encryption, because nothing on the other side enforces anything.
   among those machines (see [[Mesh#Users sharing a mesh]]).
 - **A daemon's peer ID identifies its machine.** Every daemon of a repo uses `node.key` for
   libp2p (the networking library), whichever account it acts for.
-- **The owner's device is the machine.** The owner's device key *is* `node.key`. So the
-  owner's devices and the machines are the same keys, and an invite both certifies the
-  joining machine as a device and gives it `/mesh/machine`.
+- **The owner's device is apart from the machine once it's split.** Until then, the
+  owner's device key *is* `node.key`, so an invite both certifies the joining machine as a
+  device and gives it `/mesh/machine`. `hk device split` gives the owner a device key of
+  their own in `accounts/`, as every other account has, and the machine that makes a mesh
+  is split from the start (see [[Keys and Users#Devices apart from machines]]).
 - **Each other mesh acts for one account** (`--mesh <name>`), with its own swarm key,
   roster, port and daemon. These are protected meshes, and any meshes created that way
   before the main mesh could serve several accounts.
@@ -103,15 +105,6 @@ encryption, because nothing on the other side enforces anything.
 
 Block access tokens (see [[Protected Meshes#Block access tokens]]) are computed and checked,
 but nothing requests them yet.
-
-## Machines, users and devices
-
-Not yet implemented, beyond what's described above.
-
-- **Separating devices from machines.** The owner would get their own device key, like any
-  other account, and `node.key` would identify only the machine. This waits until machines
-  are admitted by grants of their own. Until then, an invite certifies the joining machine as
-  a device, and a single ID is all that's needed.
 
 ## Roles and grants
 
@@ -283,7 +276,7 @@ them, through a member (see [[Mesh#Visitors]]). The rest isn't implemented yet.
 1. One daemon per machine serving every user of the mesh, with hosting, serving and placement
    done per user. **Done.**
 2. The `grant` claim and its history: recognizing users, the operator, and a roster made of
-   grants. **Done**, except for separating devices from machines, and named roles.
+   grants. **Done**, devices apart from machines included, except for named roles.
 3. Grants on anchors, `/anchor/read` and `/anchor/write`, and removing them. **Done**, both
    between accounts sharing a repo (3a) and across machines, for guests (3b).
 4. Remote clients. **Done**: clients that keep their own repo as a cache, and thin clients that

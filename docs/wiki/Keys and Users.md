@@ -15,7 +15,9 @@ mode 0600 (readable only by its owner).
 
 ## Devices and users
 
-- A **device** is a node's key.
+- A **device** is a key that acts for a user: on a machine, an account's key
+  (see [[#Accounts]]), which for the repo's owner is the machine's own key
+  until it's split from it (see [[#Devices apart from machines]]).
 - A **user** speaks through a *root key*, and is named by their **first
   event**: a `user` [[Claims|claim]] the root key signs, naming the root and
   committing it to the key to succeed it (see [[#Root key rotation]]). The
@@ -38,7 +40,8 @@ them so; only the latest signs for them.
 A repo has no user until it creates a mesh (a group of machines that share
 data). The first `hk node invite` generates the root key, signs the user's
 first event with it, prints the recovery code once (on stderr, as the ticket
-is stdout), and certifies both this device and the one joining. Before that point, claims
+is stdout), and certifies both this device and the one joining, then splits this
+machine's device from its key (see [[#Devices apart from machines]]). Before that point, claims
 are accepted on trust. The node signs them anyway, so that they count (take
 effect) once the user certifies the device. Joining meshes or merging them
 consists of certifying devices; nothing has to be signed again.
@@ -112,6 +115,53 @@ anchors it could read (`hk cap rekey` changes one's read key). And since the
 sealed root is kept in the mesh, it has a copy of that, which only the
 passphrase guards. Changing the passphrase seals the root again, but doesn't
 change copies already taken.
+
+## Devices apart from machines
+
+A machine's `node.key` names it in the mesh: it's the machine's peer ID, what
+`/mesh/machine` is given to, what anchors are served by and what its name is
+given to. On a machine that hasn't been split, the same key is also its
+owner's device, certified by the root, so the machine signs for the user, and
+revoking the device takes the machine out of the mesh as well.
+
+`hk device split` gives the repo owner's account a device key of its own,
+apart from the machine's, as every other account has (see [[#Accounts]]). It
+asks for the passphrase (or takes `HK_PASSPHRASE`), then, in one batch:
+
+1. It makes a key, which the root certifies.
+2. The root retracts the machine key's certificate with a `tomb`, as revoking
+   does.
+3. The new key signs again everything the machine key alone signed, up to its
+   last signature here, so it all still counts. Unlike revoking, this includes
+   the serve claims routing anchors to the machine, which still serves them.
+   `--until` names the signatures to trust instead, one for each fork, and is
+   needed if the machine key's chain has forked.
+
+The key is kept in `accounts/<uid>.key` once the batch is in, and the account
+signs with it from then on. The machine is still the mesh's, by its
+`/mesh/machine` grant, which the split requires, and still hosts the user,
+saying so with the new key's signature over its peer ID (see
+[[Mesh#Hosting]]). It keeps its name, its shell and whatever it served.
+`hk device list` shows its key as `machine`.
+
+- Revoking the device key afterwards leaves the machine in the mesh, for any
+  other user it hosts, but it no longer hosts this user. Revoking the machine
+  key, from another machine, takes away its `/mesh/machine` and the anchors it
+  served, as before.
+- The machine that makes a mesh is split from the start: the first
+  `hk node invite` splits it once it has made the user. A machine that joins
+  is its user's device by its machine key until `hk device split` is run on
+  it. (`hk node invite --device` certifies a key other than the joiner's
+  machine key, as for an account on a shared host.)
+- A running node takes the new key up when it's told to reload, which
+  `hk device split` does. A process that opened the repo before the split,
+  such as the mount, is refused the next time it signs, since what the machine
+  key signs no longer counts for anyone: restart it.
+- Older builds follow the claims, but take a split machine for a revoked
+  device, so they don't list it in the mount's `machines/`.
+- A volume's superblock seals the machine key, not the device key, so
+  `hk volume restore --same-node` brings back a machine that isn't split.
+  Split it again.
 
 ## The sealed root
 
@@ -286,7 +336,8 @@ no remedy yet short of a purge, which holokeep lacks.
 
 One [[Storage|repo]] can serve several users. Each is an **account**,
 identified by a numeric user ID (uid). An account has a device key stored in
-`accounts/` (the repo owner's is `node.key`) and, once it's in a mesh, a
+`accounts/` (the repo owner's is `node.key` until it's split from the machine;
+see [[#Devices apart from machines]]) and, once it's in a mesh, a
 user. An account belongs either to a user of the host machine, or to an
 otherwise unused uid for a user that the machine hosts but who has no login
 there.

@@ -72,6 +72,7 @@ become. Add a line to the right index for each new note.
 - [rotation-re-signs-and-duplicity-voids](decisions/rotation-re-signs-and-duplicity-voids.md): accepted, built in 0.7.0: the new root re-signs what the old one signed up to its last sign; every root names the user, only the latest signs; two rotations from one event void each other
 - [groups-beyond-the-mesh](decisions/groups-beyond-the-mesh.md): proposed: named roles become groups, histories of grants of their own that can span meshes, with /group/invite and /group/disinvite
 - [owner-device-split-opt-in](decisions/owner-device-split-opt-in.md): accepted: the owner's own device key, apart from node.key, opt-in for existing repos by a command with the passphrase
+- [a-split-machine-is-only-a-machine](decisions/a-split-machine-is-only-a-machine.md): accepted: after `hk device split`, node.key is only a machine, by its /mesh/machine grant; its certificate retracted, its claims re-signed (0.8.0)
 
 ## Lessons
 
@@ -105,6 +106,7 @@ become. Add a line to the right index for each new note.
 - [a-question-on-an-unchecked-premise](lessons/a-question-on-an-unchecked-premise.md): asked the user to choose how to keep mode and mtime through the shard/work split, though the mount never showed them
 - [wiki-pages-gone-after-a-fold](lessons/wiki-pages-gone-after-a-fold.md): six wiki pages dropped by the first commit after ender restarted on 0.5.9; restored; cause open, gone marks now logged with who asked
 - [a-wait-read-its-answer-once](lessons/a-wait-read-its-answer-once.md): fork_merge's flake, a `$(…)` in a wait's arguments read once; guard `same_content`
+- [grant-evidence-compared-with-itself](lessons/grant-evidence-compared-with-itself.md): a certificate arriving with no grant changing was never told to members, before and after read from the same database; guard the mesh scenario `split`
 
 ## Episodes
 

@@ -119,14 +119,22 @@ impl Key {
     }
 }
 
-/// The key a repo signs with for one of the host's accounts: the node's
-/// own for its owner, otherwise one of the account's own in `accounts/`,
-/// made the first time it's needed.
+/// The key a repo signs with for one of the host's accounts.
+///
+/// It's one of the account's own in `accounts/`, made the first time it's
+/// needed; for its owner, the node's, till `hk device split` gives them
+/// one of their own there (see `own_key`).
 pub fn account_key(repo: &Path, uid: u32) -> io::Result<Key> {
-    if uid == rustix::process::getuid().as_raw() {
+    let own = own_key(repo, uid);
+    if uid == rustix::process::getuid().as_raw() && !own.exists() {
         return Key::load_or_make(&repo.join(NODE_KEY));
     }
-    Key::load_or_make(&repo.join("accounts").join(format!("{uid}.key")))
+    Key::load_or_make(&own)
+}
+
+/// Where an account's own device key is kept: in `accounts/`, by uid.
+pub fn own_key(repo: &Path, uid: u32) -> std::path::PathBuf {
+    repo.join("accounts").join(format!("{uid}.key"))
 }
 
 /// A public key's name.

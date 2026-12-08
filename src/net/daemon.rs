@@ -605,19 +605,24 @@ fn open_node(place: &Place) -> Result<(Node, bool)> {
 /// Serve the accounts the mesh is for besides its own, users sharing this
 /// machine, each with its key here.
 fn serve_accounts(node: &mut Node, dir: &Path) -> Result<()> {
+    // Its own account may have a device key of its own now
+    let key = crate::keys::account_key(dir, node.catalog().uid())?;
+    if node.catalog().signer().map(crate::keys::Key::id) != Some(key.id()) {
+        node.catalog_mut().set_signer(key)?;
+    }
     let others = node.members().others()?;
     let keys = others.into_iter().map(|uid| Ok((uid, crate::keys::account_key(dir, uid)?))).collect::<Result<Vec<_>>>()?;
     node.serve(keys)
 }
 
-/// Name this device by its hostname, if it's never been named, so members
+/// Name this machine by its hostname, if it's never been named, so members
 /// can tell it apart by more than its key; once it's named, renamed or
-/// unnamed, that's that.
-fn name_self(catalog: &crate::store::Catalog) -> Result<()> {
-    let (Some(signer), Some(claims)) = (catalog.signer(), catalog.claims()) else {
+/// unnamed, that's that. It's the machine's key that's named, whatever the
+/// account signs with (see `hk device split`).
+fn name_self(catalog: &crate::store::Catalog, machine: &libp2p::PeerId) -> Result<()> {
+    let (Some(key), Some(claims)) = (crate::keys::from_peer_id(&machine.to_string()), catalog.claims()) else {
         return Ok(());
     };
-    let key = signer.id();
     if claims.naming(&key)?.1.is_some() {
         return Ok(());
     }
@@ -646,7 +651,7 @@ fn start(node: &mut Node, place: &Place, listen: &Listen, alone: bool) -> Result
         return Ok(());
     }
     if place.is_main()
-        && let Err(e) = name_self(node.catalog())
+        && let Err(e) = name_self(node.catalog(), &node.peer_id())
     {
         eprintln!("not naming this device: {e}");
     }
