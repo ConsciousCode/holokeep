@@ -93,7 +93,10 @@ snapshot of the one in the soup) says how each piece works.
   where development happens; **miny**, a VPS (`relay = true`,
   `gateway = true`, `amino = true`) behind ufw; **theseus**; **bubby**,
   added 2026-12-08 and run by the user's AI assistant, Ezra (expected
-  among the peers, not a stranger). To update one,
+  among the peers, not a stranger), which takes each new build too.
+  The user's `~/bin/hk-update` copies to theseus and miny and restarts
+  them; bubby's copy needs sudo, so the user installs it there by hand.
+  To update one,
   copy `target/release/hk` over and restart the daemon: no need to pull
   and build there.
 - Ports: 4011 the mesh, 4015 Amino (TCP and UDP, for QUIC), 4014 the
