@@ -169,8 +169,14 @@ git and in the watch.
     utilities are built (0.7.1): the host's users add and read through a
     shared daemon, their own `hk` importing and writing files, the daemon
     passed only blocks (`get`/`put` on the socket), so no descriptors.
-    Next: devices apart from machines (opt-in split), then groups, then
-    shared anchors.
+    Devices apart from machines are built (0.8.0,
+    [[a-split-machine-is-only-a-machine]]): `hk device split` gives the
+    owner's account `accounts/<uid>.key`, retracts node.key's certificate
+    and re-signs what it alone signed; the machine stays the mesh's by
+    `/mesh/machine`. The machine founding a mesh splits at the first
+    invite; joiners split by hand. The user's ender, miny and theseus are
+    unsplit till they run it. Next: groups (design first, with the user),
+    then shared anchors.
     The mount takes hard links (0.5.1, [[hard-links-are-second-names]]):
     a second name in the same anchor, by block or copy, writes not
     shared. Anything moves between anchors as a rename (0.5.2 mount
