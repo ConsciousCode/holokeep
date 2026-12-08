@@ -130,6 +130,11 @@ the soup).
   (`<anchor>: <path> marked gone, as <name> (pid <pid>) asked`). Anything the anchor had that it no
   longer shows, because it was removed or renamed away, is marked either as gone or as
   being a block already in the soup. Renaming something large therefore copies nothing.
+  Marks last only till the next commit, which takes them in: what it imports is what
+  the work directory is laid over from then on. A mark left after that could hide what
+  it marks once the file over it went, which is likely how six of this wiki's pages
+  went on 2026-12-06 (saving by renaming a new file over an old one marks the old one
+  gone beneath it).
 - **Moving between anchors** is a rename too. The whole mount is one device, so
   nothing requires `EXDEV`. What's moved is put where it's going, then removed from
   where it was, and its anchor's history keeps it:
@@ -168,8 +173,7 @@ the soup).
   file that's just what the anchor's new value has at its path is moved into the
   shards as it is, to be [[Storage|kept whole]], or copied out if it's too small to
   keep whole (64 KiB or less), and the mount shows it from the anchor's value from
-  then on. Symlinks and directories left empty go too, and the overlay's marks, which
-  the commit has taken in. So the work directory is a cache of what's yet to be
+  then on. Symlinks and directories left empty go too. So the work directory is a cache of what's yet to be
   committed: it holds only what's changed since the last commit, files open for
   writing (they go at a commit after they're closed), and what the rules skip. A file
   is told to be what the anchor has as an unchanged file is (above), without reading

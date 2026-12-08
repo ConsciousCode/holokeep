@@ -3,8 +3,8 @@ name: wiki-pages-gone-after-a-fold
 description: "after ender's mount restarted on 0.5.9 (2026-12-06 14:34), the next commit of the wiki (14:46, carrying an edit to Storage.md) dropped six pages; the base it was over had all 21, so gone marks on those six paths existed then; what made them isn't found; restored from history"
 kind: lesson
 date: 2026-12-06
-status: open (folding off outside tests since 0.5.12)
-guard: each gone mark is logged with the asking process (0.5.11); unit test `whats_folded_as_a_mount_starts_is_all_there_after` (passes, so it doesn't reproduce the loss); the cause has no guard yet
+status: guarded since 0.8.1 (marks cleared at each commit); folding still off outside tests
+guard: unit test `whats_renamed_then_saved_over_survives_the_first_fold` (a commit leaves no marks; a page whose work copy goes behind the mount's back stays, which failed before 0.8.1); each gone mark is logged with the asking process (0.5.11), saves by renaming over too (0.8.1)
 links: [holders-left-unwalked, a-question-on-an-unchecked-premise]
 metadata:
   type: feedback
@@ -66,3 +66,13 @@ the pages were restored. Anything that takes those work copies away
 without clearing the marks would drop the two pages again. Likely fix:
 a commit that imports a work file clears the marks at its path, and
 `rename` logs the gone mark it makes.
+
+**The fix (0.8.1).** A commit's import clears the overlay's marks once
+it's checked nothing was written meanwhile: what it imports is the new
+base, so every mark is taken in. The replay test now removes the work
+copy behind the mount's back after a commit and commits again; before the
+fix the page was gone, after it the page stays. `rename` logs the gone
+mark a save over a committed file makes. The two marks on ender clear at
+its first commit of the wiki on 0.8.1. Not shown: what took the six work
+copies away on 2026-12-06 despite the fold clearing marks first, so
+folding stays off until the user decides.

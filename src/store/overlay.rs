@@ -516,6 +516,10 @@ impl Catalog {
         if !still() {
             return Ok(None);
         }
+        // What's imported is the base from here on, marks and all, so no
+        // mark says anything more: one left would hide what it marks once
+        // the work copy over it went, as six wiki pages went on 2026-12-06
+        self.clear_overlay_marks(&mount.anchor, Path::new(""))?;
         // Nothing's changed here, or only to what it's since become
         if root.as_ref() == Some(&value) {
             return Ok(Some(now.unwrap_or(value)));
@@ -953,8 +957,8 @@ mod tests {
         write(&mount.path.join("dir/new/c"), "c");
         catalog.set_overlay_mark(&anchor, Path::new("gone"), &None).expect("mark");
         let marks = catalog.overlay_marks(&anchor).expect("marks");
-        let big = resolve(&catalog, Some(root.clone()), Path::new("big"), &marks).expect("resolve").expect("big");
-        catalog.set_overlay_mark(&anchor, Path::new("moved"), &Some((big.0, big.1.expect("size")))).expect("mark");
+        let big = resolve(&catalog, Some(root), Path::new("big"), &marks).expect("resolve").expect("big");
+        catalog.set_overlay_mark(&anchor, Path::new("moved"), &Some((big.0.clone(), big.1.expect("size")))).expect("mark");
         catalog.set_overlay_mark(&anchor, Path::new("big"), &None).expect("mark");
         write(&mount.path.join("dir/sub"), "a file now");
         catalog.set_overlay_mark(&anchor, Path::new("dir/sub"), &None).expect("mark");
@@ -970,13 +974,16 @@ mod tests {
         assert_eq!(catalog.anchor_value(&anchor).expect("value"), Some(value.clone()));
         assert_eq!(catalog.remount(&mount).expect("remount"), value, "again, the same");
 
-        // What the mount would show, from the soup alone
+        // What the mount would show, from the soup alone: what's imported,
+        // its marks taken in with it
         let marks = catalog.overlay_marks(&anchor).expect("marks");
-        let names = |rel: &str| base_entries(&catalog, Some(root.clone()), Path::new(rel), &marks).expect("entries").into_keys().map(|name| String::from_utf8(name).expect("utf-8")).collect::<Vec<_>>();
+        assert!(marks.is_empty());
+        let names = |rel: &str| base_entries(&catalog, Some(value.clone()), Path::new(rel), &marks).expect("entries").into_keys().map(|name| String::from_utf8(name).expect("utf-8")).collect::<Vec<_>>();
         assert_eq!(names(""), ["change", "dir", "keep", "moved"]);
         assert_eq!(names("moved"), ["x", "y"]);
 
         // Marks move with what's renamed
+        catalog.set_overlay_mark(&anchor, Path::new("moved"), &Some((big.0, big.1.expect("size")))).expect("mark");
         catalog.move_overlay_marks(&anchor, Path::new("moved"), Path::new("again")).expect("move");
         let marks = catalog.overlay_marks(&anchor).expect("marks");
         assert!(marks.contains_key(Path::new("again")) && !marks.contains_key(Path::new("moved")));

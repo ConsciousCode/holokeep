@@ -1702,10 +1702,16 @@ impl Soup {
         let (work_from, work_to) = (self.work_path(&anchor, &from).ok_or(Errno::EROFS)?, self.work_path(&anchor, &to).ok_or(Errno::EROFS)?);
         // It's exactly what was there: what the anchor had, or nothing
         let mark = base.map(|(cid, size)| (cid, size.unwrap_or_default()));
+        // Something new saved over what the anchor had, as editors save,
+        // leaves that marked gone beneath it till it's committed
+        let saved_over = mark.is_none() && Self::base_at(&catalog, &anchor, &to)?.is_some();
         let marks = || -> Result<(), Errno> {
             catalog.clear_overlay_marks(&anchor, &to).map_err(store_errno)?;
             catalog.move_overlay_marks(&anchor, &from, &to).map_err(store_errno)?;
             catalog.set_overlay_mark(&anchor, &to, &mark).map_err(store_errno)?;
+            if saved_over {
+                say_gone(&anchor, &to);
+            }
             if Self::base_at(&catalog, &anchor, &from)?.is_some() {
                 catalog.set_overlay_mark(&anchor, &from, &None).map_err(store_errno)?;
                 say_gone(&anchor, &from);

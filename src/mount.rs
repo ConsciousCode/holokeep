@@ -3586,8 +3586,17 @@ mod tests {
         commit(&soup);
         save_in_place(&soup, "a b", b"fourth");
         commit(&soup);
-        // What it's saved over by renaming stays marked gone beneath it
-        assert!(Catalog::open_repo(&repo).expect("catalog").overlay_marks(&anchor).expect("marks").contains_key(Path::new("a b")));
+        // What it's saved over by renaming is marked gone beneath it, but
+        // only till it's committed: what's committed is the new base, and a
+        // mark left over would hide the page once its work copy went, as
+        // ender's two wiki pages still marked on 2026-12-08 would have
+        save_by_rename(&soup, "a b", b"fourth");
+        commit(&soup);
+        assert_eq!(Catalog::open_repo(&repo).expect("catalog").overlay_marks(&anchor).expect("marks"), std::collections::BTreeMap::default());
+        std::fs::remove_file(soup.work_path(&anchor, Path::new("a b")).expect("work")).expect("remove");
+        save_by_rename(&soup, "other", b"other");
+        commit(&soup);
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/a b")), b"fourth");
         drop(soup);
 
         let opened = repo.clone();
@@ -3597,7 +3606,7 @@ mod tests {
         commit(&again);
         assert_eq!(read(&again, &format!("anchors/{anchor}/a b")), b"fourth");
         let big = vec![3u8; 3_000_000];
-        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a b", b"fourth"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a b", b"fourth"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("other", b"other")]));
     }
 
     #[test]
