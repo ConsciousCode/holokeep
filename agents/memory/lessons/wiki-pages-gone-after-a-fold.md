@@ -54,3 +54,15 @@ copy away without clearing marks would. Folding clears them first.
 
 **What to do next time.** Read the mount's log for "marked gone, as":
 it names what asked. Restore from `hk fs log`'s version before.
+
+**Two days on (2026-12-08).** The journal has no "marked gone" line since
+0.5.11, but that proves little: a save by renaming a new file over a
+committed path marks the target gone in `rename` (`mark` is the source's
+base, `None` for a new file) without calling `say_gone`, so the suspect
+case goes unlogged. The live repo shows it: the wiki anchor has two gone
+marks, on `Protected Meshes.md` and `Replication and Retention.md` (two
+of the six), each shadowed by a work copy dated 2026-12-06 20:30, when
+the pages were restored. Anything that takes those work copies away
+without clearing the marks would drop the two pages again. Likely fix:
+a commit that imports a work file clears the marks at its path, and
+`rename` logs the gone mark it makes.
