@@ -18,7 +18,20 @@ metadata:
    already does across anchors.
 2. Previous versions as ClearCase's version-extended names: `name@@/`,
    looked up and never listed, entries by time and counting back
-   (`@@/-1`). The user: "I like ClearCase's syntax".
+   (`@@/-1`). The user: "I like ClearCase's syntax". Built in 0.8.3 with
+   entries named by UTC time; the user then (2026-12-09): "To avoid the
+   issues with timezones, maybe the versions could be named by number?
+   Then you can find them by `ls -l name@@/` which will automatically
+   format to the local timezone", padded with 0s to sort, any integer
+   accepted on lookup (0.8.4). Maybe later more under `@@` (metadata),
+   which may put versions under `v/`: "we can worry about that later".
+   Mount points in an old tree stay as they are now: "I don't think
+   there's a consistent way to make mount points show the version at a
+   given time … It might be better to use something like views to more
+   explicitly communicate user intent, and that would also be more honest
+   because we could say 'what it looked like at time XYZ' which is subtly
+   different from 'what it looked like at the time this root was
+   snapshotted'."
 3. Tag queries as names in `tags/`, looked up and never listed: `,` and,
    `+` or (sum of products), leading `-` not; a whole name that's a tag
    wins. Entries named readably, not by bare CID. A symlink to one is a

@@ -107,16 +107,20 @@ inode wherever it's reached, like a hard link.
 A name with `@@` after it is a read-only directory of what that name has been, as in
 ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.md`.
 
-- Each entry is named for when its set was made, in UTC, as `2026-12-09T14:03:22Z`.
-  An entry made in the same second as the one before has `.2`, `.3` after its name.
-  The entries are the versions `hk fs log` lists that had something there.
+- Entries are numbered from the oldest, `1`, `2`, …, with 0s before the smaller numbers
+  so that all are the same length and sort as text (`01` … `12`). A number is found with
+  or without its 0s, so `name@@/1` still works once there are ten. The entries are the
+  versions `hk fs log` lists that had something there.
+- `ls -l name@@/` shows when each was made, in local time: a file's version keeps its
+  own mtime, and a directory's version is shown with the time its set was made.
 - `name@@/-1` is the version before the current one, `-2` the one before that, and so
   on. Once the name has been removed, `-1` is the last version it had, so a removed file
   can be found again as `name@@/-1`.
 - A file's version is its block, and a directory's version is the whole tree as it was.
   A mount point's versions are its anchor's values, as is `anchors/<anchor>@@/`.
   Mount points within an old tree show their anchors as they are now, just as they do
-  under `cid/`.
+  under `cid/`: what a whole soup looked like at some time is a question for an
+  explicit view, not for `@@`.
 - `name@@` is never listed, so tab completion and `ls` don't show it: type it. It's only
   looked up when no file of that name exists, so a real file named `x@@` is that file.
 - Versions are copied out with `cp` like any other file; copying a whole one inside the

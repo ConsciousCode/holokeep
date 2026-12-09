@@ -397,6 +397,10 @@ pub struct Soup {
     /// needn't fetch every file in it to say how big each is. Advisory,
     /// as a stat's size is: reading reads what's there.
     sizes: Mutex<HashMap<Vec<u8>, u64>>,
+    /// When each version in a `name@@/` was set, by that directory's inode
+    /// number and the version's name there: the time a directory of them
+    /// is shown with, as a directory block says none.
+    set_at: Mutex<HashMap<(u64, Vec<u8>), SystemTime>>,
     /// Directory listings open, by handle.
     listings: Arc<Mutex<HashMap<u64, std::sync::Arc<Vec<Entry>>>>>,
     /// Directories' rules files as last read, by anchor and path.
@@ -511,6 +515,7 @@ impl Soup {
             fetcher,
             inodes: Arc::new(Mutex::new(Inodes::new())),
             sizes: Mutex::new(HashMap::new()),
+            set_at: Mutex::new(HashMap::new()),
             listings: Arc::new(Mutex::new(HashMap::new())),
             rules: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
@@ -946,11 +951,13 @@ impl Soup {
 
     /// A version of a path of an anchor, by its name in its versions'
     /// directory, and its kind if it's a file whose size is said.
-    fn version_named(catalog: &Catalog, anchor: &Link, rel: &Path, name: &OsStr) -> Result<(Inode, Option<Kind>), Errno> {
+    fn version_named(&self, catalog: &Catalog, (anchor, rel): (&Link, &Path), (dir, name): (u64, &OsStr)) -> Result<(Inode, Option<Kind>), Errno> {
         let versions = crate::fs::log(catalog, anchor, rel).map_err(store_errno)?;
-        let (cid, size) = name.to_str().and_then(|name| crate::fs::version_named(&versions, name)).ok_or(Errno::ENOENT)?;
-        let kind = size.filter(|_| cid.codec() == crate::cid::RAW_CODEC).map(|size| Kind::File(size, Meta::default()));
-        Ok((Inode::Node(cid, None), kind))
+        let version = name.to_str().and_then(|name| crate::fs::version_named(&versions, name)).ok_or(Errno::ENOENT)?;
+        // By the name it's looked up by, which may be `-1` or have no 0s
+        self.note_set(dir, &[crate::fs::Numbered { name: name.to_string_lossy().into_owned(), ..version.clone() }]);
+        let kind = version.size.filter(|_| version.cid.codec() == crate::cid::RAW_CODEC).map(|size| Kind::File(size, Meta::default()));
+        Ok((Inode::Node(version.cid, None), kind))
     }
 
     /// The versions of a path of an anchor, as looked up by a name in a
@@ -1038,7 +1045,31 @@ impl Soup {
             return self.served_attr(ino);
         }
         let kind = self.kind(&*self.catalog()?, &inode)?;
-        Ok(self.attr_with(ino, &kind, self.writes(&inode)))
+        Ok(Self::dated(self.attr_with(ino, &kind, self.writes(&inode)), self.set_when(&inode)))
+    }
+
+    /// When a directory that's a version in a `name@@/` was set.
+    fn set_when(&self, inode: &Inode) -> Option<SystemTime> {
+        let Inode::Node(_, Some(via)) = inode else {
+            return None;
+        };
+        self.set_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(via).copied()
+    }
+
+    /// Attributes with their times all this, if it's said.
+    fn dated(attr: FileAttr, when: Option<SystemTime>) -> FileAttr {
+        when.map_or(attr, |when| FileAttr { atime: when, mtime: when, ctime: when, crtime: when, ..attr })
+    }
+
+    /// Note when each of these versions in the `name@@/` of this inode
+    /// number was set.
+    fn note_set(&self, dir: u64, versions: &[crate::fs::Numbered]) {
+        let mut set_at = self.set_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for version in versions {
+            if let Some(when) = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(version.at)) {
+                set_at.insert((dir, version.name.clone().into_bytes()), when);
+            }
+        }
     }
 
     /// Whether an inode can be written to.
@@ -1123,7 +1154,7 @@ impl Soup {
                 inode
             },
             Inode::Versions(anchor, rel, _) => {
-                let (inode, kind) = Self::version_named(&catalog, &anchor, &rel, name)?;
+                let (inode, kind) = self.version_named(&catalog, (&anchor, &rel), (dir, name))?;
                 known = kind;
                 inode
             },
@@ -1150,9 +1181,9 @@ impl Soup {
             (inode, shown)
         };
         drop(catalog);
-        let writable = self.writes(&inode);
+        let (writable, when) = (self.writes(&inode), self.set_when(&inode));
         let ino = self.inodes().of(inode);
-        Ok(self.attr_with(ino, &kind, writable))
+        Ok(Self::dated(self.attr_with(ino, &kind, writable), when))
     }
 
     /// A directory's entries, but `.` and `..`.
@@ -1222,13 +1253,12 @@ impl Soup {
                 let entries = self.overlay_entries(&catalog, &anchor, &rel, &via)?;
                 with_kinds(entries)?
             },
-            // By when each was set: what's counted back from now is only
-            // looked up
+            // By number: what's counted back from now is only looked up
             Inode::Versions(anchor, rel, _) => {
-                let versions = crate::fs::log(&catalog, &anchor, &rel).map_err(store_errno)?;
-                let named = crate::fs::version_names(&versions);
-                self.note_sizes(&named.iter().map(|(name, cid, size)| export::Listed { name: name.clone().into_bytes(), cid: cid.clone(), size: *size }).collect::<Vec<_>>());
-                with_kinds(named.into_iter().map(|(name, cid, _)| (name.into_bytes(), Inode::Node(cid, None))).collect())?
+                let versions = crate::fs::numbered(&crate::fs::log(&catalog, &anchor, &rel).map_err(store_errno)?);
+                self.note_sizes(&versions.iter().map(|version| export::Listed { name: version.name.clone().into_bytes(), cid: version.cid.clone(), size: version.size }).collect::<Vec<_>>());
+                self.note_set(ino, &versions);
+                with_kinds(versions.into_iter().map(|version| (version.name.into_bytes(), Inode::Node(version.cid, None))).collect())?
             },
             Inode::Loose(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
@@ -3732,21 +3762,19 @@ mod tests {
         assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("copy", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("edited", &changed), ("part", &[3u8; 20])]));
     }
 
-    /// A name with `@@` after it is the versions of what it names, by
-    /// when each was set, and `-1` the one before now: of a file, gone or
+    /// A name with `@@` after it is the versions of what it names,
+    /// numbered, and `-1` the one before now: of a file, gone or
     /// not, a directory, or a whole anchor; looked up, never listed, and
     /// only where no name's taken already.
     #[test]
     fn a_name_with_at_at_after_it_is_its_versions() {
         let scratch = Scratch::new("mount-versions");
-        let (soup, anchor, _) = writable(&scratch);
+        let (soup, anchor, repo) = writable(&scratch);
         let top = format!("anchors/{anchor}");
         save(&soup, &anchor, "a", b"second");
-        let versions = names(&soup, &format!("{top}/a@@"));
-        assert_eq!(versions.len(), 2, "{versions:?}");
-        assert!(versions.iter().all(|name| name.ends_with('Z') || name.contains("Z.")), "{versions:?}");
+        assert_eq!(names(&soup, &format!("{top}/a@@")), ["1", "2"]);
         assert_eq!(read(&soup, &format!("{top}/a@@/-1")), b"first");
-        assert_eq!(read(&soup, &format!("{top}/a@@/{}", versions.last().expect("last"))), b"second");
+        assert_eq!(read(&soup, &format!("{top}/a@@/2")), b"second");
         assert_eq!(ino(&soup, &format!("{top}/a@@/-2")).err(), Some(Errno::ENOENT));
         assert!(!names(&soup, &top).iter().any(|name| name.contains("@@")), "never listed");
         assert_eq!(ino(&soup, &format!("{top}/a@@/-1")).expect("version").perm & 0o222, 0, "not to be written to");
@@ -3761,9 +3789,11 @@ mod tests {
         assert_eq!(ino(&soup, &format!("{top}/@@")).err(), Some(Errno::ENOENT));
 
         // A directory's are whole trees, and an anchor's its every value
-        let dirs = names(&soup, &format!("{top}/dir@@"));
-        assert_eq!(dirs.len(), 1, "{dirs:?}");
-        assert_eq!(read(&soup, &format!("{top}/dir@@/{}/deep/c", dirs.first().expect("one"))), b"sea");
+        assert_eq!(names(&soup, &format!("{top}/dir@@")), ["1"]);
+        assert_eq!(read(&soup, &format!("{top}/dir@@/1/deep/c")), b"sea");
+        // Shown with when it was set, as a directory block says no time
+        let set = crate::fs::log(&Catalog::open_repo(&repo).expect("catalog"), &anchor, Path::new("dir")).expect("log").first().expect("set").at;
+        assert_eq!(ino(&soup, &format!("{top}/dir@@/1")).expect("version").mtime, SystemTime::UNIX_EPOCH + Duration::from_secs(set));
         assert_eq!(names(&soup, &format!("{top}@@")).len(), 3);
         assert_eq!(read(&soup, &format!("{top}@@/-1/a")), b"second");
 
