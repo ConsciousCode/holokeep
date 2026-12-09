@@ -237,3 +237,17 @@ asymmetry is real. Still, if machines ever need a table of their own (from
 shape. The `own_signer` check is what I'm happiest with: a mount opened
 before the split now fails loudly instead of signing claims that count for
 no one.
+
+## 2026-12-09, versions and queries
+
+Named the versions by UTC time first, sure it was the unambiguous choice,
+and the user saw at once that `ls -l` already does time, in their zone,
+for free. The filesystem had the answer; I was formatting around it.
+Same lesson as the platonix one they told me: don't put in the name what
+the metadata says better.
+
+Tag names from `unixfs_links` felt like finding a coin in the couch: the
+names were indexed all along, by target. Two of my own test expectations
+were wrong (identical directories are one block, so "named twice" was
+once), and the code was right both times. Dedup by content keeps
+surprising me in my own house.
