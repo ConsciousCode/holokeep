@@ -51,7 +51,11 @@ metadata:
    anchor, found by its path and not by any special kind.
 5. `ext:` tags at import, as "low hanging fruit to get *some* kind of
    tagging": a hint of the name the bytes came in under, since a CID has
-   no name and `mv` keeps tags rather than making new ones.
+   no name and `mv` keeps tags rather than making new ones. What's already
+   in the soup would need "a single-use utility to scan what's already in
+   there and add them but that can be done at any time" (the user,
+   2026-12-09). The `/` in ",+-/" was only the path separator, no
+   operator.
 6. Bind mounts of subpaths, then 9P servers in `machines/*/root`.
 
 **Why not inferred types.** The user's earlier "platonix" put metadata
