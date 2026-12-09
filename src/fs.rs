@@ -322,6 +322,62 @@ pub fn log(catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<Vec<Version>>
     Ok(versions)
 }
 
+/// The versions of a log that had something there, oldest first, each
+/// named by when it was set, in UTC, as `2026-12-09T14:03:22Z`.
+///
+/// One set in the same second as one before has `.2`, `.3` after its
+/// name. With each, what it was and the size it was said to be.
+pub fn version_names(versions: &[Version]) -> Vec<(String, Link, Option<u64>)> {
+    let mut named: Vec<(String, Link, Option<u64>)> = Vec::new();
+    let mut same = 1_u64;
+    let mut last = None;
+    for version in versions {
+        let Was::There(cid, size) = &version.was else {
+            continue;
+        };
+        let when = utc(version.at);
+        same = if last.as_ref() == Some(&when) { same.saturating_add(1) } else { 1 };
+        let name = if same > 1 { format!("{when}.{same}") } else { when.clone() };
+        last = Some(when);
+        named.push((name, cid.clone(), *size));
+    }
+    named
+}
+
+/// Which version of a log a name says: one named as `version_names`
+/// names it, or `-n`, the nth before what's there now, so `-1` is the
+/// last before it, or, once it's gone, the last it was.
+pub fn version_named(versions: &[Version], name: &str) -> Option<(Link, Option<u64>)> {
+    let mut named = version_names(versions);
+    if let Some(back) = name.strip_prefix('-') {
+        let back: usize = back.parse().ok().filter(|&back| back > 0)?;
+        // What's there now isn't before itself
+        if versions.last().is_some_and(|now| matches!(now.was, Was::There(..))) {
+            named.pop();
+        }
+        let (_, cid, size) = named.into_iter().rev().nth(back.checked_sub(1)?)?;
+        return Some((cid, size));
+    }
+    named.into_iter().find(|(named, ..)| named == name).map(|(_, cid, size)| (cid, size))
+}
+
+/// Seconds since the epoch as a UTC time, `2026-12-09T14:03:22Z`: the
+/// day from the count of days, as in Howard Hinnant's `civil_from_days`.
+fn utc(secs: u64) -> String {
+    let (days, of_day) = (secs / 86_400, secs % 86_400);
+    // Days from 0000-03-01, in eras of 400 years, each 146097 days
+    let since = days.saturating_add(719_468);
+    let (era, of_era) = (since / 146_097, since % 146_097);
+    let year_of_era = of_era.saturating_sub(of_era / 1460).saturating_add(of_era / 36_524).saturating_sub(of_era / 146_096) / 365;
+    let of_year = of_era.saturating_sub(year_of_era.saturating_mul(365).saturating_add(year_of_era / 4).saturating_sub(year_of_era / 100));
+    // Months from March, of 153 days each five
+    let month_index = of_year.saturating_mul(5).saturating_add(2) / 153;
+    let day = of_year.saturating_sub(month_index.saturating_mul(153).saturating_add(2) / 5).saturating_add(1);
+    let month = if month_index < 10 { month_index.saturating_add(3) } else { month_index.saturating_sub(9) };
+    let year = year_of_era.saturating_add(era.saturating_mul(400)).saturating_add(u64::from(month <= 2));
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
+}
+
 /// Set each anchor to what it is with marks over it: one set each, of
 /// every head it has.
 fn edit(catalog: &mut Catalog, edits: BTreeMap<Vec<u8>, (Link, Marks)>) -> Result<Vec<(Link, Link)>> {

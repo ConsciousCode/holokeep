@@ -119,7 +119,14 @@ enum Inode {
     /// A path of an anchor served live, by the service of this node's
     /// that serves it (see `served`), reached where the anchor is.
     Served(Link, String, PathBuf, Via),
+    /// Each version a path of an anchor has had, by when it was set:
+    /// what the path's name with `@@` after it names, as in `ClearCase`,
+    /// looked up in the directory it's reached through.
+    Versions(Link, PathBuf, Via),
 }
+
+/// What's after a name to name its versions (see `Inode::Versions`).
+const VERSIONS: &[u8] = b"@@";
 
 /// The top's inode number.
 const ROOT: u64 = 1;
@@ -147,7 +154,7 @@ impl Inodes {
     /// replaced there, which the kernel may yet ask after.
     fn is_current(&self, ino: u64) -> bool {
         match self.get(ino) {
-            Some(inode @ (Inode::Path(..) | Inode::Node(..) | Inode::Tag(_) | Inode::Loose(_))) => self.by_key.get(&Self::key(&inode)) == Some(&ino),
+            Some(inode @ (Inode::Path(..) | Inode::Node(..) | Inode::Tag(_) | Inode::Loose(_) | Inode::Versions(..))) => self.by_key.get(&Self::key(&inode)) == Some(&ino),
             _ => true,
         }
     }
@@ -218,6 +225,7 @@ impl Inodes {
             Some(Inode::Tag(_)) => 4,
             Some(Inode::Loose(_)) => 3,
             Some(Inode::Node(_, via)) => via.map_or(2, |(dir, _)| dir),
+            Some(Inode::Versions(_, _, via)) => via.map_or(3, |(dir, _)| dir),
             Some(Inode::Served(anchor, service, rel, via)) => match rel.parent() {
                 Some(above) if !rel.as_os_str().is_empty() => self.of(Inode::Served(anchor, service, above.to_path_buf(), via)),
                 Some(_) | None => via.map_or(3, |(dir, _)| dir),
@@ -242,6 +250,7 @@ impl Inodes {
             Inode::Node(cid, via) => [b"n".as_slice(), &cid.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Path(anchor, rel, via) => [b"p".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Loose(name) => [b"l".as_slice(), name].concat(),
+            Inode::Versions(anchor, rel, via) => [b"v".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Served(anchor, service, rel, via) => {
                 [b"s".as_slice(), &anchor.to_bytes(), &Self::via_key(via), service.as_bytes(), &[0], rel.as_os_str().as_bytes()].concat()
             },
@@ -259,7 +268,7 @@ impl Inodes {
 
     fn of(&mut self, inode: Inode) -> u64 {
         let key = match &inode {
-            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) => Self::key(&inode),
+            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) => Self::key(&inode),
             Inode::Root => return 1,
             Inode::Cids => return 2,
             Inode::Anchors => return 3,
@@ -906,6 +915,62 @@ impl Soup {
         overlay::resolve(&Cached(catalog), root, rel, &marks).map_err(|e| errno(&e))
     }
 
+    /// What a name in a directory of an anchor is, and its kind as it's
+    /// kept, if that's been found: a path of the anchor, or, if nothing's
+    /// there and the name's another with `@@` after it, that one's versions.
+    fn path_named(&self, catalog: &Catalog, (anchor, rel, via): (Link, PathBuf, Via), (dir, name): (u64, &OsStr)) -> Result<(Inode, Option<Kind>), Errno> {
+        let child = rel.join(name);
+        if let Some(at) = self.at(catalog, &anchor, &child)? {
+            let kind = self.kind_at(catalog, &anchor, &child, Some(at))?;
+            return Ok((Inode::Path(anchor, child, via), Some(kind)));
+        }
+        let named = name.as_bytes().strip_suffix(VERSIONS).filter(|named| !named.is_empty()).ok_or(Errno::ENOENT)?;
+        Ok((self.versions_of(catalog, (anchor, rel.join(OsStr::from_bytes(named))), (dir, name))?, None))
+    }
+
+    /// A tag of `tags/`, by its name there, or by its CID.
+    fn tag_named(catalog: &Catalog, name: &OsStr) -> Result<Inode, Errno> {
+        let claims = catalog.claims().ok_or(Errno::ENOENT)?;
+        let tag = name.to_str().and_then(crate::claim::tag).filter(|tag| claims.tagged(tag.multihash()).is_ok_and(|tagged| !tagged.is_empty()));
+        tag.or_else(|| name.to_str().and_then(|name| name.parse::<Link>().ok())).map(Inode::Tag).ok_or(Errno::ENOENT)
+    }
+
+    /// What's tagged with a tag, by its CID, if it's here to read.
+    fn tagged_named(&self, catalog: &Catalog, tag: &Link, cid: Link) -> Result<Inode, Errno> {
+        let claims = catalog.claims().ok_or(Errno::ENOENT)?;
+        if !claims.tagged(tag.multihash()).map_err(store_errno)?.contains(&cid) || !self.reachable(catalog, &cid)? {
+            return Err(Errno::ENOENT);
+        }
+        Ok(Inode::Node(cid, None))
+    }
+
+    /// A version of a path of an anchor, by its name in its versions'
+    /// directory, and its kind if it's a file whose size is said.
+    fn version_named(catalog: &Catalog, anchor: &Link, rel: &Path, name: &OsStr) -> Result<(Inode, Option<Kind>), Errno> {
+        let versions = crate::fs::log(catalog, anchor, rel).map_err(store_errno)?;
+        let (cid, size) = name.to_str().and_then(|name| crate::fs::version_named(&versions, name)).ok_or(Errno::ENOENT)?;
+        let kind = size.filter(|_| cid.codec() == crate::cid::RAW_CODEC).map(|size| Kind::File(size, Meta::default()));
+        Ok((Inode::Node(cid, None), kind))
+    }
+
+    /// The versions of a path of an anchor, as looked up by a name in a
+    /// directory: of the anchor a mount point there names, if it's one;
+    /// none if it's never been anything.
+    fn versions_of(&self, catalog: &Catalog, (anchor, rel): (Link, PathBuf), (dir, name): (u64, &OsStr)) -> Result<Inode, Errno> {
+        let mounted = match self.at(catalog, &anchor, &rel)? {
+            Some(at) => match self.kind_at(catalog, &anchor, &rel, Some(at))? {
+                Kind::Symlink(target) => crate::claim::anchor_target(&target),
+                _ => None,
+            },
+            None => None,
+        };
+        let (anchor, rel) = mounted.map_or((anchor, rel), |mounted| (mounted, PathBuf::new()));
+        if crate::fs::log(catalog, &anchor, &rel).map_err(store_errno)?.is_empty() {
+            return Err(Errno::ENOENT);
+        }
+        Ok(Inode::Versions(anchor, rel, Some((dir, name.as_bytes().to_vec()))))
+    }
+
     /// A directory of an anchor's entries: its work directory's over what
     /// the anchor had there.
     fn overlay_entries(&self, catalog: &Catalog, anchor: &Link, rel: &Path, via: &Via) -> Result<Vec<(Vec<u8>, Inode)>, Errno> {
@@ -1036,7 +1101,10 @@ impl Soup {
                     Inode::Path(anchor, PathBuf::new(), None)
                 },
                 _ if self.loose_path(name.as_bytes()).is_some_and(|path| path.exists()) => Inode::Loose(name.as_bytes().to_vec()),
-                _ => return Err(Errno::ENOENT),
+                _ => {
+                    let anchor = name.as_bytes().strip_suffix(VERSIONS).and_then(|named| cid(OsStr::from_bytes(named)).ok()).filter(crate::claim::is_anchor).ok_or(Errno::ENOENT)?;
+                    self.versions_of(&catalog, (anchor, PathBuf::new()), (dir, name))?
+                },
             },
             // A machine that keeps no machine anchor isn't there
             Inode::Machines => match name.to_str().map(|name| crate::machine::named(&catalog, name)).transpose().map_err(store_errno)?.flatten() {
@@ -1050,27 +1118,17 @@ impl Soup {
             Inode::Loose(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
             Inode::Path(anchor, rel, via) => {
-                let child = rel.join(name);
-                let at = self.at(&catalog, &anchor, &child)?.ok_or(Errno::ENOENT)?;
-                known = Some(self.kind_at(&catalog, &anchor, &child, Some(at))?);
-                Inode::Path(anchor, child, via)
+                let (inode, kind) = self.path_named(&catalog, (anchor, rel, via), (dir, name))?;
+                known = kind;
+                inode
             },
-            Inode::Tags => {
-                let claims = catalog.claims().ok_or(Errno::ENOENT)?;
-                let tag = name.to_str().and_then(crate::claim::tag).filter(|tag| claims.tagged(tag.multihash()).is_ok_and(|tagged| !tagged.is_empty()));
-                Inode::Tag(match tag {
-                    Some(tag) => tag,
-                    None => cid(name)?,
-                })
+            Inode::Versions(anchor, rel, _) => {
+                let (inode, kind) = Self::version_named(&catalog, &anchor, &rel, name)?;
+                known = kind;
+                inode
             },
-            Inode::Tag(tag) => {
-                let claims = catalog.claims().ok_or(Errno::ENOENT)?;
-                let cid = cid(name)?;
-                if !claims.tagged(tag.multihash()).map_err(store_errno)?.contains(&cid) || !self.reachable(&catalog, &cid)? {
-                    return Err(Errno::ENOENT);
-                }
-                Inode::Node(cid, None)
-            },
+            Inode::Tags => Self::tag_named(&catalog, name)?,
+            Inode::Tag(tag) => self.tagged_named(&catalog, &tag, cid(name)?)?,
             Inode::Node(dir, _) => {
                 let entries = export::list(&*catalog, &dir).map_err(|e| errno(&e))?;
                 self.note_sizes(&entries);
@@ -1163,6 +1221,14 @@ impl Soup {
             Inode::Path(anchor, rel, via) => {
                 let entries = self.overlay_entries(&catalog, &anchor, &rel, &via)?;
                 with_kinds(entries)?
+            },
+            // By when each was set: what's counted back from now is only
+            // looked up
+            Inode::Versions(anchor, rel, _) => {
+                let versions = crate::fs::log(&catalog, &anchor, &rel).map_err(store_errno)?;
+                let named = crate::fs::version_names(&versions);
+                self.note_sizes(&named.iter().map(|(name, cid, size)| export::Listed { name: name.clone().into_bytes(), cid: cid.clone(), size: *size }).collect::<Vec<_>>());
+                with_kinds(named.into_iter().map(|(name, cid, _)| (name.into_bytes(), Inode::Node(cid, None))).collect())?
             },
             Inode::Loose(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
@@ -3664,6 +3730,46 @@ mod tests {
             *first = b'x';
         }
         assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("copy", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("edited", &changed), ("part", &[3u8; 20])]));
+    }
+
+    /// A name with `@@` after it is the versions of what it names, by
+    /// when each was set, and `-1` the one before now: of a file, gone or
+    /// not, a directory, or a whole anchor; looked up, never listed, and
+    /// only where no name's taken already.
+    #[test]
+    fn a_name_with_at_at_after_it_is_its_versions() {
+        let scratch = Scratch::new("mount-versions");
+        let (soup, anchor, _) = writable(&scratch);
+        let top = format!("anchors/{anchor}");
+        save(&soup, &anchor, "a", b"second");
+        let versions = names(&soup, &format!("{top}/a@@"));
+        assert_eq!(versions.len(), 2, "{versions:?}");
+        assert!(versions.iter().all(|name| name.ends_with('Z') || name.contains("Z.")), "{versions:?}");
+        assert_eq!(read(&soup, &format!("{top}/a@@/-1")), b"first");
+        assert_eq!(read(&soup, &format!("{top}/a@@/{}", versions.last().expect("last"))), b"second");
+        assert_eq!(ino(&soup, &format!("{top}/a@@/-2")).err(), Some(Errno::ENOENT));
+        assert!(!names(&soup, &top).iter().any(|name| name.contains("@@")), "never listed");
+        assert_eq!(ino(&soup, &format!("{top}/a@@/-1")).expect("version").perm & 0o222, 0, "not to be written to");
+
+        // Gone, it's still had, the last it was being the one before now
+        let dir = ino(&soup, &top).expect("top").ino.0;
+        soup.unlink(dir, OsStr::new("a")).expect("unlink");
+        soup.commit();
+        assert_eq!(ino(&soup, &format!("{top}/a")).err(), Some(Errno::ENOENT));
+        assert_eq!(read(&soup, &format!("{top}/a@@/-1")), b"second");
+        assert_eq!(ino(&soup, &format!("{top}/never@@")).err(), Some(Errno::ENOENT));
+        assert_eq!(ino(&soup, &format!("{top}/@@")).err(), Some(Errno::ENOENT));
+
+        // A directory's are whole trees, and an anchor's its every value
+        let dirs = names(&soup, &format!("{top}/dir@@"));
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        assert_eq!(read(&soup, &format!("{top}/dir@@/{}/deep/c", dirs.first().expect("one"))), b"sea");
+        assert_eq!(names(&soup, &format!("{top}@@")).len(), 3);
+        assert_eq!(read(&soup, &format!("{top}@@/-1/a")), b"second");
+
+        // A name that's taken is what it is
+        save(&soup, &anchor, "x@@", b"real");
+        assert_eq!(read(&soup, &format!("{top}/x@@")), b"real");
     }
 
     /// With folding off, as outside tests, what's committed stays in the

@@ -102,6 +102,26 @@ inode wherever it's reached, like a hard link.
   node would otherwise wait on that transaction to write the data. The commit is then
   retried immediately. This proceeds one level of the tree at a time.
 
+## Versions: `name@@`
+
+A name with `@@` after it is a read-only directory of what that name has been, as in
+ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.md`.
+
+- Each entry is named for when its set was made, in UTC, as `2026-12-09T14:03:22Z`.
+  An entry made in the same second as the one before has `.2`, `.3` after its name.
+  The entries are the versions `hk fs log` lists that had something there.
+- `name@@/-1` is the version before the current one, `-2` the one before that, and so
+  on. Once the name has been removed, `-1` is the last version it had, so a removed file
+  can be found again as `name@@/-1`.
+- A file's version is its block, and a directory's version is the whole tree as it was.
+  A mount point's versions are its anchor's values, as is `anchors/<anchor>@@/`.
+  Mount points within an old tree show their anchors as they are now, just as they do
+  under `cid/`.
+- `name@@` is never listed, so tab completion and `ls` don't show it: type it. It's only
+  looked up when no file of that name exists, so a real file named `x@@` is that file.
+- Versions are copied out with `cp` like any other file; copying a whole one inside the
+  soup names its block again (see Writing).
+
 ## Writing: overlays
 
 Writing to an anchor turns it into an **overlay mount**: changes are collected in a

@@ -204,3 +204,40 @@ fn a_fork_logs_each_side_that_changed_it_and_not_the_merge_taking_one() {
     assert_eq!(changes(&versions).last(), Some(&(Change::Changed, Some(a))));
     assert!(versions.iter().all(|version| version.set != merge && !version.head));
 }
+
+#[test]
+fn versions_are_named_by_when_and_counted_back_from_now() {
+    assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(utc(1_796_825_002), "2026-12-09T14:03:22Z");
+    assert_eq!(utc(4_107_542_399), "2100-02-28T23:59:59Z");
+
+    let scratch = Scratch::new("fs-version-names");
+    let (catalog, vault, _) = soup(&scratch);
+    let cid = |name: &str| locate(&catalog, &Path::new("/vault").join(name)).expect("locate").at.expect("there");
+    let (a, b, z) = (cid("notes/a.md"), cid("notes/b.md"), cid("School/z.txt"));
+    let version = |at: u64, change: Change, was: Was| Version { set: vault.clone(), at, by: Vec::new(), change, was, head: false };
+    let mut versions = vec![
+        version(1_796_825_002, Change::Added, Was::There(a.clone(), Some(1))),
+        version(1_796_825_002, Change::Changed, Was::There(b.clone(), Some(1))),
+        version(1_796_825_100, Change::Removed, Was::Absent),
+        version(1_796_825_200, Change::Unknown, Was::NotHere),
+        version(1_796_825_300, Change::Added, Was::There(z.clone(), Some(1))),
+    ];
+    let names: Vec<String> = version_names(&versions).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(names, ["2026-12-09T14:03:22Z", "2026-12-09T14:03:22Z.2", "2026-12-09T14:08:20Z"], "only what had something there, one second's apart");
+    assert_eq!(version_named(&versions, "2026-12-09T14:03:22Z.2"), Some((b.clone(), Some(1))));
+    assert_eq!(version_named(&versions, "2026-12-09T14:08:20Z"), Some((z.clone(), Some(1))));
+    assert_eq!(version_named(&versions, "2026-12-09T14:08:21Z"), None);
+
+    // Back from what's there now, which isn't before itself
+    assert_eq!(version_named(&versions, "-1"), Some((b.clone(), Some(1))));
+    assert_eq!(version_named(&versions, "-2"), Some((a, Some(1))));
+    for name in ["-3", "-0", "-", "--1", "-x"] {
+        assert_eq!(version_named(&versions, name), None, "{name}");
+    }
+    // Gone, the last it was is the one before
+    versions.push(version(1_796_825_400, Change::Removed, Was::Absent));
+    assert_eq!(version_named(&versions, "-1"), Some((z, Some(1))));
+    assert_eq!(version_named(&versions, "-2"), Some((b, Some(1))));
+}

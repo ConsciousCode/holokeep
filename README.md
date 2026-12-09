@@ -440,6 +440,7 @@ Checklist:
   - [x] Rules for value: how many copies, by keeps that say (`hk keep add --copies`, `copies=` in rules), the nearest keep on each path deciding and the most of any path winning, for audits and trims alike
   - [x] Paths from outside the mount: what's at one, its CID, anchor and tags; unlinking a directory whole in one set, reading nothing under it; making a path an anchor of its own (`hk fs stat/rm/anchor`)
   - [x] A path's history: each set of the anchor naming it that changed what's there, forks and all (`hk fs log`)
+  - [x] Versions in the mount: `name@@/` lists what a name has been by when, `name@@/-1` the one before now, gone or not, of files, directories and whole anchors (unit tests `a_name_with_at_at_after_it_is_its_versions` and `versions_are_named_by_when_and_counted_back_from_now`)
   - [ ] What's at a path through the mount itself, as extended attributes
   - [ ] `copies=0`: caches the mesh may drop whole under pressure
   - [ ] Detaching files, not only directories

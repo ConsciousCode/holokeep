@@ -1433,7 +1433,7 @@ impl Soup {
             return Ok(None);
         };
         let catalog = self.catalog()?;
-        let (from_anchor, from) = self.through_mount_point(&*catalog, &from_anchor, &from)?.unwrap_or((from_anchor, from));
+        let (from_anchor, from) = self.through_mount_point(&catalog, &from_anchor, &from)?.unwrap_or((from_anchor, from));
         // What the anchor has there, or a file in the work directory that's
         // still just what it was committed as, as committed files stay
         // there unless they're folded out
