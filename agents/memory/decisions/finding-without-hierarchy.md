@@ -1,0 +1,44 @@
+---
+name: finding-without-hierarchy
+description: "the plan for finding things beyond tags (2026-12-09): cp linking by CID, ClearCase-style name@@ versions, tag queries with , + - (sum of products), ext: tags at import, collections as folders of CID links found by back-references, explicit derived views over inferred types; in that order"
+kind: decision
+date: 2026-12-09
+status: accepted
+supersedes: []
+links: [groups-beyond-the-mesh, fewer-moving-parts]
+from: 2026-12-08-wiki-marks-and-split
+metadata:
+  type: project
+---
+
+**Decision.** In this order:
+
+1. `cp` through the mount links by CID: the kernel's `copy_file_range`
+   of a whole committed file becomes a name for the same block, as `ln`
+   already does across anchors.
+2. Previous versions as ClearCase's version-extended names: `name@@/`,
+   looked up and never listed, entries by time and counting back
+   (`@@/-1`). The user: "I like ClearCase's syntax".
+3. Tag queries as names in `tags/`, looked up and never listed: `,` and,
+   `+` or (sum of products), leading `-` not; a whole name that's a tag
+   wins. Entries named readably, not by bare CID. A symlink to one is a
+   saved search. The user: "That tag syntax is serviceable and I don't
+   think there's a better one - mm, sum of product form? Maybe ,+-/."
+4. Collections are folders: an anchor at the top of the soup filled with
+   CID links is unique, named and versioned already; "which collections
+   hold this" is a back-reference lookup, and `@name` puts one in a tag
+   query. A group claim into an anchor would be a second place membership
+   lives, so it waits until folders prove not enough. (Proposed to the
+   user, who had asked how collections would be named without pasting
+   CIDs.)
+5. `ext:` tags at import, as "low hanging fruit to get *some* kind of
+   tagging": a hint of the name the bytes came in under, since a CID has
+   no name and `mv` keeps tags rather than making new ones.
+6. Bind mounts of subpaths, then 9P servers in `machines/*/root`.
+
+**Why not inferred types.** The user's earlier "platonix" put metadata
+and structure in the VFS as directory-like constructs, and "caved under
+its own weight because introspection required it to know the file type
+and infer the intent of the user (since file types aren't mutually
+exclusive - is json text/plain or application/json?) - we can do that
+instead with explicit derived views."
