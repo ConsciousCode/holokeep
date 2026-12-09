@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig, LockOwner, MountOption, OpenFlags,
+    CopyFileRangeFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig, LockOwner, MountOption, OpenFlags,
     RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow,
     WriteFlags,
 };
@@ -1335,6 +1335,19 @@ impl Filesystem for Soup {
         }
         let _writing = self.writing();
         match self.write(fh.0, offset, data) {
+            Ok(n) => reply.written(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn copy_file_range(&self, _req: &Request, ino_in: INodeNo, fh_in: FileHandle, offset_in: u64, _ino_out: INodeNo, fh_out: FileHandle, offset_out: u64, len: u64, _flags: CopyFileRangeFlags, reply: ReplyWrite) {
+        // What a server holds is copied as it's read and written, by `cp`
+        if self.served.holds(fh_in.0) || self.served.holds(fh_out.0) {
+            reply.error(Errno::EXDEV);
+            return;
+        }
+        let _writing = self.writing();
+        match self.copy_range((ino_in.0, fh_in.0, offset_in), (fh_out.0, offset_out), len) {
             Ok(n) => reply.written(u32::try_from(n).unwrap_or(u32::MAX)),
             Err(e) => reply.error(e),
         }
@@ -3607,6 +3620,98 @@ mod tests {
         assert_eq!(read(&again, &format!("anchors/{anchor}/a b")), b"fourth");
         let big = vec![3u8; 3_000_000];
         assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a b", b"fourth"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("other", b"other")]));
+    }
+
+    /// `cp` through the mount, as the kernel's `copy_file_range` asks it:
+    /// all of a file the soup has, to a new file, names its block there,
+    /// reading and writing nothing; a copy of part of one is read and
+    /// written; and a copy written to is copied out first, as any file the
+    /// soup has is, leaving what it was copied from as it was.
+    #[test]
+    fn a_whole_file_copied_is_its_block_named_again() {
+        let scratch = Scratch::new("mount-copy-range");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let big = ino(&soup, &format!("anchors/{anchor}/big")).expect("big").ino.0;
+        let copy = |name: &str, len: u64| {
+            let from = soup.open(big, false, false).expect("open");
+            let (_, to) = soup.create(top, OsStr::new(name)).expect("create");
+            let copied = soup.copy_range((big, from, 0), (to, 0), len).expect("copy");
+            let more = soup.copy_range((big, from, copied), (to, copied), len).expect("more");
+            soup.release(from);
+            (to, copied, more)
+        };
+        let (to, copied, more) = copy("copy", u64::MAX);
+        assert_eq!((copied, more), (3_000_000, 0));
+        assert!(!soup.work_path(&anchor, Path::new("copy")).expect("work").exists(), "nothing written");
+        assert_eq!(soup.read_handle(to, 10, 4).expect("handle").expect("read"), [3u8; 4]);
+        soup.release(to);
+        let (part, copied, more) = copy("part", 10);
+        assert_eq!((copied, more), (10, 10));
+        soup.release(part);
+        assert_eq!(std::fs::metadata(soup.work_path(&anchor, Path::new("part")).expect("work")).expect("written").len(), 20);
+        let (edited, ..) = copy("edited", u64::MAX);
+        soup.write(edited, 0, b"x").expect("write");
+        soup.release(edited);
+        soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        let block = |name: &str| Soup::base_at(&catalog, &anchor, Path::new(name)).expect("at").expect("there").0;
+        assert_eq!(block("copy"), block("big"), "the same block");
+        let big = vec![3u8; 3_000_000];
+        let mut changed = big.clone();
+        if let Some(first) = changed.first_mut() {
+            *first = b'x';
+        }
+        assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("copy", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea"), ("edited", &changed), ("part", &[3u8; 20])]));
+    }
+
+    /// With folding off, as outside tests, what's committed stays in the
+    /// work directory: copied whole with `cp`, or linked with `ln`, while
+    /// it's unchanged since, it's named again by the block it was committed
+    /// as, and nothing's written; changed since, it's copied.
+    #[test]
+    fn a_committed_file_left_in_the_work_directory_is_copied_by_its_block() {
+        let scratch = Scratch::new("mount-copy-in-place");
+        let (soup, anchor, repo) = writable(&scratch);
+        soup.committer.set_folds(false);
+        let commit = || soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let data = vec![7u8; 1_000_000];
+        let (_, fh) = soup.create(top, OsStr::new("song")).expect("create");
+        soup.write(fh, 0, &data).expect("write");
+        soup.release(fh);
+        commit();
+        assert!(soup.work_path(&anchor, Path::new("song")).expect("work").exists(), "not folded");
+        let song = ino(&soup, &format!("anchors/{anchor}/song")).expect("song").ino.0;
+        let from = soup.open(song, false, false).expect("open");
+        let (_, to) = soup.create(top, OsStr::new("copied")).expect("create");
+        assert_eq!(soup.copy_range((song, from, 0), (to, 0), u64::MAX).expect("copy"), 1_000_000);
+        soup.release(to);
+        soup.release(from);
+        soup.hard_link(song, top, OsStr::new("linked")).expect("link");
+        for name in ["copied", "linked"] {
+            assert!(!soup.work_path(&anchor, Path::new(name)).expect("work").exists(), "{name}: nothing written");
+        }
+        commit();
+        let was = Soup::base_at(&Catalog::open_repo(&repo).expect("catalog"), &anchor, Path::new("song")).expect("at").expect("there").0;
+        // Changed since it was committed, it's copied
+        let fh = soup.open(song, true, false).expect("open");
+        soup.write(fh, 0, b"x").expect("write");
+        soup.release(fh);
+        soup.hard_link(song, top, OsStr::new("changed")).expect("link");
+        assert!(soup.work_path(&anchor, Path::new("changed")).expect("work").exists(), "copied");
+        commit();
+
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        let block = |name: &str| Soup::base_at(&catalog, &anchor, Path::new(name)).expect("at").expect("there").0;
+        assert_eq!((block("copied"), block("linked")), (was.clone(), was));
+        let mut changed = data.clone();
+        if let Some(first) = changed.first_mut() {
+            *first = b'x';
+        }
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/copied")), data);
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/changed")), changed);
     }
 
     #[test]

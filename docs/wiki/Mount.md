@@ -148,8 +148,17 @@ the soup).
     since the file would otherwise move out from under whatever is writing it.
 - **Hard links** give a file or symlink a second name, in the same anchor or another,
   so `mv` and `cp -a` can move or copy trees that contain them. The new name is what
-  the file is now: a mark naming its block if the anchor had it, otherwise a copy,
-  after any part still to be copied from the anchor. The soup doesn't pretend a file
+  the file is now: a mark naming its block if the anchor had it, or if it's a file in
+  the work directory still just what it was committed as (its fingerprint unchanged,
+  and not open to write); otherwise a copy, after any part still to be copied from the
+  anchor.
+- **Copies** with `cp` name blocks the same way. `cp` asks the kernel to copy a file
+  (`copy_file_range`), and the mount answers a copy of all of a file the soup has, as
+  above, to a new empty file, by marking the new path with its block: nothing is read
+  or written. The handle `cp` has open stays an empty file of no path, read from the
+  block, until something writes to it, when the file is copied out to be written to,
+  like any file the soup has. Any other copy, of part of a file or of one changed since
+  it was committed, is read and written, 8 MiB at a time. The soup doesn't pretend a file
   is mutable on its own: the names don't share later writes, so each counts one link.
   To share writes, make the file an anchor first (`hk fs anchor`): a hard link to a
   file anchor is a mount point, so whatever the anchor is set to shows under both

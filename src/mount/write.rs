@@ -53,6 +53,10 @@ const FOLDING: Duration = Duration::from_millis(50);
 /// (2026-12-06).
 const FOLDS: bool = cfg!(test);
 
+/// The most a copy that isn't of a whole file the soup has copies at once
+/// (see `Soup::copy_range`).
+const COPY_STEP: u64 = 8 << 20;
+
 /// A file open: in an anchor's work directory, and whether it's open to
 /// write.
 pub struct Handle {
@@ -68,6 +72,10 @@ pub struct Handle {
     /// What's left to copy of a partial file replaced or removed, which
     /// only those who have it open can reach.
     orphan: Option<SharedPartial>,
+    /// The block its path was made to name by copying it whole (see
+    /// `Soup::copy_range`): what's open is then an empty file of no path,
+    /// till the path has a file in the work directory again.
+    linked: Option<Link>,
 }
 
 /// What's needed of an open file to use it.
@@ -77,6 +85,7 @@ struct Opened {
     rel: PathBuf,
     writable: bool,
     orphan: Option<SharedPartial>,
+    linked: Option<Link>,
 }
 
 impl Opened {
@@ -1198,7 +1207,7 @@ impl Soup {
         if writable && let Ok(meta) = file.metadata() {
             self.committer.writer(meta.ino(), true);
         }
-        self.handles().insert(fh, Handle { file: Arc::new(file), anchor, rel, writable, unsynced, orphan: None });
+        self.handles().insert(fh, Handle { file: Arc::new(file), anchor, rel, writable, unsynced, orphan: None, linked: None });
         fh
     }
 
@@ -1211,6 +1220,7 @@ impl Soup {
             rel: handle.rel.clone(),
             writable: handle.writable,
             orphan: handle.orphan.clone(),
+            linked: handle.linked.clone(),
         })
     }
 
@@ -1333,6 +1343,13 @@ impl Soup {
             return Some(self.catalog().and_then(|catalog| export::read_at(&*catalog, &cid, offset, size).map_err(|e| errno(&e))));
         }
         let mut open = self.handle_of(fh)?;
+        if let Some(cid) = open.linked.clone() {
+            match self.relinked(fh, &open, false) {
+                Ok(Some(now)) => open = now,
+                Ok(None) => return Some(self.catalog().and_then(|catalog| export::read_at(&*catalog, &cid, offset, size).map_err(|e| errno(&e)))),
+                Err(e) => return Some(Err(e)),
+            }
+        }
         loop {
             if let Err(e) = self.fill_open(&open, offset, size, None) {
                 return Some(Err(e));
@@ -1351,7 +1368,10 @@ impl Soup {
         if let Some(written) = self.served.write(fh, offset, data) {
             return written;
         }
-        let open = self.handle_of(fh).filter(|open| open.writable).ok_or(Errno::EBADF)?;
+        let mut open = self.handle_of(fh).filter(|open| open.writable).ok_or(Errno::EBADF)?;
+        if open.linked.is_some() {
+            open = self.relinked(fh, &open, true)?.ok_or(Errno::EBADF)?;
+        }
         if let Some(anchor) = &open.anchor {
             self.keep_committed(&*self.catalog()?, anchor, &open.rel, false)?;
         }
@@ -1381,6 +1401,121 @@ impl Soup {
             self.committer.unsynced(&anchor, false);
         }
         Ok(())
+    }
+
+    /// Copy from one open file to another open to write, as `cp` asks the
+    /// kernel to (`copy_file_range`), returning how much is copied. All of
+    /// a file the soup has, to an empty file, is copied by naming its
+    /// block there, as a hard link does, so nothing's read or written;
+    /// anything else is read and written, `COPY_STEP` at most at a time.
+    pub fn copy_range(&self, (ino_in, fh_in, off_in): (u64, u64, u64), (fh_out, off_out): (u64, u64), len: u64) -> Result<u64, Errno> {
+        if let Some(copied) = self.copy_by_naming((ino_in, off_in), (fh_out, off_out), len)? {
+            return Ok(copied);
+        }
+        let step = usize::try_from(len.min(COPY_STEP)).unwrap_or(usize::MAX);
+        let data = self.read_handle(fh_in, off_in, step).unwrap_or_else(|| self.read(ino_in, off_in, step))?;
+        if data.is_empty() {
+            return Ok(0);
+        }
+        Ok(u64::try_from(self.write(fh_out, off_out, &data)?).unwrap_or(u64::MAX))
+    }
+
+    /// `copy_range` by naming a block: if what's copied is all of a file
+    /// the soup has, unchanged here, to an empty file open to write once,
+    /// the path that's open names its block from then on. A copy carried
+    /// on past what one answer can say, or past the end, copies nothing
+    /// more. None for any other copy.
+    fn copy_by_naming(&self, (ino_in, off_in): (u64, u64), (fh_out, off_out): (u64, u64), len: u64) -> Result<Option<u64>, Errno> {
+        let Some(open) = self.handle_of(fh_out).filter(|open| open.writable) else {
+            return Ok(None);
+        };
+        let (Some(anchor), Inode::Path(from_anchor, from, _)) = (open.anchor.clone(), self.inode(ino_in)?) else {
+            return Ok(None);
+        };
+        let catalog = self.catalog()?;
+        let (from_anchor, from) = self.through_mount_point(&*catalog, &from_anchor, &from)?.unwrap_or((from_anchor, from));
+        // What the anchor has there, or a file in the work directory that's
+        // still just what it was committed as, as committed files stay
+        // there unless they're folded out
+        let (cid, tsize) = match self.at(&catalog, &from_anchor, &from)? {
+            Some(At::Base(cid, tsize)) => (cid, tsize),
+            Some(At::Work(meta)) => match self.committed_as(&catalog, &from_anchor, &from, &meta)? {
+                Some(base) => base,
+                None => return Ok(None),
+            },
+            None => return Ok(None),
+        };
+        let Kind::File(size, _) = export::stat(&*catalog, &cid).map_err(|e| errno(&e))? else {
+            return Ok(None);
+        };
+        if open.linked.as_ref() == Some(&cid) && off_in == off_out {
+            return Ok(Some(size.saturating_sub(off_in).min(len)));
+        }
+        let changed_under = catalog.overlay_marks(&from_anchor).map_err(store_errno)?.keys().any(|path| path != &from && path.starts_with(&from));
+        let empty = open.file.metadata().is_ok_and(|meta| meta.len() == 0);
+        let alone = self.handles().values().filter(|handle| handle.anchor.as_ref() == Some(&anchor) && handle.rel == open.rel).count() == 1;
+        if off_in != 0 || off_out != 0 || len < size || size == 0 || open.linked.is_some() || changed_under || !empty || !alone {
+            return Ok(None);
+        }
+        self.prepare(&catalog, &anchor)?;
+        match fs::remove_file(self.work_path(&anchor, &open.rel).ok_or(Errno::EROFS)?) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_errno(&e)),
+            _ => {},
+        }
+        catalog.clear_overlay_marks(&anchor, &open.rel).map_err(store_errno)?;
+        catalog.set_overlay_mark(&anchor, &open.rel, &Some((cid.clone(), tsize.unwrap_or_default()))).map_err(store_errno)?;
+        drop(catalog);
+        if let Some(handle) = self.handles().get_mut(&fh_out) {
+            handle.linked = Some(cid);
+        }
+        self.committer.touched(&anchor);
+        Ok(Some(size))
+    }
+
+    /// What a file in the work directory was committed as, if it's still
+    /// just that, unchanged and not open to write: as committed files stay
+    /// there unless they're folded out, it's named again by that block.
+    fn committed_as(&self, catalog: &Catalog, anchor: &Link, rel: &Path, meta: &fs::Metadata) -> Result<crate::store::overlay::Base, Errno> {
+        if !meta.is_file() || self.handles().values().any(|handle| handle.writable && handle.anchor.as_ref() == Some(anchor) && handle.rel == rel) {
+            return Ok(None);
+        }
+        let Some((cid, tsize)) = Self::base_at(catalog, anchor, rel)? else {
+            return Ok(None);
+        };
+        let work = self.work_path(anchor, rel).ok_or(Errno::EROFS)?;
+        Ok(catalog.imported_in_place(&work, meta, &cid).map_err(store_errno)?.then_some((cid, tsize)))
+    }
+
+    /// A handle whose path was made to name a block by copying it whole,
+    /// open again on the file its path has in the work directory, if it
+    /// has one, or if `writing`, once it's copied out to be written to, as
+    /// any file the soup has is. None if it's to read from the block still.
+    fn relinked(&self, fh: u64, open: &Opened, writing: bool) -> Result<Option<Opened>, Errno> {
+        let Some(anchor) = &open.anchor else {
+            // At no path any more: what's open is all there is
+            if let Some(handle) = self.handles().get_mut(&fh) {
+                handle.linked = None;
+            }
+            return Ok(writing.then(|| self.handle_of(fh)).flatten());
+        };
+        let path = self.work_path(anchor, &open.rel).ok_or(Errno::EROFS)?;
+        let path = match (fs::symlink_metadata(&path).is_ok(), writing) {
+            (true, _) => path,
+            (false, true) => self.materialize(&*self.catalog()?, anchor, &open.rel, false)?,
+            (false, false) => return Ok(None),
+        };
+        let file = File::options().read(true).write(open.writable).open(path).map_err(|e| io_errno(&e))?;
+        if open.writable
+            && let (Ok(was), Ok(now)) = (open.file.metadata(), file.metadata())
+        {
+            self.committer.writer(was.ino(), false);
+            self.committer.writer(now.ino(), true);
+        }
+        if let Some(handle) = self.handles().get_mut(&fh) {
+            handle.file = Arc::new(file);
+            handle.linked = None;
+        }
+        Ok(self.handle_of(fh))
     }
 
     /// Close a file.
@@ -1563,6 +1698,11 @@ impl Soup {
                 catalog.set_overlay_mark(other, to, &Some((cid, size.unwrap_or_default()))).map_err(store_errno)
             },
             At::Work(meta) if !meta.is_dir() => {
+                if !moving
+                    && let Some((cid, tsize)) = self.committed_as(catalog, anchor, from, &meta)?
+                {
+                    return catalog.set_overlay_mark(other, to, &Some((cid, tsize.unwrap_or_default()))).map_err(store_errno);
+                }
                 Self::parents(&work_to)?;
                 if !meta.file_type().is_symlink() {
                     self.filler.fill(catalog, anchor, from, 0, usize::try_from(meta.len()).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;

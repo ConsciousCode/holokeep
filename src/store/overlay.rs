@@ -647,14 +647,25 @@ impl Catalog {
     /// to be said, are as the file has them now, its root said again
     /// with them if they've changed, as `chmod` and `touch` change them.
     fn unchanged_in_place(&mut self, path: &Path, meta: &fs::Metadata, base: &Base, preserve: bool) -> Result<Option<DagLink>> {
-        let size = meta.len();
-        let (Some((cid, Some(tsize))), Some(offsets)) = (base, &self.offsets) else {
+        let Some((cid, Some(tsize))) = base else {
             return Ok(None);
         };
         // Many files unchanged let others write between them, as many read do
         self.breathe()?;
-        let Ok(path) = fs::canonicalize(path) else {
+        if !self.imported_in_place(path, meta, cid)? {
             return Ok(None);
+        }
+        let want = if preserve { Meta::of_file(meta) } else { Meta::default() };
+        self.stamped(cid, *tsize, meta.len(), want).map(Some)
+    }
+
+    /// Whether a file in a work directory is what's at `cid`, without
+    /// reading it: unchanged since it was imported in place, as its
+    /// fingerprint says, as a blob whose ranges are, in order, the leaves
+    /// of `cid`, and cover it. Its mode and mtime aren't asked after.
+    pub fn imported_in_place(&self, path: &Path, meta: &fs::Metadata, cid: &Link) -> Result<bool> {
+        let (Some(offsets), Ok(path)) = (&self.offsets, fs::canonicalize(path)) else {
+            return Ok(false);
         };
         // A raw leaf's the whole file, and isn't read to be told so
         let leaves = if cid.codec() == RAW_CODEC {
@@ -662,7 +673,7 @@ impl Catalog {
         } else {
             match export::leaves(self, cid) {
                 Ok(leaves) => leaves,
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(false),
             }
         };
         for file in offsets.external_at(&path)? {
@@ -677,12 +688,11 @@ impl Catalog {
                 fits = fits && same && *offset == end && at == offset;
                 end = offset.saturating_add(*len);
             }
-            if fits && end == size {
-                let want = if preserve { Meta::of_file(meta) } else { Meta::default() };
-                return self.stamped(cid, *tsize, size, want).map(Some);
+            if fits && end == meta.len() {
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     /// A file's root, by its CID and tsize, said again with a mode and

@@ -427,6 +427,7 @@ Checklist:
   - [x] Names for anchors: the account's root anchor at the top, a directory made there a new anchor it names by symlink, late bound and per account (`hk anchor root`)
   - [x] Merging a joining repo's root names into the user's, as a head of its own
   - [x] Hard links: a second name, in its anchor or another, for what a file or symlink is now, by its block or copied, each written on its own after; to a file anchor, the anchor itself, as a mount point; so `mv` and `cp -a` move trees with them in (the mesh scenario `edits`)
+  - [x] Copies by block: `cp` of all of a committed file, in the work directory or not, names its block, as `ln` now does too, writing nothing (unit tests `a_whole_file_copied_is_its_block_named_again` and `a_committed_file_left_in_the_work_directory_is_copied_by_its_block`)
   - [x] Moving between anchors as a rename: what the anchor had by its block, work files moved still backing their history, mount points as links, the anchors they name untouched; marks hold their blocks till committed; no rename over a mount point drops its link (the mesh scenario `edits`)
   - [x] Mount points: a symlink to an anchor shown as the anchor, a directory of its own wherever it's reached, unless that would loop; directories reached twice are two inodes
   - [x] Committing what's open once it's synced, never a file caught halfway through being written, at a pace that backs off from at once to every 10 min as an anchor's written to often
