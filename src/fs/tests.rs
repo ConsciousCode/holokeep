@@ -84,6 +84,13 @@ fn a_path_under_cid_or_tags_is_found_too_in_no_anchor_until_a_mount_point() {
         assert_eq!((found.anchor, found.at), (None, school.clone()));
     }
     assert!(find(&catalog, &Path::new("tags/term").join(root.to_string())).is_err(), "not tagged");
+    // By the name it has where it's linked, or in a query; what no
+    // directory names, as an anchor's value, by its CID
+    catalog.tag(school.as_ref().expect("school"), &tag).expect("tag");
+    for tagged in ["tags/term/School", "tags/term,-nothing/School"] {
+        assert_eq!(find(&catalog, Path::new(tagged)).expect("find").at, school.clone(), "{tagged}");
+    }
+    assert!(find(&catalog, Path::new("tags/term/vault")).is_err());
     for nothing in ["cid", "cid/nonsense", "tags", "tags/term"] {
         assert!(find(&catalog, Path::new(nothing)).is_err(), "{nothing}");
     }

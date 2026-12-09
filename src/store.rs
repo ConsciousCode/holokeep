@@ -184,6 +184,13 @@ pub trait RefIndex {
     /// The multihashes of blocks with a link to this multihash, under any
     /// CID.
     fn backrefs(&self, key: Key<'_>) -> Result<Vec<Multihash>>;
+
+    /// The names directories link this multihash by, under any CID, and
+    /// how many links have each: none, for a store that keeps no names.
+    fn link_names(&self, key: Key<'_>) -> Result<Vec<(Vec<u8>, u64)>> {
+        let _ = key;
+        Ok(Vec::new())
+    }
 }
 
 /// Blocks a store gained and lost without being told, such as by another
@@ -4961,6 +4968,19 @@ impl BlockSource for Catalog {
 /// Every block in the repo with a link to a multihash, whichever store
 /// holds it.
 impl RefIndex for Catalog {
+    fn link_names(&self, key: Key<'_>) -> Result<Vec<(Vec<u8>, u64)>> {
+        let mut names: std::collections::BTreeMap<Vec<u8>, u64> = std::collections::BTreeMap::new();
+        for store in self.volumes.iter().flat_map(Volume::stores) {
+            if let Some(refs) = store.refs() {
+                for (name, count) in refs.link_names(key)? {
+                    let total = names.entry(name).or_default();
+                    *total = total.saturating_add(count);
+                }
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
     fn backrefs(&self, key: Key<'_>) -> Result<Vec<Multihash>> {
         let mut found = std::collections::BTreeMap::new();
         for store in self.volumes.iter().flat_map(Volume::stores) {

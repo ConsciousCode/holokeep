@@ -119,7 +119,7 @@ pub fn locate(catalog: &Catalog, path: &Path) -> Result<Located> {
 }
 
 /// Find what's at any path of the soup, following mount points: one of an
-/// anchor, or one under `cid/<cid>` or `tags/<tag>/<cid>`.
+/// anchor, or one under `cid/<cid>` or `tags/<tag>/<name or CID>`.
 pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
     let mut names = Vec::new();
     for component in path.components() {
@@ -150,17 +150,10 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
         },
         Some(b"tags") => {
             let (Some(tag), Some(name)) = (names.get(1), names.get(2)) else {
-                return Err(user(format!("{}: name a tag and a CID tagged with it", path.display())));
+                return Err(user(format!("{}: name a tag, or a query of tags, and what's under it", path.display())));
             };
-            let tag = std::str::from_utf8(tag).ok().and_then(crate::claim::tag).filter(|tag| catalog.claims().is_some_and(|claims| claims.tagged(tag.multihash()).is_ok_and(|tagged| !tagged.is_empty()))).or_else(|| named_cid(tag));
-            let cid = named_cid(name).ok_or_else(|| user(format!("{}: not a CID", String::from_utf8_lossy(name))))?;
-            let tagged = match (&tag, catalog.claims()) {
-                (Some(tag), Some(claims)) => claims.tagged(tag.multihash())?.contains(&cid),
-                _ => false,
-            };
-            if !tagged {
-                return Err(user(format!("{}: not there", path.display())));
-            }
+            let members = crate::tags::members(catalog, &String::from_utf8_lossy(tag))?;
+            let cid = crate::tags::entry(catalog, &members, name)?.ok_or_else(|| user(format!("{}: not there", path.display())))?;
             (None, Some(cid), names.get(3..).unwrap_or_default())
         },
         _ => {

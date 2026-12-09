@@ -48,6 +48,7 @@ pub mod doing;
 pub mod served;
 pub mod shell;
 pub mod store;
+pub mod tags;
 #[cfg(feature = "net")]
 pub mod net;
 #[cfg(test)]

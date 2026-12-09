@@ -200,7 +200,7 @@ enum Command {
         here: Option<u16>,
     },
     /// Mount the soup as a filesystem until interrupted: the root anchor's
-    /// names, beside cid/<cid>, anchors/<anchor> and tags/<tag>/<cid>.
+    /// names, beside cid/<cid>, anchors/<anchor> and tags/<tag or query>/<name>.
     /// What's written to an anchor is committed, setting it, once it's
     /// closed or synced and quiet a second, less often if it's written to
     /// often; a directory made at the top is a new anchor, and a link to

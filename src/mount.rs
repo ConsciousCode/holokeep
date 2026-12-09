@@ -107,7 +107,9 @@ enum Inode {
     /// Each machine that keeps a machine anchor, by name (see
     /// `crate::machine`).
     Machines,
-    Tag(Link),
+    /// A name of `tags/`: a tag, by its name or CID, or a query of tags
+    /// (see `crate::tags`).
+    Tag(String),
     /// A block: a file, the same inode wherever it's reached, or a
     /// directory, one for each place it's reached.
     Node(Link, Via),
@@ -124,6 +126,12 @@ enum Inode {
     /// looked up in the directory it's reached through.
     Versions(Link, PathBuf, Via),
 }
+
+/// What's under a name of `tags/`, by the names it's shown with.
+type Tagged = Arc<Vec<(Vec<u8>, Link)>>;
+
+/// What's under a name of `tags/`, and when that was worked out.
+type TagEntries = (std::time::Instant, Tagged);
 
 /// What's after a name to name its versions (see `Inode::Versions`).
 const VERSIONS: &[u8] = b"@@";
@@ -246,7 +254,7 @@ impl Inodes {
 
     fn key(inode: &Inode) -> Vec<u8> {
         match inode {
-            Inode::Tag(tag) => [b"t".as_slice(), &tag.to_bytes()].concat(),
+            Inode::Tag(name) => [b"t".as_slice(), name.as_bytes()].concat(),
             Inode::Node(cid, via) => [b"n".as_slice(), &cid.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Path(anchor, rel, via) => [b"p".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Loose(name) => [b"l".as_slice(), name].concat(),
@@ -401,6 +409,9 @@ pub struct Soup {
     /// number and the version's name there: the time a directory of them
     /// is shown with, as a directory block says none.
     set_at: Mutex<HashMap<(u64, Vec<u8>), SystemTime>>,
+    /// What's under each name of `tags/` looked up, named, and when that
+    /// was worked out (see `tag_entries`).
+    tag_entries: Mutex<HashMap<String, TagEntries>>,
     /// Directory listings open, by handle.
     listings: Arc<Mutex<HashMap<u64, std::sync::Arc<Vec<Entry>>>>>,
     /// Directories' rules files as last read, by anchor and path.
@@ -516,6 +527,7 @@ impl Soup {
             inodes: Arc::new(Mutex::new(Inodes::new())),
             sizes: Mutex::new(HashMap::new()),
             set_at: Mutex::new(HashMap::new()),
+            tag_entries: Mutex::new(HashMap::new()),
             listings: Arc::new(Mutex::new(HashMap::new())),
             rules: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
@@ -933,20 +945,40 @@ impl Soup {
         Ok((self.versions_of(catalog, (anchor, rel.join(OsStr::from_bytes(named))), (dir, name))?, None))
     }
 
-    /// A tag of `tags/`, by its name there, or by its CID.
+    /// A name of `tags/`, if it's there: a tag, or a query of them.
     fn tag_named(catalog: &Catalog, name: &OsStr) -> Result<Inode, Errno> {
-        let claims = catalog.claims().ok_or(Errno::ENOENT)?;
-        let tag = name.to_str().and_then(crate::claim::tag).filter(|tag| claims.tagged(tag.multihash()).is_ok_and(|tagged| !tagged.is_empty()));
-        tag.or_else(|| name.to_str().and_then(|name| name.parse::<Link>().ok())).map(Inode::Tag).ok_or(Errno::ENOENT)
-    }
-
-    /// What's tagged with a tag, by its CID, if it's here to read.
-    fn tagged_named(&self, catalog: &Catalog, tag: &Link, cid: Link) -> Result<Inode, Errno> {
-        let claims = catalog.claims().ok_or(Errno::ENOENT)?;
-        if !claims.tagged(tag.multihash()).map_err(store_errno)?.contains(&cid) || !self.reachable(catalog, &cid)? {
+        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        if !crate::tags::is_there(catalog, name).map_err(store_errno)? {
             return Err(Errno::ENOENT);
         }
-        Ok(Inode::Node(cid, None))
+        Ok(Inode::Tag(name.to_owned()))
+    }
+
+    /// What's under a name of `tags/` and here to read, each named as
+    /// `crate::tags::named` names it: as worked out at most a `TTL` ago,
+    /// so a listing's names are what each in it is looked up by.
+    fn tag_entries(&self, catalog: &Catalog, name: &str) -> Result<Tagged, Errno> {
+        let known = self.tag_entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).filter(|(when, _)| when.elapsed() < TTL).map(|(_, entries)| Arc::clone(entries));
+        if let Some(entries) = known {
+            return Ok(entries);
+        }
+        let mut here = Vec::new();
+        for block in crate::tags::members(catalog, name).map_err(store_errno)? {
+            if self.reachable(catalog, &block)? {
+                here.push(block);
+            }
+        }
+        let entries = Arc::new(crate::tags::named(catalog, &here).map_err(store_errno)?);
+        self.tag_entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned(), (std::time::Instant::now(), Arc::clone(&entries)));
+        Ok(entries)
+    }
+
+    /// What's under a name of `tags/` by its name there, or its CID.
+    fn tagged_named(&self, catalog: &Catalog, tag: &str, name: &OsStr) -> Result<Inode, Errno> {
+        let entries = self.tag_entries(catalog, tag)?;
+        let cid = name.to_str().and_then(|name| name.parse::<Link>().ok());
+        let found = entries.iter().find(|(named, block)| named.as_slice() == name.as_bytes() || cid.as_ref().is_some_and(|cid| cid.multihash() == block.multihash()));
+        found.map(|(_, block)| Inode::Node(block.clone(), None)).ok_or(Errno::ENOENT)
     }
 
     /// A version of a path of an anchor, by its name in its versions'
@@ -1159,7 +1191,7 @@ impl Soup {
                 inode
             },
             Inode::Tags => Self::tag_named(&catalog, name)?,
-            Inode::Tag(tag) => self.tagged_named(&catalog, &tag, cid(name)?)?,
+            Inode::Tag(tag) => self.tagged_named(&catalog, &tag, name)?,
             Inode::Node(dir, _) => {
                 let entries = export::list(&*catalog, &dir).map_err(|e| errno(&e))?;
                 self.note_sizes(&entries);
@@ -1230,19 +1262,14 @@ impl Soup {
                 tags.into_iter()
                     .map(|tag| {
                         let name = crate::claim::tag_name(&tag).filter(|name| !name.is_empty() && *name != "." && *name != ".." && !name.contains(['/', '\0']));
-                        (name.map_or_else(|| tag.to_string(), str::to_owned).into_bytes(), Inode::Tag(tag), Kind::Directory)
+                        let name = name.map_or_else(|| tag.to_string(), str::to_owned);
+                        (name.clone().into_bytes(), Inode::Tag(name), Kind::Directory)
                     })
                     .collect()
             },
             Inode::Tag(tag) => {
-                let tagged = catalog.claims().ok_or(Errno::ENOENT)?.tagged(tag.multihash()).map_err(store_errno)?;
-                let mut found = Vec::new();
-                for cid in tagged {
-                    if self.reachable(&catalog, &cid)? {
-                        found.push((cid.to_string().into_bytes(), Inode::Node(cid, None)));
-                    }
-                }
-                with_kinds(found)?
+                let entries = self.tag_entries(&catalog, &tag)?;
+                with_kinds(entries.iter().map(|(name, block)| (name.clone(), Inode::Node(block.clone(), None))).collect())?
             },
             Inode::Node(dir, _) => {
                 let entries = export::list(&*catalog, &dir).map_err(|e| errno(&e))?;
@@ -1934,8 +1961,15 @@ mod tests {
         assert_eq!(names(&soup, "anchors"), [anchor.to_string()]);
         assert_eq!(names(&soup, &format!("anchors/{anchor}/sub")), ["big"]);
         assert_eq!(names(&soup, "tags"), ["greeting"]);
-        assert_eq!(names(&soup, "tags/greeting"), [hello.to_string()]);
-        assert_eq!(read(&soup, &format!("tags/greeting/{hello}")), b"hello world");
+        // Named as the directories naming it do, and found by CID too
+        assert_eq!(names(&soup, "tags/greeting"), ["hello"]);
+        assert_eq!(read(&soup, "tags/greeting/hello"), b"hello world");
+        assert_eq!(ino(&soup, "tags/greeting/hello").expect("named").ino, ino(&soup, &format!("tags/greeting/{hello}")).expect("by CID").ino);
+        // A query's looked up, not listed: there, matching or not
+        assert_eq!(names(&soup, "tags/greeting,-nothing"), ["hello"]);
+        assert!(names(&soup, "tags/greeting,nothing").is_empty());
+        assert_eq!(names(&soup, "tags"), ["greeting"]);
+        assert_eq!(ino(&soup, "tags/-greeting").err(), Some(Errno::ENOENT), "a term's first factor isn't negated");
 
         // The empty identity CID is an empty file, but nothing else not here is anything
         assert_eq!(ino(&soup, "cid/bafkqaaa").expect("identity").size, 0);

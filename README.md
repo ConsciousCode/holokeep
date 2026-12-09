@@ -441,6 +441,7 @@ Checklist:
   - [x] Paths from outside the mount: what's at one, its CID, anchor and tags; unlinking a directory whole in one set, reading nothing under it; making a path an anchor of its own (`hk fs stat/rm/anchor`)
   - [x] A path's history: each set of the anchor naming it that changed what's there, forks and all (`hk fs log`)
   - [x] Versions in the mount: `name@@/` lists what a name has been, numbered, each dated by `ls -l`, `name@@/-1` the one before now, gone or not, of files, directories and whole anchors (unit tests `a_name_with_at_at_after_it_is_its_versions` and `versions_are_numbered_and_counted_back_from_now`)
+  - [x] Tag queries in the mount: `tags/a,b+c,-d/` is a sum of products, looked up and never listed, a whole tag name winning; entries named as directories name them, told apart by their CID's end, and found by CID too; a symlink to one is a saved search (unit tests `a_query_is_a_sum_of_products_and_a_whole_tag_name_wins`, `blocks_are_named_as_directories_name_them_and_told_apart_when_alike`, `the_soup_by_cid_anchor_and_tag`)
   - [ ] What's at a path through the mount itself, as extended attributes
   - [ ] `copies=0`: caches the mesh may drop whole under pressure
   - [ ] Detaching files, not only directories

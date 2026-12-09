@@ -9,7 +9,7 @@ The mounted filesystem contains:
 <name>/…            what the account's root anchor names
 cid/<cid>/…         whatever is at a CID; looked up by name, never listed
 anchors/<anchor>/…  what each anchor is now, writable
-tags/<tag>/<cid>/…  what's tagged so
+tags/<tag>/<name>/… what's tagged so, or matches a query of tags
 machines/<name>/…   each machine's machine anchor, as its shell
 ```
 
@@ -38,6 +38,28 @@ directory as to any anchor, with one difference: **`mkdir` at the top creates a 
 anchor** (an empty directory) and names it with a mount point. The same happens for a
 `mkdir` anywhere that the [[Rules]] say to *detach* what's created (give it an anchor
 of its own).
+
+## Tags and queries
+
+`tags/` lists each tag that something has, by name (or by CID, for one that isn't a
+plain name). Each tag is a directory of what has it.
+
+- **Names.** Each block in it has the name that directories most often give it: a
+  photo linked as `IMG_0042.jpg` is listed as that. Two blocks that would get the same
+  name have `~` and the end of their CID put before the extension
+  (`photo~lt75br5u.jpg`). A block no directory here names, such as an anchor's value,
+  is listed by its CID. Any block in it can also be looked up by its CID, as before.
+- **Queries.** A name under `tags/` with `,` or `+` in it, or `-` at its start, is a
+  query, looked up and never listed. `,` means *and*, `+` means *or*, and `-` before a
+  tag means *not*. `,` binds tighter, so the query is a sum of products:
+  `game,ext:.iso+emulator,-old` is what has both `game` and `ext:.iso`, together with
+  what has `emulator` but not `old`. Each term must start with a tag that isn't
+  negated. A query matching nothing is an empty directory, not an error.
+- A whole name that is a tag is that tag, even if it contains `,` or `+`. Within a
+  query, such a tag can't be named.
+- **Saved searches** are symlinks: `ln -s ~/soup/tags/game,ngc ~/soup/Games/GameCube`
+  puts that query in the soup, where it's kept, versioned and synced like any link.
+- `hk fs` takes the same paths: `hk fs stat ~/soup/tags/game,ngc/zelda.iso`.
 
 ## Mount points
 
@@ -407,7 +429,7 @@ yet synced isn't whole, so it waits.
   current value, and the item's tags. It reads what's been committed, after asking the
   mount to commit (above). It also accepts `machines/<name>/…`, as
   `anchors/<anchor>/…` of that machine's anchor, and `cid/<cid>/…` and
-  `tags/<tag>/<cid>/…`, which belong to no anchor until a path passes through a mount
+  `tags/<tag>/<name>/…`, which belong to no anchor until a path passes through a mount
   point, so only then does it report one. `--copies` adds how safe the data there is, as
   reported by `hk dag health` (see [[Replication and Retention#Checking]]), and `--ask`
   also asks other members.

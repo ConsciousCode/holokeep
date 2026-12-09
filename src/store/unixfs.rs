@@ -387,4 +387,16 @@ impl RefIndex for UnixfsStore {
         let rows = stmt.query_map([key.to_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
         rows.map(|bytes| super::decode_key(NAME, &bytes?)).collect()
     }
+
+    fn link_names(&self, key: Key<'_>) -> Result<Vec<(Vec<u8>, u64)>> {
+        // A file's chunks and a shard's sub-shards are linked by no name
+        let mut stmt = self.db.conn().prepare_cached(
+            "SELECT l.name, count(*) FROM multihashes t
+             JOIN unixfs_links l ON l.target = t.id
+             WHERE t.multihash = ?1 AND l.name != x''
+             GROUP BY l.name",
+        )?;
+        let rows = stmt.query_map([key.to_bytes()], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)))?;
+        rows.map(|row| row.map(|(name, count)| (name, u64::try_from(count).unwrap_or_default())).map_err(Into::into)).collect()
+    }
 }
