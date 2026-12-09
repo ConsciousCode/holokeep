@@ -1,6 +1,6 @@
 ---
 name: finding-without-hierarchy
-description: "the plan for finding things beyond tags (2026-12-09): cp linking by CID, ClearCase-style name@@ versions, tag queries with , + - (sum of products), ext: tags at import, collections as folders of CID links found by back-references, explicit derived views over inferred types; in that order"
+description: "the plan for finding things beyond tags (2026-12-09): cp linking by CID, ClearCase-style name@@ versions, tag queries with , + - (sum of products), ext: tags at import, collections as folders of CID links under collections/ found by back-references, explicit derived views over inferred types; in that order"
 kind: decision
 date: 2026-12-09
 status: accepted
@@ -30,7 +30,12 @@ metadata:
    query. A group claim into an anchor would be a second place membership
    lives, so it waits until folders prove not enough. (Proposed to the
    user, who had asked how collections would be named without pasting
-   CIDs.)
+   CIDs.) The user, on where they live: "If it's in the top-level,
+   that'll get cluttered pretty quickly. Instead, it might be a better
+   idea to have a meta-collection ~/soup/collections (I don't think this
+   even needs to be special-cased?) that @ pulls from." So `@name` is
+   whatever `collections/name` is, an ordinary folder of the root
+   anchor, found by its path and not by any special kind.
 5. `ext:` tags at import, as "low hanging fruit to get *some* kind of
    tagging": a hint of the name the bytes came in under, since a CID has
    no name and `mv` keeps tags rather than making new ones.
