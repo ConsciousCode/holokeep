@@ -647,8 +647,10 @@ fn lens_named(lens: &str) -> Option<&str> {
 #[derive(Subcommand, Debug)]
 enum LostCommand {
     /// Look for what was here and still matters, without anyone having let
-    /// go of it, asking the running node's members, and report what none
-    /// of them has. With members away, only says what it's still to ask
+    /// go of it, asking the running node's members whether they hold it,
+    /// and report what none of them does, each having answered; and take
+    /// back reports of what one does. With members away, only says what
+    /// it's still to ask
     Scan {
         /// Say what would be reported, and report nothing
         #[arg(long)]
@@ -4926,29 +4928,29 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
     Ok(())
 }
 
-/// Whichever of these no member has, by asking them, and how many members
-/// were away to ask.
+/// What the running node's connected members say of who holds these
+/// blocks, each asked, and how many members are away. With no node
+/// running, there must be no members, and nothing's held.
 #[cfg(feature = "net")]
-fn with_no_member(dir: &Path, blocks: Vec<Link>) -> anyhow::Result<(Vec<Link>, usize)> {
-    use holokeep::net::{daemon, mesh::Place};
+fn held_by_members(dir: &Path, blocks: &[Link]) -> anyhow::Result<(holokeep::health::Known, usize)> {
+    use holokeep::net::{check::Asking, daemon, mesh::Place};
     let place = Place::main(dir);
     let Some(peers) = daemon::ask(&place, "peers")? else {
         anyhow::ensure!(daemon::members(&place)?.list()?.is_empty(), "this repo has members to ask: start `hk node run`");
-        return Ok((blocks, 0));
+        return Ok((holokeep::health::Known::default(), 0));
     };
     let away = peers.iter().filter(|line| !line.contains("connected")).count();
     if blocks.is_empty() {
-        return Ok((blocks, away));
+        return Ok((holokeep::health::Known::default(), away));
     }
-    let (_, missing) = daemon::fetch_blocks(&place, &blocks)?.context("the node stopped")?;
-    let missing: std::collections::HashSet<String> = missing.into_iter().collect();
-    Ok((blocks.into_iter().filter(|cid| missing.contains(&cid.to_string())).collect(), away))
+    let copies = daemon::copies(&place, blocks, Asking::All)?.context("the node stopped")?;
+    Ok((copies.known, away))
 }
 
 #[cfg(not(feature = "net"))]
-#[allow(clippy::unnecessary_wraps, clippy::missing_const_for_fn)]
-fn with_no_member(_: &Path, blocks: Vec<Link>) -> anyhow::Result<(Vec<Link>, usize)> {
-    Ok((blocks, 0))
+#[allow(clippy::unnecessary_wraps)]
+fn held_by_members(_: &Path, _: &[Link]) -> anyhow::Result<(holokeep::health::Known, usize)> {
+    Ok((holokeep::health::Known::default(), 0))
 }
 
 fn same(repo: Option<PathBuf>, command: SameCommand) -> anyhow::Result<()> {
@@ -5115,25 +5117,21 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
 }
 
 fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
-    use holokeep::store::BlockIndex as _;
     let dir = repo_dir(repo)?;
     let mut repo = open_repo(Some(dir.clone()))?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
         LostCommand::Scan { dry_run } => {
-            let candidates = repo.lost_candidates()?;
-            let (lost, away) = with_no_member(&dir, candidates)?;
-            // Fetched since it was looked for, it's not
-            let lost: Vec<Link> = lost.into_iter().filter(|cid| !repo.has(cid.multihash()).unwrap_or(true)).collect();
+            let blocks = repo.lost_to_ask()?;
+            let (known, away) = held_by_members(&dir, &blocks)?;
+            let (lost, found) = repo.lost_verdicts(&blocks, &known)?;
             if away > 0 {
                 eprintln!("{} blocks may be with the {away} members away, so none is reported", lost.len());
             } else if !dry_run {
-                repo.batch(|repo| {
-                    for cid in &lost {
-                        repo.report_lost(cid)?;
-                    }
-                    anyhow::Ok(())
-                })?;
+                repo.settle_lost(&lost, &found)?;
+                if !found.is_empty() {
+                    eprintln!("took back the reports of {} blocks lost, which a member holds", found.len());
+                }
             }
             for cid in &lost {
                 writeln!(out, "{cid}")?;

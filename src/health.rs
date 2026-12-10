@@ -41,6 +41,21 @@ pub struct Known {
     pub unanswered: BTreeSet<String>,
 }
 
+impl Known {
+    /// Whether a member that answered says it holds the block, by its
+    /// multihash: so it isn't lost, whatever was said.
+    pub fn answered_holding(&self, key: &[u8]) -> bool {
+        self.elsewhere.get(key).is_some_and(|copies| copies.iter().any(|copy| self.asked.contains(&copy.peer)))
+    }
+
+    /// Whether every member asked answered, and none is known to hold the
+    /// block: lost, as far as any of them can say. One that didn't answer
+    /// may hold it, so with any such, nothing is.
+    pub fn none_holding(&self, key: &[u8]) -> bool {
+        self.unanswered.is_empty() && self.elsewhere.get(key).is_none_or(Vec::is_empty)
+    }
+}
+
 /// A block, and how safe it is.
 #[derive(Debug, Clone)]
 pub struct Health {

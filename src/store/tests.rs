@@ -4897,3 +4897,46 @@ fn devices_are_given_the_shell_by_their_users_root_key_alone() {
     here.grant_devices(&root, &genesis, std::slice::from_ref(&laptop), &[], std::slice::from_ref(&shell)).expect("grant");
     assert!(!here.grant_state(&genesis).expect("state").expect("a mesh").serves(&user, &laptop, &shell));
 }
+
+/// What trimming let go of is still looked for, as anything gone is, but
+/// it's lost only once every member asked has answered and none holds it;
+/// and a report's taken back once one says it does.
+#[test]
+fn what_s_lost_is_what_no_member_answers_it_holds() {
+    use crate::health::{Elsewhere, Known};
+    let scratch = Scratch::new("lost-verdicts");
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let data = content(3000, 5);
+    let importer = Importer { chunk_size: 1000, ..Importer::default() };
+    importer.add_file(&data[..], &mut catalog).expect("add");
+    let leaf: Link = raw(data.get(..1000).expect("chunk")).cid().clone().into();
+    assert!(catalog.drop_copies(leaf.multihash()).expect("drop").is_some(), "trimmed");
+    assert_eq!(catalog.lost_to_ask().expect("ask"), std::slice::from_ref(&leaf), "still looked for");
+
+    let key = leaf.multihash().to_bytes();
+    let holding = |peer: &str| Elsewhere { peer: peer.to_owned(), replica: Replica { label: b"theirs".to_vec(), risks: Vec::new() }, seen: 1 };
+    let asked = |peers: &[&str]| peers.iter().map(|&peer| peer.to_owned()).collect();
+    let held = Known { asked: asked(&["two"]), elsewhere: [(key, vec![holding("two")])].into(), ..Known::default() };
+    let none = Known { asked: asked(&["two"]), ..Known::default() };
+    let silent = Known { asked: asked(&["two"]), unanswered: asked(&["three"]), ..Known::default() };
+    let blocks = std::slice::from_ref(&leaf);
+    assert_eq!(catalog.lost_verdicts(blocks, &held).expect("held"), (vec![], vec![]), "held isn't lost");
+    assert_eq!(catalog.lost_verdicts(blocks, &silent).expect("silent"), (vec![], vec![]), "one that didn't answer may hold it");
+    // Sighted once, by a member that didn't answer now: still not lost
+    let stale = Known { asked: asked(&[]), unanswered: asked(&["two"]), ..held.clone() };
+    assert_eq!(catalog.lost_verdicts(blocks, &stale).expect("stale"), (vec![], vec![]));
+    let (lost, found) = catalog.lost_verdicts(blocks, &none).expect("none");
+    assert_eq!((lost.as_slice(), found.as_slice()), (blocks, &[][..]), "no one holds it");
+    catalog.settle_lost(&lost, &found).expect("report");
+    assert_eq!(catalog.lost_blocks().expect("lost").len(), 1);
+
+    // Reported, it's asked about again; a stale sighting doesn't take the
+    // report back, an answer does
+    assert_eq!(catalog.lost_to_ask().expect("ask"), std::slice::from_ref(&leaf), "looked for again");
+    assert_eq!(catalog.lost_verdicts(blocks, &stale).expect("stale"), (vec![], vec![]));
+    let (lost, found) = catalog.lost_verdicts(blocks, &held).expect("held");
+    assert_eq!((lost.as_slice(), found.as_slice()), (&[][..], blocks), "a member holds it after all");
+    catalog.settle_lost(&lost, &found).expect("take back");
+    assert!(catalog.lost_blocks().expect("lost").is_empty(), "taken back");
+    assert!(!catalog.has(leaf.multihash()).expect("has"), "and not fetched");
+}

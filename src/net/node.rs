@@ -379,8 +379,8 @@ pub struct Node {
     trickle_trim: TrickleTrim,
     next_trim: TrimId,
     weighing: Weighing,
-    /// The fetch asking members for what a scan found gone, if it's underway.
-    lost_scan: Option<FetchId>,
+    /// The check a lost scan's waiting on, and what it asked about.
+    lost_scan: Option<(CheckId, Vec<Link>)>,
     /// Fetching what writers wrote at a friend's door, as a vault's node
     /// does (see `fetch_written`).
     written_fetch: Option<FetchId>,
@@ -1611,43 +1611,46 @@ impl Node {
     }
 
     /// Look for what's gone without being let go of, and report what no
-    /// member has, once they've been asked: see `Catalog::lost_candidates`.
-    /// With a member away, it could be with them, so this waits for next time.
+    /// member holds, once each has answered; and take back reports of what
+    /// one says it holds. See `Catalog::lost_to_ask`. Members are asked
+    /// whether they hold it, not sent for it: what trimming let go of is
+    /// still there to look for, and fetching it would undo the trim. With
+    /// a member away, it could be with them, so this waits for next time.
     pub fn scan_lost(&mut self) -> Result<()> {
         if self.lost_scan.is_some() {
             return Ok(());
         }
-        let candidates = self.catalog.lost_candidates()?;
-        if candidates.is_empty() {
+        let blocks = self.catalog.lost_to_ask()?;
+        if blocks.is_empty() {
             return Ok(());
         }
         let me = self.peer_id();
         let members: Vec<PeerId> = self.members.list()?.into_keys().filter(|peer| *peer != me).collect();
         if members.is_empty() {
-            return self.report_lost(&candidates);
+            return self.settle_lost(&blocks, &crate::health::Known::default());
         }
         let connected = self.connected();
         let away = members.iter().filter(|peer| !connected.contains(peer)).count();
         if away > 0 {
-            eprintln!("{} blocks may be lost, or with the {away} members away", candidates.len());
+            eprintln!("{} blocks may be lost, or with the {away} members away", blocks.len());
             return Ok(());
         }
-        self.lost_scan = Some(self.fetch_blocks(candidates)?);
-        Ok(())
+        let keys: Vec<Multihash> = blocks.iter().filter_map(|cid| Multihash::decode(&cid.multihash().to_bytes()).ok()).collect();
+        let id = self.start_check(&keys, Asking::All)?;
+        self.lost_scan = Some((id, blocks));
+        self.finish_check(id)
     }
 
-    fn report_lost(&mut self, blocks: &[Link]) -> Result<()> {
-        let mut reported = 0usize;
-        self.catalog.batch(|catalog| {
-            for cid in blocks {
-                if catalog.report_lost(cid)?.is_some() {
-                    reported = reported.saturating_add(1);
-                }
-            }
-            Ok::<_, crate::store::Error>(())
-        })?;
-        if reported > 0 {
-            eprintln!("reported {reported} blocks lost, which no member has");
+    /// Report lost, and take back reports, as what members said of these
+    /// blocks has it.
+    fn settle_lost(&mut self, blocks: &[Link], known: &crate::health::Known) -> Result<()> {
+        let (lost, found) = self.catalog.lost_verdicts(blocks, known)?;
+        self.catalog.settle_lost(&lost, &found)?;
+        if !lost.is_empty() {
+            eprintln!("reported {} blocks lost, which no member holds", lost.len());
+        }
+        if !found.is_empty() {
+            eprintln!("took back the reports of {} blocks lost, which a member holds", found.len());
         }
         Ok(())
     }
@@ -2252,7 +2255,7 @@ impl Node {
                     && let Some(check) = self.checks.get_mut(&id)
                 {
                     unless_busy(check.answered(&self.catalog, &self.sightings, request_id, response), "noting what a member has")?;
-                    self.finish_check(id);
+                    self.finish_check(id)?;
                 }
                 return Ok(());
             },
@@ -2261,7 +2264,7 @@ impl Node {
                     && let Some(check) = self.checks.get_mut(&id)
                 {
                     check.failed(request_id);
-                    self.finish_check(id);
+                    self.finish_check(id)?;
                 }
                 return Ok(());
             },
@@ -2360,6 +2363,13 @@ impl Node {
     /// those sighted, and, as `asking` says, what connected members hosting
     /// its user answer. It's done when `next` returns `Checked` with the id.
     pub fn check(&mut self, keys: &[Multihash], asking: Asking) -> Result<CheckId> {
+        let id = self.start_check(keys, asking)?;
+        self.finish_check(id)?;
+        Ok(id)
+    }
+
+    /// Send a check's adverts, without finishing it yet.
+    fn start_check(&mut self, keys: &[Multihash], asking: Asking) -> Result<CheckId> {
         let local = self.local(self.catalog.uid())?;
         let members = self.machines_for(&local);
         let user = local.user_bytes();
@@ -2372,17 +2382,29 @@ impl Node {
         let id = self.next_check;
         self.next_check = id.wrapping_add(1);
         self.checks.insert(id, check);
-        self.finish_check(id);
         Ok(id)
     }
 
-    /// Finish a check, if it's heard back from everyone asked.
-    fn finish_check(&mut self, id: CheckId) {
+    /// Finish a check, if it's heard back from everyone asked: a lost
+    /// scan's settles what's lost.
+    fn finish_check(&mut self, id: CheckId) -> Result<()> {
         if self.checks.get(&id).is_some_and(Check::done)
             && let Some(check) = self.checks.remove(&id)
         {
-            self.ready.push_back(Event::Checked { id, known: check.known() });
+            let known = check.known();
+            match self.lost_scan.take() {
+                Some((scan, blocks)) if scan == id => match self.settle_lost(&blocks, &known) {
+                    // What couldn't be written now, the next scan finds
+                    Err(e) if e.is_busy() => eprintln!("reporting what's lost: {e}"),
+                    done => done?,
+                },
+                other => {
+                    self.lost_scan = other;
+                    self.ready.push_back(Event::Checked { id, known });
+                },
+            }
         }
+        Ok(())
     }
 
     /// The check which sent an advert.
@@ -2489,14 +2511,6 @@ impl Node {
             && let Some((_, fetch)) = self.fetches.remove(&id)
         {
             let (fetched, missing) = fetch.outcome();
-            if self.lost_scan == Some(id) {
-                self.lost_scan = None;
-                // What couldn't be written now, the next scan finds
-                match self.report_lost(&missing) {
-                    Err(e) if e.is_busy() => eprintln!("reporting what's lost: {e}"),
-                    done => done?,
-                }
-            }
             // What a client asked waits on it, which isn't the daemon's
             if !self.fetched_for_ask(id)? {
                 // Finishing one from Amino through a member, it's under that id

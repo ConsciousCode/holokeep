@@ -366,11 +366,22 @@ from looking for anything.
 - A **candidate** is a block that has a row in the `holdings` table but no copy
   recorded on this node, and that some block or claim here refers to. Collection
   deletes the holding when it lets go of a block, so a leftover holding means the
-  block disappeared some other way, for example because a file imported in place
-  was changed.
-- Candidates are fetched through the running node.
-- Those that no member has are reported, with one claim each. However, if any
-  known member is away, the scan only lists them.
+  block disappeared some other way: a file imported in place was changed, say, or
+  trimming let it go because others held it. Those others may have lost it since,
+  so a trimmed block is still looked for.
+- Blocks already reported lost that aren't here are looked for again, in case a
+  report was wrong.
+- The running node asks every connected member whether it holds each one, as
+  `hk block where --ask-all` does. Nothing is fetched, so a scan doesn't undo a
+  trim.
+- A candidate is reported, with one claim each, only if every member asked
+  answered and none holds it. A member that didn't answer (it timed out, or
+  couldn't read its database) might hold it, so then nothing is reported. If any
+  known member is away, the scan only lists what it would report.
+- A report is taken back (tombed) once a member answers that it holds the block.
+  Before 0.8.11, the scan fetched its candidates and counted a member that didn't
+  answer as not having them, so a busy member could get a block reported lost
+  while holding it.
 - A repo with other members needs its node to be running. A repo without members
   needs nothing.
 - A reference counts even if it's only from an old version in an anchor's
@@ -380,7 +391,7 @@ A running node performs the same scan 10 minutes after it starts and then once a
 day, unless started with `--no-lost-scan`. `hk node scan-lost` runs one
 immediately. Each scan first forgets blocks recorded as ranges of kept files that
 are gone (a file with no row in the shards' index and nothing at its path), so that
-they count as not here, and the scan then fetches them back or reports them. Before
+they count as not here, and the scan then finds them on a member or reports them. Before
 0.8.10, rehoming a file whose only chunk was already a block in the shards deleted
 that file and kept the ranges. `hk node status` says how many blocks are lost. `hk lost add`
 reports blocks by hand, regardless of what's known, `hk lost rm` retracts

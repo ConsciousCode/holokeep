@@ -401,8 +401,8 @@ async fn a_member_forgotten_stays_so_till_its_invited() {
     assert!(a.members().contains(&ghost).expect("contains"));
 }
 
-/// A node's scan asks its members first, and only reports with all of them
-/// there to ask.
+/// A node's scan asks its members whether they hold what's gone, and only
+/// reports with all of them there to ask; what one holds stays there.
 #[tokio::test]
 async fn a_scan_reports_only_what_no_member_has() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
@@ -423,8 +423,14 @@ async fn a_scan_reports_only_what_no_member_has() {
     let lost_at = |node: &Node, block: &Block| node.catalog().lost_at(&link(block)).expect("lost");
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_some())).await, "never reported");
     assert!(lost_at(&b, gone).is_some());
-    assert_eq!(lost_at(&b, held), None, "fetched instead");
-    assert!(has(&b, held));
+    assert_eq!(lost_at(&b, held), None, "a member holds it");
+    assert!(!has(&b, held), "asked about, not fetched");
+
+    // The other has it after all: asked again, the report's taken back
+    a.catalog().put_block(gone, CidVersion::V1).expect("put");
+    b.scan_lost().expect("scan");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_none())).await, "never taken back");
+    assert!(!has(&b, gone), "and not fetched");
 
     // With a member away, it might be with them, so nothing's even asked
     let deep = blocks.get(3).expect("deep");

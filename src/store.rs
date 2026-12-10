@@ -4520,6 +4520,51 @@ impl Catalog {
         Ok(found)
     }
 
+    /// What's to look for among members: what may be lost
+    /// (`lost_candidates`), and what's reported lost and isn't here, to
+    /// look again in case a report was wrong.
+    pub fn lost_to_ask(&self) -> Result<Vec<Link>> {
+        let mut blocks = self.lost_candidates()?;
+        blocks.extend(self.lost_blocks()?.into_iter().map(|(cid, _)| cid));
+        Ok(blocks)
+    }
+
+    /// What members said of blocks `lost_to_ask` gave, as (lost, found):
+    /// those not yet reported that no member holds, every one having
+    /// answered, and those reported that a member answered it holds.
+    pub fn lost_verdicts(&self, blocks: &[Link], known: &crate::health::Known) -> Result<(Vec<Link>, Vec<Link>)> {
+        let (mut lost, mut found) = (Vec::new(), Vec::new());
+        for cid in blocks {
+            let key = cid.multihash().to_bytes();
+            if self.has(cid.multihash())? {
+                continue;
+            }
+            if self.lost_at(cid)?.is_some() {
+                if known.answered_holding(&key) {
+                    found.push(cid.clone());
+                }
+            }
+            else if known.none_holding(&key) {
+                lost.push(cid.clone());
+            }
+        }
+        Ok((lost, found))
+    }
+
+    /// Report lost what `lost_verdicts` found lost, and take back the
+    /// reports of what it found held, at once.
+    pub fn settle_lost(&mut self, lost: &[Link], found: &[Link]) -> Result<()> {
+        self.batch(|catalog| {
+            for cid in lost {
+                catalog.report_lost(cid)?;
+            }
+            for cid in found {
+                catalog.unreport_lost(cid)?;
+            }
+            Ok(())
+        })
+    }
+
     /// What was found missing in a transaction since last asked, to fetch
     /// now it's over and try again.
     pub fn take_missed(&self) -> Vec<Link> {
