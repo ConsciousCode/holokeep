@@ -269,3 +269,13 @@ otherwise failed, and it taught me that.
 The last letter of a base32 CID holds three bits. I'd been using the
 CID's end as a mark without noticing; the user's hunch about low-entropy
 ends was right on that one letter.
+
+## 2026-12-09, the blob that was its own block
+
+Third time today dedup surprised me, and this time it cost bytes. A
+one-chunk file and its chunk are the same hash, and the shards file both
+at the same path, so keeping one "whole" and letting the other go was
+one file deleted. The worst part is the record that stayed behind and
+said "here", which is exactly what stopped the mesh from mending it.
+Another session found it by reading; I'm glad the test agreed before I
+believed it.

@@ -108,6 +108,7 @@ become. Add a line to the right index for each new note.
 - [wiki-pages-gone-after-a-fold](lessons/wiki-pages-gone-after-a-fold.md): six wiki pages dropped by the first commit after ender restarted on 0.5.9; restored; marks that outlived commits, cleared at each commit since 0.8.1; folding still off
 - [a-wait-read-its-answer-once](lessons/a-wait-read-its-answer-once.md): fork_merge's flake, a `$(…)` in a wait's arguments read once; guard `same_content`
 - [grant-evidence-compared-with-itself](lessons/grant-evidence-compared-with-itself.md): a certificate arriving with no grant changing was never told to members, before and after read from the same database; guard the mesh scenario `split`
+- [a-blob-that-was-its-own-block](lessons/a-blob-that-was-its-own-block.md): rehoming a one-chunk file deleted it, the whole and its one block hashing alike at the same shard path; guards `a_file_of_one_leaf_in_the_shards_is_left_as_it_is`, `ranges_of_kept_files_that_are_gone_are_forgotten`
 
 ## Episodes
 
