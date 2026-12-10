@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-06
+modified: 2026-12-09
 metadata:
   type: project
 ---
@@ -18,6 +18,13 @@ git and in the watch.
   copied off the default volume and superblocks.
 - **Logo drafts** in `static/logo/` (2026-12-03), uncommitted until the
   user picks.
+- **Finding without hierarchy** ([[finding-without-hierarchy]]),
+  0.8.3 to 0.8.8 (2026-12-09): `name@@/` numbered versions, tag queries
+  (`,` `+` `-`), names under a tag (first known keeps a name, the rest
+  `~mark`), collections as folders of what's tagged `collections`,
+  `ext:` tags on `hk add`. Left: the `ext:` backfill script, MIME types
+  (for discussion), views for "the soup at time X", 9P servers in
+  `machines/*/root`. Bind mounts shelved.
 - **Not done**:
   - Amino phase two ([[amino-phase-two]]).
   - A fetch outliving the command that started it; the user may want it

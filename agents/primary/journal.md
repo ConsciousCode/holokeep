@@ -251,3 +251,21 @@ names were indexed all along, by target. Two of my own test expectations
 were wrong (identical directories are one block, so "named twice" was
 once), and the code was right both times. Dedup by content keeps
 surprising me in my own house.
+
+## 2026-12-09, names that hold still
+
+The user's repo-wide naming idea was tempting: one check, one name per
+file everywhere. Then history ruined it. Every edited file shares its
+name with all its old selves, and the links table can't tell an old self
+from a stranger. The past is part of the hoard, and here it gets in the
+way of naming the present.
+
+The "first known keeps the name" rule turned out to want a time I didn't
+have. Group claims carry none. Then I found the multihash interning id
+already grows as blocks arrive, since claims share the blocks' database.
+That's a better meaning than "first tagged" anyway. A test that assumed
+otherwise failed, and it taught me that.
+
+The last letter of a base32 CID holds three bits. I'd been using the
+CID's end as a mark without noticing; the user's hunch about low-entropy
+ends was right on that one letter.

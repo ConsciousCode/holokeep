@@ -1,6 +1,6 @@
 ---
 name: finding-without-hierarchy
-description: "the plan for finding things beyond tags (2026-12-09): cp linking by CID, ClearCase-style name@@ versions, tag queries with , + - (sum of products), ext: tags at import, collections as folders of CID links under collections/ found by back-references, explicit derived views over inferred types; in that order"
+description: "the plan for finding things beyond tags (2026-12-09): cp linking by CID, ClearCase-style name@@ versions, tag queries with , + - (sum of products), ext: tags at import, collections as folders of whatever is tagged collections, explicit derived views over inferred types; in that order"
 kind: decision
 date: 2026-12-09
 status: accepted
@@ -37,6 +37,16 @@ metadata:
    wins. Entries named readably, not by bare CID. A symlink to one is a
    saved search. The user: "That tag syntax is serviceable and I don't
    think there's a better one - mm, sum of product form? Maybe ,+-/."
+   Names under a tag are per listing, "this is all heuristics anyway"
+   (the user, 2026-12-09): of blocks that would share a name the one
+   this node knew of first keeps it, so a newcomer renames nothing; the
+   rest get `~` and the start of their hash; that mark, a CID or any
+   directory's name finds a block listed or not. Not extra dirents for
+   other names ("the risk of double-counting is too great"), nor name
+   claims (they lead to a Perkeep-like object model), nor suffixing any
+   name shared anywhere in the repo, which the user proposed: every
+   edited file shares its name with its own old versions, and the links
+   table can't tell those from other files without walking history.
 4. Collections are folders: an anchor at the top of the soup filled with
    CID links is unique, named and versioned already; "which collections
    hold this" is a back-reference lookup, and `@name` puts one in a tag
@@ -49,13 +59,25 @@ metadata:
    even needs to be special-cased?) that @ pulls from." So `@name` is
    whatever `collections/name` is, an ordinary folder of the root
    anchor, found by its path and not by any special kind.
+   Changed the same day, the user asking "is collections/ a special
+   case insofar as @ searches for ~/soup/collections/*? I wonder if a
+   better approach would be to use the collections tag you suggested
+   earlier as a meta-collection and ~/soup/collections/ is just the mount
+   point copied to the root": `@name` is a folder `name` of whatever is
+   tagged `collections` (an anchor as it is now), mounted anywhere or
+   not at all; several such add up. Under `tags/@name/`, files have the
+   collection's names (agreed, the user: "I agree on the fix you
+   mentioned before").
 5. `ext:` tags at import, as "low hanging fruit to get *some* kind of
    tagging": a hint of the name the bytes came in under, since a CID has
    no name and `mv` keeps tags rather than making new ones. What's already
    in the soup would need "a single-use utility to scan what's already in
    there and add them but that can be done at any time" (the user,
    2026-12-09). The `/` in ",+-/" was only the path separator, no
-   operator. The scan is a Python script on the side, maybe
+   operator. A compressor's or backup's extension (`gz`, `bak`, a fixed
+   built-in set, no setting) tags what it wraps too, `ext:.tar.gz` with
+   `ext:.gz`; the user had asked about `.log.gz`, `.*.bak`, `.cpio.*`,
+   granting "easily 99.9% will be .tar.*". The scan is a Python script on the side, maybe
    reading SQLite directly: "anyone using this after me won't need it".
    MIME types, later, for discussion: "a revisable best first
    (*non-exclusive*) guess. It isn't authoritative, meant more for
