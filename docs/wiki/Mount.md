@@ -63,12 +63,12 @@ plain name). Each tag is a directory of what has it.
 - A whole name that is a tag is that tag, even if it contains `,` or `+`. Within a
   query, such a tag can't be named.
 - **Collections** are the folders of whatever is tagged `collections`. Ordinarily that's
-  one anchor, mounted at `collections/` in the root:
-  `hk anchor new`, `ln -s ~/soup/anchors/<anchor> ~/soup/collections`, then
-  `hk tag add collections <anchor>`. Where it's mounted doesn't matter, nor does
-  whether it's mounted at all. An album is a folder in it, filled by `cp` or `ln`,
-  which name the files' blocks again rather than copying them (see Writing). In a
-  query, `@name` is what's directly in every such folder named `name`, and a mount
+  one anchor, mounted at `collections/` in the root, set up once:
+  `mkdir ~/soup/collections`, `hk fs anchor ~/soup/collections` (which prints the
+  anchor), then `hk tag add collections <anchor>`. Where it's mounted doesn't matter,
+  nor does whether it's mounted at all. A new collection is then just
+  `mkdir ~/soup/collections/<name>`, filled by `cp` or `ln`, which name the files'
+  blocks again rather than copying them (see Writing). In a query, `@name` is what's directly in every such folder named `name`, and a mount
   point there counts as what its anchor is now: `tags/@gamecube,-played/`. A friend's
   collections, shared and tagged, add to yours. Under `tags/@gamecube/`, files have the
   names the collection gives them. `hk fs stat` says which collections hold a file, as

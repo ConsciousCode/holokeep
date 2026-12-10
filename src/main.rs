@@ -1183,12 +1183,18 @@ enum TagCommand {
         name: String,
         #[arg(required = true)]
         cids: Vec<Link>,
+        /// The tag is the block this CID names, not a name
+        #[arg(long = "cid")]
+        by_cid: bool,
     },
     /// Untag blocks, printing the tombs which retract their claims
     Rm {
         name: String,
         #[arg(required = true)]
         cids: Vec<Link>,
+        /// The tag is the block this CID names, not a name
+        #[arg(long = "cid")]
+        by_cid: bool,
     },
     /// List a block's tags
     Ls {
@@ -1197,6 +1203,9 @@ enum TagCommand {
     /// List the blocks with a tag
     Find {
         name: String,
+        /// The tag is the block this CID names, not a name
+        #[arg(long = "cid")]
+        by_cid: bool,
     },
 }
 
@@ -1765,11 +1774,12 @@ fn meshes_by_account(_: &Path, _: u32) -> anyhow::Result<InMeshes> {
 
 fn tag_words(command: TagCommand) -> Vec<String> {
     let cids = |cids: Vec<Link>| cids.into_iter().map(|cid| cid.to_string());
+    let flag = |by_cid: bool| by_cid.then(|| "--cid".to_owned());
     match command {
-        TagCommand::Add { name, cids: list } => ["tag".to_owned(), "add".to_owned(), name].into_iter().chain(cids(list)).collect(),
-        TagCommand::Rm { name, cids: list } => ["tag".to_owned(), "rm".to_owned(), name].into_iter().chain(cids(list)).collect(),
+        TagCommand::Add { name, cids: list, by_cid } => ["tag".to_owned(), "add".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list)).collect(),
+        TagCommand::Rm { name, cids: list, by_cid } => ["tag".to_owned(), "rm".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list)).collect(),
         TagCommand::Ls { cid } => vec!["tag".to_owned(), "ls".to_owned(), cid.to_string()],
-        TagCommand::Find { name } => vec!["tag".to_owned(), "find".to_owned(), name],
+        TagCommand::Find { name, by_cid } => ["tag".to_owned(), "find".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).collect(),
     }
 }
 
@@ -1990,7 +2000,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                     repo.keep_as(&kept, copies)?;
                 }
                 for (tag, cid) in tags {
-                    repo.tag(&cid, &tag_cid(&tag)?)?;
+                    repo.tag(&cid, &tag_cid(&tag, false)?)?;
                 }
                 anyhow::Ok(())
             })
@@ -4776,7 +4786,12 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
     }
 }
 
-fn tag_cid(name: &str) -> anyhow::Result<Link> {
+/// The tag a name says: the block its bytes are, or, `by_cid`, the block
+/// it's the CID of.
+fn tag_cid(name: &str, by_cid: bool) -> anyhow::Result<Link> {
+    if by_cid {
+        return name.parse().with_context(|| format!("{name:?} isn't a CID"));
+    }
     claim::tag(name).with_context(|| format!("a tag name must be 1 to {} bytes", claim::MAX_NAME))
 }
 
@@ -5060,7 +5075,7 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
         PublicCommand::Add { serve, tag, mut cids } => {
             let mode = if serve { Public::SERVE } else { Public::ANNOUNCE };
             for name in &tag {
-                cids.push(tag_cid(name)?);
+                cids.push(tag_cid(name, false)?);
             }
             repo.batch(|repo| {
                 for cid in &cids {
@@ -5173,8 +5188,8 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
 fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        TagCommand::Add { name, cids } => {
-            let tag = tag_cid(&name)?;
+        TagCommand::Add { name, cids, by_cid } => {
+            let tag = tag_cid(&name, by_cid)?;
             repo.batch(|repo| {
                 for cid in cids {
                     writeln!(out, "{}", repo.tag(&cid, &tag)?)?;
@@ -5182,8 +5197,8 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
                 anyhow::Ok(())
             })?;
         },
-        TagCommand::Rm { name, cids } => {
-            let tag = tag_cid(&name)?;
+        TagCommand::Rm { name, cids, by_cid } => {
+            let tag = tag_cid(&name, by_cid)?;
             repo.batch(|repo| {
                 for cid in cids {
                     for tomb in repo.untag(&cid, &tag)? {
@@ -5202,12 +5217,37 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
                 }
             }
         },
-        TagCommand::Find { name } => {
+        TagCommand::Find { name, by_cid } => {
             let claims = repo.claims().context("this repo keeps no claims")?;
-            for cid in claims.tagged(tag_cid(&name)?.multihash())? {
+            for cid in claims.tagged(tag_cid(&name, by_cid)?.multihash())? {
                 writeln!(out, "{cid}")?;
             }
         },
     }
     Ok(out.flush()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--cid` says the tag is the block a CID names, and is kept when a
+    /// command is passed on to the running node as words.
+    #[test]
+    fn a_tag_by_cid_is_that_block_and_passes_on_to_the_node() {
+        let block: Link = holokeep::cid::AnyCid::V1(holokeep::block::Block::hash(holokeep::cid::Cidv1Spec::default(), b"a tag".as_slice().into()).cid().clone());
+        let text = block.to_string();
+        assert_eq!(tag_cid(&text, true).expect("a CID"), block);
+        assert_eq!(tag_cid(&text, false).expect("a name"), claim::tag(&text).expect("tag"), "without --cid, a name like any");
+        assert_ne!(tag_cid(&text, false).expect("a name"), block);
+        assert!(tag_cid("not a cid", true).is_err());
+
+        let target = claim::tag("target").expect("tag").to_string();
+        for line in [vec!["tag", "add", "--cid", &text, &target], vec!["tag", "rm", "--cid", &text, &target], vec!["tag", "find", "--cid", &text], vec!["tag", "add", &text, &target], vec!["tag", "find", "plain"]] {
+            let Ok(Args { command: Command::Tag(command), .. }) = Args::try_parse_from(std::iter::once("hk").chain(line.iter().copied())) else {
+                panic!("{line:?} parses");
+            };
+            assert_eq!(tag_words(command), line, "passed on as typed");
+        }
+    }
 }
