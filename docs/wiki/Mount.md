@@ -45,10 +45,15 @@ of its own).
 plain name). Each tag is a directory of what has it.
 
 - **Names.** Each block in it has the name that directories most often give it: a
-  photo linked as `IMG_0042.jpg` is listed as that. Two blocks that would get the same
-  name have `~` and the end of their CID put before the extension
-  (`photo~lt75br5u.jpg`). A block no directory here names, such as an anchor's value,
-  is listed by its CID. Any block in it can also be looked up by its CID, as before.
+  photo linked as `IMG_0042.jpg` is listed as that. When two blocks would get the same
+  name, the one this machine knew of first keeps it, so a newcomer never renames what's
+  already listed. The others have `~` and the start of their hash put before the
+  extension (`photo~lt75br5u.jpg`). A block no directory here names, such as an
+  anchor's value, is listed by its CID.
+- **Looking up.** Besides its listed name, a block in it is found by its CID, by any
+  name some directory gives it, and by `~` and its mark at the end of any stem:
+  `photo~lt75br5u.jpg` finds it whether it's listed so or not, so that's a path that
+  never changes, for scripts and saved links.
 - **Queries.** A name under `tags/` with `,` or `+` in it, or `-` at its start, is a
   query, looked up and never listed. `,` means *and*, `+` means *or*, and `-` before a
   tag means *not*. `,` binds tighter, so the query is a sum of products:
@@ -57,12 +62,17 @@ plain name). Each tag is a directory of what has it.
   negated. A query matching nothing is an empty directory, not an error.
 - A whole name that is a tag is that tag, even if it contains `,` or `+`. Within a
   query, such a tag can't be named.
-- **Collections** are ordinary folders of `collections/` in the root anchor: an album
-  is `collections/<name>`, filled by `cp` or `ln`, which name the files' blocks again
-  rather than copying them (see Writing). Nothing about the folder is special. In a
-  query, `@name` is what's directly in it, as last committed, and a mount point there
-  counts as what its anchor is now: `tags/@gamecube,-played/`. `hk fs stat` says which
-  collections hold a file, as `in @gamecube @favourites`.
+- **Collections** are the folders of whatever is tagged `collections`. Ordinarily that's
+  one anchor, mounted at `collections/` in the root:
+  `hk anchor new`, `ln -s ~/soup/anchors/<anchor> ~/soup/collections`, then
+  `hk tag add collections <anchor>`. Where it's mounted doesn't matter, nor does
+  whether it's mounted at all. An album is a folder in it, filled by `cp` or `ln`,
+  which name the files' blocks again rather than copying them (see Writing). In a
+  query, `@name` is what's directly in every such folder named `name`, and a mount
+  point there counts as what its anchor is now: `tags/@gamecube,-played/`. A friend's
+  collections, shared and tagged, add to yours. Under `tags/@gamecube/`, files have the
+  names the collection gives them. `hk fs stat` says which collections hold a file, as
+  `in @gamecube @favourites`.
 - **Saved searches** are symlinks: `ln -s ~/soup/tags/game,ngc ~/soup/Games/GameCube`
   puts that query in the soup, where it's kept, versioned and synced like any link.
 - `hk fs` takes the same paths: `hk fs stat ~/soup/tags/game,ngc/zelda.iso`.

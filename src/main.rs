@@ -3791,8 +3791,8 @@ fn share(dir: Option<&PathBuf>, repo: &Catalog, anchor: &Link, who: &str, comman
 
 /// Add a file or directory, returning its root.
 /// Import a path, or stdin for `-`, printing what's added. Returns the
-/// root, and the tag each file named with an extension is to have (see
-/// `holokeep::tags::extension`), as a name gives a hint of what the bytes
+/// root, and the tags each file named with an extension is to have (see
+/// `holokeep::tags::extensions`), as a name gives a hint of what the bytes
 /// are that the CID alone doesn't.
 fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink) -> anyhow::Result<(Link, Vec<(String, Link)>)> {
     if path == Path::new("-") {
@@ -3809,10 +3809,10 @@ fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink)
             let rel = p.strip_prefix(base).unwrap_or(p);
             out!("added {} {}", link.cid, rel.display());
         }
-        if let Some(tag) = p.file_name().and_then(holokeep::tags::extension)
+        if let Some(name) = p.file_name()
             && std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file())
         {
-            tags.push((tag, Link::from(link.cid.clone())));
+            tags.extend(holokeep::tags::extensions(name).into_iter().map(|tag| (tag, Link::from(link.cid.clone()))));
         }
     };
     let Some(root) = importer.add_path(path, sink, &mut report)? else {

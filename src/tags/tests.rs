@@ -44,7 +44,7 @@ fn a_query_is_a_sum_of_products_and_a_whole_tag_name_wins() {
     tag(&catalog, &cid("notes/games.md"), &["game", "note"]);
     tag(&catalog, &cid("music/song.flac"), &["music", "a,b"]);
     let names = |query: &str| -> Vec<String> {
-        let mut found: Vec<String> = named(&catalog, &members(&catalog, query).expect("members")).expect("named").into_iter().map(|(name, _)| String::from_utf8(name).expect("utf-8")).collect();
+        let mut found: Vec<String> = named(&catalog, &members(&catalog, query).expect("members"), &hints(&catalog, query).expect("hints")).expect("named").into_iter().map(|(name, _)| String::from_utf8(name).expect("utf-8")).collect();
         found.sort();
         found
     };
@@ -68,66 +68,96 @@ fn a_query_is_a_sum_of_products_and_a_whole_tag_name_wins() {
 #[test]
 fn blocks_are_named_as_directories_name_them_and_told_apart_when_alike() {
     let scratch = Scratch::new("tags-named");
-    let (catalog, cids) = hoard(&scratch, &[("a/photo.jpg", "one"), ("b/photo.jpg", "two"), ("c/photo.jpg", "two"), ("c/other", "six"), ("d/best.jpg", "two"), ("e/.hidden", "three"), ("f/README", "four"), ("g/README", "five")]);
+    let (mut catalog, cids) = hoard(&scratch, &[("a/photo.jpg", "one"), ("b/photo.jpg", "two"), ("c/photo.jpg", "two"), ("c/other", "six"), ("d/best.jpg", "two"), ("e/.hidden", "three"), ("f/README", "four"), ("g/README", "five")]);
     let cid = |path: &str| cids.get(path).expect("file").clone();
-    let all: Vec<Link> = ["a/photo.jpg", "b/photo.jpg", "e/.hidden", "f/README", "g/README"].iter().map(|path| cid(path)).collect();
-    let named = named(&catalog, &all).expect("named");
-    let name_of = |path: &str| named.iter().find(|(_, block)| *block == cid(path)).map(|(name, _)| String::from_utf8(name.clone()).expect("utf-8")).expect("named");
-    let end = |path: &str| {
-        let text = cid(path).to_string();
-        text.get(text.len() - 8..).expect("end").to_owned()
+    let no_hints = Hints::new();
+    let mark = |cid: &Link| {
+        let digest = cid.digest_ref().to_vec();
+        multibase::Base::Base32Lower.encode(digest).get(..8).expect("mark").to_owned()
     };
+    let known = |cid: &Link| catalog.claims().expect("claims").known_since(cid.multihash()).expect("known").expect("known of");
+    // Of those alike, the one known first keeps the name
+    let (first, then) = if known(&cid("a/photo.jpg")) < known(&cid("b/photo.jpg")) { ("a/photo.jpg", "b/photo.jpg") } else { ("b/photo.jpg", "a/photo.jpg") };
+    let (first_readme, then_readme) = if known(&cid("f/README")) < known(&cid("g/README")) { ("f/README", "g/README") } else { ("g/README", "f/README") };
+    let all: Vec<Link> = ["b/photo.jpg", "a/photo.jpg", "e/.hidden", "f/README", "g/README"].iter().map(|path| cid(path)).collect();
+    let named = named(&catalog, &all, &no_hints).expect("named");
+    let name_of = |path: &str| named.iter().find(|(_, block)| *block == cid(path)).map(|(name, _)| String::from_utf8(name.clone()).expect("utf-8")).expect("named");
     // "two" is photo.jpg in two directories (b and c are told apart by
     // what else c has) and best.jpg in one, so photo.jpg, which "one" is
-    // too: both told apart, before the extension
-    assert_eq!(name_of("a/photo.jpg"), format!("photo~{}.jpg", end("a/photo.jpg")));
-    assert_eq!(name_of("b/photo.jpg"), format!("photo~{}.jpg", end("b/photo.jpg")));
+    // too: the one known first keeps it, the other is told apart by the
+    // start of its hash, before the extension
+    assert_eq!(name_of(first), "photo.jpg");
+    assert_eq!(name_of(then), format!("photo~{}.jpg", mark(&cid(then))));
     assert_eq!(name_of("e/.hidden"), ".hidden", "a dot at the start is no extension");
-    assert_eq!(name_of("f/README"), format!("README~{}", end("f/README")));
+    assert_eq!(name_of(first_readme), "README");
+    assert_eq!(name_of(then_readme), format!("README~{}", mark(&cid(then_readme))));
 
-    // Found by that name or by CID, and nothing else
-    for path in ["a/photo.jpg", "e/.hidden"] {
-        assert_eq!(entry(&catalog, &all, name_of(path).as_bytes()).expect("entry"), Some(cid(path)));
-        assert_eq!(entry(&catalog, &all, cid(path).to_string().as_bytes()).expect("entry"), Some(cid(path)));
+    // One that comes later renames none already named
+    let later = scratch.path().join("later");
+    std::fs::create_dir_all(&later).expect("mkdir");
+    std::fs::write(later.join("photo.jpg"), "seven").expect("write");
+    let importer = Importer { hidden: true, ..Importer::default() };
+    let later_dir = AnyCid::V1(importer.add_path(&later, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    let seven = crate::export::list(&catalog, &later_dir).expect("list").into_iter().next().expect("there").cid;
+    let with_later = super::named(&catalog, &[cid(first), seven.clone()], &no_hints).expect("named");
+    assert_eq!(with_later, [(b"photo.jpg".to_vec(), cid(first)), (format!("photo~{}.jpg", mark(&seven)).into_bytes(), seven)]);
+
+    // Found by its name, its CID, its mark whatever the rest, or any name
+    // a directory gives it
+    let found = |name: &str| entry(&catalog, &all, &no_hints, name.as_bytes()).expect("entry");
+    for path in ["a/photo.jpg", "b/photo.jpg", "e/.hidden", "f/README"] {
+        assert_eq!(found(&name_of(path)), Some(cid(path)), "{path}");
+        assert_eq!(found(&cid(path).to_string()), Some(cid(path)), "{path}");
     }
-    assert_eq!(entry(&catalog, &all, b"photo.jpg").expect("entry"), None);
-    assert_eq!(entry(&catalog, &all, cid("d/best.jpg").to_string().as_bytes()).expect("entry"), Some(cid("b/photo.jpg")), "the same block");
+    assert_eq!(found(&format!("photo~{}.jpg", mark(&cid(first)))), Some(cid(first)), "marked though listed plain");
+    assert_eq!(found(&format!("anything~{}", mark(&cid("f/README")))), Some(cid("f/README")));
+    assert_eq!(found("best.jpg"), Some(cid("b/photo.jpg")), "as d names it");
+    assert_eq!(found(&cid("d/best.jpg").to_string()), Some(cid("b/photo.jpg")), "the same block");
+    assert_eq!(found(&format!("photo~{}.jpg", mark(&cid("c/other")))), None, "a mark of none here");
+    assert_eq!(found("other"), None);
 
     // What no directory here names is named by its CID
     let loose = AnyCid::V1(crate::block::Block::hash(crate::cid::Cidv1Spec::default(), b"loose".as_slice().into()).cid().clone());
-    assert_eq!(super::named(&catalog, std::slice::from_ref(&loose)).expect("named"), [(loose.to_string().into_bytes(), loose)]);
+    assert_eq!(super::named(&catalog, std::slice::from_ref(&loose), &no_hints).expect("named"), [(loose.to_string().into_bytes(), loose)]);
 }
 
-/// Collections are folders of `collections/` in the root anchor: `@name`
+/// Collections are the folders of what's tagged `collections`: `@name`
 /// in a query is what's right in one, an anchor mounted there by what it
-/// is, and which hold a block is found from the block.
+/// is, named as the collection names it; and which hold a block is found
+/// from the block.
 #[test]
-fn a_collection_is_a_folder_and_at_its_name_is_what_it_holds() {
+fn a_collection_is_a_folder_of_what_s_tagged_collections() {
     let scratch = Scratch::new("tags-collections");
-    let (mut catalog, cids) = hoard(&scratch, &[("games/zelda.iso", "z"), ("games/metroid.iso", "m"), ("notes/games.md", "n")]);
+    let (mut catalog, cids) = hoard(&scratch, &[("games/zelda.iso", "z"), ("games/metroid.iso", "m"), ("notes/games.md", "n"), ("music/song.flac", "s")]);
     let cid = |path: &str| cids.get(path).expect("file").clone();
     tag(&catalog, &cid("games/zelda.iso"), &["game", "ngc"]);
     tag(&catalog, &cid("games/metroid.iso"), &["game"]);
     tag(&catalog, &cid("notes/games.md"), &["game"]);
     let importer = Importer { hidden: true, ..Importer::default() };
+    let mut import = |dir: &Path| AnyCid::V1(importer.add_path(dir, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
     // An album that's an anchor of its own, holding the note
     let album = scratch.path().join("album");
     std::fs::create_dir_all(&album).expect("mkdir");
     std::fs::write(album.join("games.md"), "n").expect("write");
-    let value = AnyCid::V1(importer.add_path(&album, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
-    let anchor = catalog.new_anchor().expect("anchor");
-    catalog.set_anchor(&anchor, &value).expect("set");
-    let top = scratch.path().join("top");
-    std::fs::create_dir_all(top.join("collections/gamecube")).expect("mkdir");
-    std::fs::write(top.join("collections/gamecube/zelda.iso"), "z").expect("write");
-    std::fs::write(top.join("collections/gamecube/the best one.iso"), "m").expect("write");
-    std::os::unix::fs::symlink(format!("/anchors/{anchor}"), top.join("collections/notes")).expect("symlink");
-    let root_value = AnyCid::V1(importer.add_path(&top, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
-    let root = catalog.root_anchor().expect("root").expect("a root");
-    catalog.set_anchor(&root, &root_value).expect("set");
+    let album_value = import(&album);
+    // What holds collections, an anchor, mounted anywhere or nowhere
+    let shelf = scratch.path().join("shelf");
+    std::fs::create_dir_all(shelf.join("gamecube")).expect("mkdir");
+    std::fs::write(shelf.join("gamecube/zelda.iso"), "z").expect("write");
+    std::fs::write(shelf.join("gamecube/the best one.iso"), "m").expect("write");
+    let shelf_value = import(&shelf);
+    // And a friend's, a folder as it is, adding to gamecube
+    let other = scratch.path().join("other");
+    std::fs::create_dir_all(other.join("gamecube")).expect("mkdir");
+    std::fs::write(other.join("gamecube/song.flac"), "s").expect("write");
+    let other_value = import(&other);
+    let album_anchor = catalog.new_anchor().expect("anchor");
+    catalog.set_anchor(&album_anchor, &album_value).expect("set");
+    let shelf_anchor = catalog.new_anchor().expect("anchor");
+    catalog.set_anchor(&shelf_anchor, &shelf_value).expect("set");
 
-    let held = |query: &str| -> Vec<Link> {
-        let mut found = members(&catalog, query).expect("members");
+    let held = |catalog: &Catalog, query: &str| -> Vec<Link> {
+        let mut found = members(catalog, query).expect("members");
         found.sort_by_key(Link::to_bytes);
         found
     };
@@ -135,28 +165,52 @@ fn a_collection_is_a_folder_and_at_its_name_is_what_it_holds() {
         links.sort_by_key(Link::to_bytes);
         links
     };
-    assert_eq!(held("@gamecube"), sorted(vec![cid("games/zelda.iso"), cid("games/metroid.iso")]));
-    assert_eq!(held("@gamecube,-ngc"), [cid("games/metroid.iso")]);
-    assert_eq!(held("game,-@gamecube"), [cid("notes/games.md")]);
-    assert_eq!(held("@notes"), [cid("notes/games.md")], "an anchor by what it is");
-    assert_eq!(held("ngc+@notes"), sorted(vec![cid("games/zelda.iso"), cid("notes/games.md")]));
+    assert!(held(&catalog, "@gamecube").is_empty(), "nothing's tagged collections yet");
+    tag(&catalog, &shelf_anchor, &[COLLECTIONS]);
+    assert_eq!(held(&catalog, "@gamecube"), sorted(vec![cid("games/zelda.iso"), cid("games/metroid.iso")]));
+    assert_eq!(held(&catalog, "@gamecube,-ngc"), [cid("games/metroid.iso")]);
+    assert_eq!(held(&catalog, "game,-@gamecube"), [cid("notes/games.md")]);
+    let names = |query: &str| -> Vec<String> {
+        let mut found: Vec<String> = named(&catalog, &members(&catalog, query).expect("members"), &hints(&catalog, query).expect("hints")).expect("named").into_iter().map(|(name, _)| String::from_utf8(name).expect("utf-8")).collect();
+        found.sort();
+        found
+    };
+    assert_eq!(names("@gamecube"), ["the best one.iso", "zelda.iso"], "as the collection names them");
+    assert_eq!(names("game"), ["games.md", "metroid.iso", "zelda.iso"], "as directories most often do");
+    assert_eq!(names("game,-@gamecube"), ["games.md"]);
+
+    // An anchor mounted in it, by what it is now
+    let shelf = scratch.path().join("shelf");
+    std::os::unix::fs::symlink(format!("/anchors/{album_anchor}"), shelf.join("notes")).expect("symlink");
+    let shelf_value = AnyCid::V1(importer.add_path(&shelf, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    catalog.set_anchor(&shelf_anchor, &shelf_value).expect("set");
+    assert_eq!(held(&catalog, "@notes"), [cid("notes/games.md")], "an anchor by what it is");
+    assert_eq!(held(&catalog, "ngc+@notes"), sorted(vec![cid("games/zelda.iso"), cid("notes/games.md")]));
     for nothing in ["@nothing", "@", "@gamecube/zelda.iso", "@.."] {
-        assert!(held(nothing).is_empty(), "{nothing}");
+        assert!(held(&catalog, nothing).is_empty(), "{nothing}");
     }
     assert!(is_there(&catalog, "@nothing").expect("there"), "a query, matching nothing");
 
+    tag(&catalog, &other_value, &[COLLECTIONS]);
+    assert_eq!(held(&catalog, "@gamecube"), sorted(vec![cid("games/zelda.iso"), cid("games/metroid.iso"), cid("music/song.flac")]), "both add to it");
     assert_eq!(collections_of(&catalog, &cid("games/metroid.iso")).expect("collections"), ["gamecube"]);
     assert_eq!(collections_of(&catalog, &cid("notes/games.md")).expect("collections"), ["notes"]);
-    assert!(collections_of(&catalog, &root_value).expect("collections").is_empty());
+    assert!(collections_of(&catalog, &shelf_value).expect("collections").is_empty());
 }
 
 #[test]
-fn a_name_s_extension_is_its_tag_lowercased() {
-    let ext = |name: &str| extension(std::ffi::OsStr::new(name));
-    assert_eq!(ext("IMG_0042.JPG").as_deref(), Some("ext:.jpg"));
-    assert_eq!(ext("backup.tar.gz").as_deref(), Some("ext:.gz"), "only the last");
-    assert_eq!(ext("song.mp3").as_deref(), Some("ext:.mp3"));
+fn a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps() {
+    let ext = |name: &str| extensions(std::ffi::OsStr::new(name));
+    assert_eq!(ext("IMG_0042.JPG"), ["ext:.jpg"]);
+    assert_eq!(ext("song.mp3"), ["ext:.mp3"]);
+    assert_eq!(ext("backup.TAR.GZ"), ["ext:.gz", "ext:.tar.gz"]);
+    assert_eq!(ext("syslog.1.gz"), ["ext:.gz", "ext:.1.gz"]);
+    assert_eq!(ext("db.sql.bak"), ["ext:.bak", "ext:.sql.bak"]);
+    assert_eq!(ext("app.min.js"), ["ext:.js"], "js wraps nothing");
+    assert_eq!(ext("notes.gz"), ["ext:.gz"], "wrapping nothing said");
+    assert_eq!(ext(".config.gz"), ["ext:.gz"], "a dot at the start is no extension");
+    assert_eq!(ext("my file.tar-x.gz"), ["ext:.gz"]);
     for none in ["README", ".bashrc", "trailing.", "notes.not an extension", "a.b-c", ""] {
-        assert_eq!(ext(none), None, "{none}");
+        assert!(ext(none).is_empty(), "{none}");
     }
 }

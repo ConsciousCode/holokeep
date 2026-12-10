@@ -8,12 +8,12 @@
 //! what has both `a` and `b`, with what has `c` but not `d`. A whole name
 //! that's a tag is that tag, whatever's in it.
 //!
-//! A factor `@name` is a collection: what's in the folder
-//! `collections/<name>` of the root anchor, an ordinary folder, linked
-//! there by name as anything is.
+//! A factor `@name` is a collection: what's in a folder `<name>` of
+//! what's tagged `collections`, an anchor as it is now. That's
+//! ordinarily one anchor mounted at `collections/` in the root, but it
+//! needn't be there, or only one: a friend's, shared, adds theirs.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 
 use crate::cid::CidRef as _;
 use crate::model::Link;
@@ -50,17 +50,41 @@ pub fn members(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
     Ok(found.into_values().collect())
 }
 
-/// The tag `hk add` gives a file for the extension of the name it's
+/// The tags `hk add` gives a file for the extension of the name it's
 /// added by: `ext:` and the extension, lowercased, as `ext:.png`.
 ///
-/// None if the name has none: no `.` but at its start, or letters and
-/// digits not all that's after the last.
-pub fn extension(name: &std::ffi::OsStr) -> Option<String> {
-    let name = name.to_str()?;
+/// If that's one that wraps another, as a compressor's or a backup's
+/// does, the two together too, as `ext:.tar.gz` with `ext:.gz`.
+///
+/// None if the name has no extension: no `.` but at its start, or letters
+/// and digits not all that's after the last.
+pub fn extensions(name: &std::ffi::OsStr) -> Vec<String> {
+    let Some(name) = name.to_str() else {
+        return Vec::new();
+    };
+    let Some((stem, last)) = extension_of(name) else {
+        return Vec::new();
+    };
+    let last = last.to_ascii_lowercase();
+    let mut tags = vec![format!("ext:.{last}")];
+    if WRAPPERS.contains(&last.as_str())
+        && let Some((_, inner)) = extension_of(stem)
+    {
+        tags.push(format!("ext:.{}.{last}", inner.to_ascii_lowercase()));
+    }
+    tags
+}
+
+/// Extensions of what wraps a file of another: compressors' and backups'.
+const WRAPPERS: &[&str] = &["gz", "bz2", "xz", "zst", "lz4", "lz", "lzma", "z", "bak", "orig", "old"];
+
+/// A name's stem and its extension, without the `.`: none if there's no
+/// `.` but at its start, or what's after the last isn't all letters and
+/// digits.
+fn extension_of(name: &str) -> Option<(&str, &str)> {
     let dot = name.rfind('.').filter(|&dot| dot > 0)?;
-    let extension = name.get(dot..)?;
-    let letters = extension.get(1..)?;
-    (!letters.is_empty() && letters.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| format!("ext:{}", extension.to_ascii_lowercase()))
+    let (stem, extension) = (name.get(..dot)?, name.get(dot.checked_add(1)?..)?);
+    (!extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some((stem, extension))
 }
 
 /// Whether a name under `tags/` is there: a tag some block has, a tag's
@@ -93,60 +117,100 @@ fn tag(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
     if let Some(tag) = tagged(catalog, name)? {
         return Ok(tag);
     }
-    name.strip_prefix('@').map_or_else(|| Ok(Vec::new()), |collection| self::collection(catalog, collection))
+    name.strip_prefix('@').map_or_else(|| Ok(Vec::new()), |collection| Ok(dedup(self::collection(catalog, collection)?.into_iter().map(|(_, block)| block).collect())))
 }
 
-/// The folder of the root anchor that collections are in.
+/// The tag that says what holds collections: an anchor tagged so holds,
+/// as it is now, a collection in each of its folders; any other block
+/// tagged so, as it is.
 pub const COLLECTIONS: &str = "collections";
 
-/// What a collection holds: what's right in `collections/<name>`, as it
-/// was last committed, an anchor by what it is now; nothing, if there's
-/// no such folder.
-pub fn collection(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
-    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-        return Ok(Vec::new());
-    }
-    let Some(dir) = folder(catalog, &Path::new(COLLECTIONS).join(name))? else {
+/// What holds collections: what's tagged `collections`, each anchor by
+/// what it is now.
+fn shelves(catalog: &Catalog) -> Result<Vec<Link>> {
+    let (Some(claims), Some(tag)) = (catalog.claims(), crate::claim::tag(COLLECTIONS)) else {
         return Ok(Vec::new());
     };
-    let mut held = Vec::new();
-    for entry in crate::export::list(catalog, &dir).unwrap_or_default() {
-        match crate::fs::mount_point(catalog, &entry.cid)? {
-            Some(anchor) => held.extend(catalog.anchor_value(&anchor)?),
-            None => held.push(entry.cid),
+    let mut found = Vec::new();
+    for block in dedup(claims.tagged(tag.multihash())?) {
+        if crate::claim::is_anchor(&block) {
+            found.extend(catalog.anchor_value(&block)?);
+        } else {
+            found.push(block);
         }
     }
-    Ok(dedup(held))
+    Ok(found)
+}
+
+/// What a block is as a folder: through a mount point, what its anchor
+/// is now.
+fn through(catalog: &Catalog, block: Link) -> Result<Option<Link>> {
+    crate::fs::mount_point(catalog, &block)?.map_or_else(|| Ok(Some(block)), |anchor| catalog.anchor_value(&anchor))
+}
+
+/// What a collection holds, each by its name there: what's right in each
+/// folder of that name of what holds collections, an anchor by what it
+/// is now.
+pub fn collection(catalog: &Catalog, name: &str) -> Result<Vec<(Vec<u8>, Link)>> {
+    let mut held = Vec::new();
+    for shelf in shelves(catalog)? {
+        for folder in crate::export::list(catalog, &shelf).unwrap_or_default() {
+            if folder.name != name.as_bytes() {
+                continue;
+            }
+            let Some(folder) = through(catalog, folder.cid)? else {
+                continue;
+            };
+            for entry in crate::export::list(catalog, &folder).unwrap_or_default() {
+                held.extend(through(catalog, entry.cid)?.map(|block| (entry.name, block)));
+            }
+        }
+    }
+    Ok(held)
 }
 
 /// The collections that hold a block, by name.
 pub fn collections_of(catalog: &Catalog, block: &Link) -> Result<Vec<String>> {
-    let Some(dir) = folder(catalog, Path::new(COLLECTIONS))? else {
-        return Ok(Vec::new());
-    };
+    let mut names = Vec::new();
+    for shelf in shelves(catalog)? {
+        names.extend(crate::export::list(catalog, &shelf).unwrap_or_default().into_iter().map(|folder| String::from_utf8_lossy(&folder.name).into_owned()));
+    }
+    names.sort();
+    names.dedup();
     let mut holding = Vec::new();
-    for entry in crate::export::list(catalog, &dir).unwrap_or_default() {
-        let name = String::from_utf8_lossy(&entry.name).into_owned();
-        if collection(catalog, &name)?.iter().any(|held| held.multihash() == block.multihash()) {
+    for name in names {
+        if collection(catalog, &name)?.iter().any(|(_, held)| held.multihash() == block.multihash()) {
             holding.push(name);
         }
     }
     Ok(holding)
 }
 
-/// What's at a path of the soup, through a mount point there to what its
-/// anchor is: none if nothing is.
-fn folder(catalog: &Catalog, path: &Path) -> Result<Option<Link>> {
-    let at = match crate::fs::find(catalog, path) {
-        Ok(found) => found.at,
-        Err(crate::store::Error::User(_)) => None,
-        Err(e) => return Err(e),
-    };
-    let Some(at) = at else {
-        return Ok(None);
-    };
-    crate::fs::mount_point(catalog, &at)?.map_or_else(|| Ok(Some(at)), |anchor| catalog.anchor_value(&anchor))
+/// Names a query's collections give what they hold, by multihash: what
+/// each is named in the first collection it's in, of those not negated.
+/// None for a whole name that's a tag.
+pub fn hints(catalog: &Catalog, name: &str) -> Result<Hints> {
+    let mut hints = Hints::new();
+    if tagged(catalog, name)?.is_some() {
+        return Ok(hints);
+    }
+    for (not, factor) in parse(name).unwrap_or_default().into_iter().flatten() {
+        if not || tagged(catalog, factor)?.is_some() {
+            continue;
+        }
+        let Some(collection) = factor.strip_prefix('@') else {
+            continue;
+        };
+        for (named, block) in self::collection(catalog, collection)? {
+            hints.entry(block.multihash().to_bytes()).or_insert(named);
+        }
+    }
+    Ok(hints)
 }
+
+/// Names to call blocks by, rather than as directories most often name
+/// them, by multihash.
+pub type Hints = HashMap<Vec<u8>, Vec<u8>>;
 
 /// A query's terms, each its factors, with whether each is negated: none
 /// if it's no query, or a factor's empty, or a term's first is negated.
@@ -180,31 +244,57 @@ fn dedup(links: Vec<Link>) -> Vec<Link> {
     by_multihash(links).into_values().collect()
 }
 
-/// Each block, named as directories most often name it (the least such
-/// name, if as often), or by its CID if none does or that name can't be
-/// a file's.
+/// Each block, named as `hints` name it, else as directories most often
+/// name it (the least such name, if as often), else by its CID, if none
+/// does or that name can't be a file's.
 ///
-/// Blocks that would share a name each have `~` and the end of
-/// their CID put before its extension: `photo~abcdefgh.jpg`.
-pub fn named(catalog: &Catalog, blocks: &[Link]) -> Result<Vec<(Vec<u8>, Link)>> {
+/// Of blocks that would share a name, the one this node knew of first
+/// keeps it, so a block that comes later doesn't rename one already
+/// listed; the rest each have `~` and the start of their hash put before
+/// its extension: `photo~abcdefgh.jpg`, which finds it wherever it's
+/// listed, as `alias` does.
+pub fn named(catalog: &Catalog, blocks: &[Link], hints: &Hints) -> Result<Vec<(Vec<u8>, Link)>> {
     let mut chosen: Vec<(Vec<u8>, &Link)> = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let names = catalog.link_names(block.multihash())?;
-        let best = names.into_iter().filter(|(name, _)| fits(name)).max_by(|(a, many_a), (b, many_b)| many_a.cmp(many_b).then_with(|| b.cmp(a)));
-        chosen.push((best.map_or_else(|| block.to_string().into_bytes(), |(name, _)| name), block));
+        let hint = hints.get(&block.multihash().to_bytes()).filter(|name| fits(name)).cloned();
+        let name = match hint {
+            Some(name) => Some(name),
+            None => catalog.link_names(block.multihash())?.into_iter().filter(|(name, _)| fits(name)).max_by(|(a, many_a), (b, many_b)| many_a.cmp(many_b).then_with(|| b.cmp(a))).map(|(name, _)| name),
+        };
+        chosen.push((name.unwrap_or_else(|| block.to_string().into_bytes()), block));
     }
-    let mut sharing: HashMap<Vec<u8>, usize> = HashMap::new();
-    for (name, _) in &chosen {
-        let count = sharing.entry(name.clone()).or_default();
-        *count = count.saturating_add(1);
+    let mut sharing: HashMap<Vec<u8>, Vec<&Link>> = HashMap::new();
+    for (name, block) in &chosen {
+        sharing.entry(name.clone()).or_default().push(block);
+    }
+    let mut keeps: HashMap<Vec<u8>, &Link> = HashMap::new();
+    for (name, alike) in sharing {
+        keeps.extend(first(catalog, alike)?.map(|block| (name, block)));
     }
     Ok(chosen
         .into_iter()
         .map(|(name, block)| {
-            let name = if sharing.get(&name).is_some_and(|&count| count > 1) { told_apart(&name, block) } else { name };
+            let name = if keeps.get(&name).is_some_and(|keeper| keeper.multihash() == block.multihash()) { name } else { told_apart(&name, block) };
             (name, block.clone())
         })
         .collect())
+}
+
+/// Which of blocks that would share a name keeps it: the one this node
+/// knew of first, else, if it knows of none, the least by multihash.
+fn first<'a>(catalog: &Catalog, blocks: Vec<&'a Link>) -> Result<Option<&'a Link>> {
+    let mut first = None;
+    for block in blocks {
+        let known = match catalog.claims() {
+            Some(claims) => claims.known_since(block.multihash())?,
+            None => None,
+        };
+        let order = (known.is_none(), known.unwrap_or_default(), block.multihash().to_bytes());
+        if first.as_ref().is_none_or(|(least, _)| order < *least) {
+            first = Some((order, block));
+        }
+    }
+    Ok(first.map(|(_, block)| block))
 }
 
 /// Whether a name can be a file's in a directory.
@@ -212,26 +302,60 @@ fn fits(name: &[u8]) -> bool {
     !name.is_empty() && name != b"." && name != b".." && !name.contains(&b'/') && !name.contains(&0)
 }
 
-/// A name shared with others, told apart by the end of the block's CID,
-/// put before its extension, if it has one.
-fn told_apart(name: &[u8], block: &Link) -> Vec<u8> {
-    let cid = block.to_string();
-    let end = cid.get(cid.len().saturating_sub(8)..).unwrap_or(&cid);
-    // An extension is after the last `.`, if that's not at the start
-    let dot = name.iter().rposition(|&byte| byte == b'.').filter(|&dot| dot > 0);
-    let (stem, extension) = dot.map_or((name, &b""[..]), |dot| name.split_at(dot));
-    [stem, b"~", end.as_bytes(), extension].concat()
+/// What tells a block apart from others of its name: the start of its
+/// hash, in lowercase base32 as CIDs are, 8 letters and digits.
+fn mark(block: &Link) -> String {
+    let digest = block.digest_ref();
+    let mut mark = multibase::Base::Base32Lower.encode(digest.get(..5).unwrap_or(digest));
+    mark.truncate(8);
+    mark
 }
 
-/// Which of these blocks a name says: one by its CID, or as `named`
-/// names it.
-pub fn entry(catalog: &Catalog, blocks: &[Link], name: &[u8]) -> Result<Option<Link>> {
+/// A name shared with others, told apart by `mark`, put before its
+/// extension, if it has one.
+fn told_apart(name: &[u8], block: &Link) -> Vec<u8> {
+    let (stem, extension) = split(name);
+    [stem, b"~", mark(block).as_bytes(), extension].concat()
+}
+
+/// A name's stem and its extension, from its last `.`, if that's not at
+/// its start.
+fn split(name: &[u8]) -> (&[u8], &[u8]) {
+    let dot = name.iter().rposition(|&byte| byte == b'.').filter(|&dot| dot > 0);
+    dot.map_or((name, &b""[..]), |dot| name.split_at(dot))
+}
+
+/// Which of these blocks a name says: one as `named` names it, or as
+/// `alias` finds it.
+pub fn entry(catalog: &Catalog, blocks: &[Link], hints: &Hints, name: &[u8]) -> Result<Option<Link>> {
+    if let Some((_, block)) = named(catalog, blocks, hints)?.into_iter().find(|(named, _)| named == name) {
+        return Ok(Some(block));
+    }
+    alias(catalog, blocks, name)
+}
+
+/// Which of these blocks a name says, listed by it or not.
+///
+/// One by its CID; or with `~` and its `mark` at the end of the name's
+/// stem, as `photo~abcdefgh.jpg`, whatever the rest; or by any name a
+/// directory links it by, the one this node knew of first if several are.
+pub fn alias(catalog: &Catalog, blocks: &[Link], name: &[u8]) -> Result<Option<Link>> {
     if let Some(cid) = std::str::from_utf8(name).ok().and_then(|name| name.parse::<Link>().ok())
         && let Some(block) = blocks.iter().find(|block| block.multihash() == cid.multihash())
     {
         return Ok(Some(block.clone()));
     }
-    Ok(named(catalog, blocks)?.into_iter().find(|(named, _)| named == name).map(|(_, block)| block))
+    let (stem, _) = split(name);
+    if let Some(block) = blocks.iter().find(|block| stem.strip_suffix(mark(block).as_bytes()).is_some_and(|rest| rest.ends_with(b"~"))) {
+        return Ok(Some(block.clone()));
+    }
+    let mut linked = Vec::new();
+    for block in blocks {
+        if catalog.link_names(block.multihash())?.iter().any(|(named, _)| named == name) {
+            linked.push(block);
+        }
+    }
+    Ok(first(catalog, linked)?.cloned())
 }
 
 #[cfg(test)]

@@ -968,17 +968,23 @@ impl Soup {
                 here.push(block);
             }
         }
-        let entries = Arc::new(crate::tags::named(catalog, &here).map_err(store_errno)?);
+        let hints = crate::tags::hints(catalog, name).map_err(store_errno)?;
+        let entries = Arc::new(crate::tags::named(catalog, &here, &hints).map_err(store_errno)?);
         self.tag_entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned(), (std::time::Instant::now(), Arc::clone(&entries)));
         Ok(entries)
     }
 
-    /// What's under a name of `tags/` by its name there, or its CID.
+    /// What's under a name of `tags/` by its name there, or as
+    /// `crate::tags::alias` finds it: by its CID, its mark, or any name a
+    /// directory gives it.
     fn tagged_named(&self, catalog: &Catalog, tag: &str, name: &OsStr) -> Result<Inode, Errno> {
         let entries = self.tag_entries(catalog, tag)?;
-        let cid = name.to_str().and_then(|name| name.parse::<Link>().ok());
-        let found = entries.iter().find(|(named, block)| named.as_slice() == name.as_bytes() || cid.as_ref().is_some_and(|cid| cid.multihash() == block.multihash()));
-        found.map(|(_, block)| Inode::Node(block.clone(), None)).ok_or(Errno::ENOENT)
+        if let Some((_, block)) = entries.iter().find(|(named, _)| named.as_slice() == name.as_bytes()) {
+            return Ok(Inode::Node(block.clone(), None));
+        }
+        let blocks: Vec<Link> = entries.iter().map(|(_, block)| block.clone()).collect();
+        let found = crate::tags::alias(catalog, &blocks, name.as_bytes()).map_err(store_errno)?;
+        found.map(|block| Inode::Node(block, None)).ok_or(Errno::ENOENT)
     }
 
     /// A version of a path of an anchor, by its name in its versions'
@@ -1965,6 +1971,10 @@ mod tests {
         assert_eq!(names(&soup, "tags/greeting"), ["hello"]);
         assert_eq!(read(&soup, "tags/greeting/hello"), b"hello world");
         assert_eq!(ino(&soup, "tags/greeting/hello").expect("named").ino, ino(&soup, &format!("tags/greeting/{hello}")).expect("by CID").ino);
+        // Unlisted, by its mark whatever the rest
+        let mark = multibase::Base::Base32Lower.encode(hello.digest_ref()).get(..8).expect("mark").to_owned();
+        assert_eq!(read(&soup, &format!("tags/greeting/hi~{mark}.txt")), b"hello world");
+        assert_eq!(ino(&soup, "tags/greeting/hi~aaaaaaaa.txt").err(), Some(Errno::ENOENT));
         // A query's looked up, not listed: there, matching or not
         assert_eq!(names(&soup, "tags/greeting,-nothing"), ["hello"]);
         assert!(names(&soup, "tags/greeting,nothing").is_empty());

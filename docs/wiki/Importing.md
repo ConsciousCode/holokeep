@@ -59,7 +59,10 @@ without `--hidden`. Overlay mounts (writes made through `hk mount`; see
 ## Extension tags
 
 `hk add` tags each file it adds with its name's extension, lowercased: `IMG_0042.JPG`
-gets `ext:.jpg`, and `backup.tar.gz` gets `ext:.gz`. A CID carries no name, so this
+gets `ext:.jpg`. When that extension wraps another, as a compressor's (`gz`, `bz2`,
+`xz`, `zst`, `lz4`, `lz`, `lzma`, `z`) or a leftover's (`bak`, `orig`, `old`) does, the
+two together are a tag too: `backup.tar.gz` gets both `ext:.gz` and `ext:.tar.gz`, and
+`syslog.1.gz` gets `ext:.1.gz`. A CID carries no name, so this
 keeps a hint of what the bytes are, for queries like `tags/ext:.iso,-@played/` (see
 [[Mount#Tags and queries]]). A name with no extension, one whose only `.` is at its
 start (`.bashrc`), or one with anything but letters and digits after its last `.` gets
@@ -67,7 +70,8 @@ no tag. Each file gets a claim of its own, as `hk tag add` makes, so `hk tag rm`
 removes one without touching the rest.
 
 Only `hk add` does this. Files written through the mount (with `cp`, `mv` or an editor)
-get no extension tag, nor did files added before 0.8.7.
+get no extension tag, nor did files added before 0.8.7 (nor `ext:.tar.gz` and the
+like before 0.8.8).
 
 ## In place: `--nocopy`
 

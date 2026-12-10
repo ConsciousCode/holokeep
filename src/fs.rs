@@ -152,8 +152,9 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
             let (Some(tag), Some(name)) = (names.get(1), names.get(2)) else {
                 return Err(user(format!("{}: name a tag, or a query of tags, and what's under it", path.display())));
             };
-            let members = crate::tags::members(catalog, &String::from_utf8_lossy(tag))?;
-            let cid = crate::tags::entry(catalog, &members, name)?.ok_or_else(|| user(format!("{}: not there", path.display())))?;
+            let tag = String::from_utf8_lossy(tag);
+            let members = crate::tags::members(catalog, &tag)?;
+            let cid = crate::tags::entry(catalog, &members, &crate::tags::hints(catalog, &tag)?, name)?.ok_or_else(|| user(format!("{}: not there", path.display())))?;
             (None, Some(cid), names.get(3..).unwrap_or_default())
         },
         _ => {

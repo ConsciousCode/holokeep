@@ -2662,6 +2662,14 @@ impl ClaimStore {
         links(stmt.query_map([], pair)?)
     }
 
+    /// When this node first knew of a block, as an order: the id it's
+    /// interned by, which grows as blocks are first stored or named. None
+    /// if it never has been.
+    pub fn known_since(&self, key: Key<'_>) -> Result<Option<Id>> {
+        let mut stmt = self.db.conn().prepare_cached("SELECT id FROM multihashes WHERE multihash = ?1")?;
+        Ok(stmt.query_row([key.to_bytes()], |row| row.get(0)).optional()?)
+    }
+
     /// Every block with a tag that counts, under the CIDs it was tagged by.
     pub fn tagged(&self, tag: Key<'_>) -> Result<Vec<Link>> {
         let mut stmt = self.db.conn().prepare_cached(&format!(
