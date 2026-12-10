@@ -109,6 +109,7 @@ become. Add a line to the right index for each new note.
 - [a-wait-read-its-answer-once](lessons/a-wait-read-its-answer-once.md): fork_merge's flake, a `$(…)` in a wait's arguments read once; guard `same_content`
 - [grant-evidence-compared-with-itself](lessons/grant-evidence-compared-with-itself.md): a certificate arriving with no grant changing was never told to members, before and after read from the same database; guard the mesh scenario `split`
 - [a-blob-that-was-its-own-block](lessons/a-blob-that-was-its-own-block.md): rehoming a one-chunk file deleted it, the whole and its one block hashing alike at the same shard path; guards `a_file_of_one_leaf_in_the_shards_is_left_as_it_is`, `ranges_of_kept_files_that_are_gone_are_forgotten`
+- [no-answer-isnt-no](lessons/no-answer-isnt-no.md): the lost scan fetched trimmed copies back and took no answer for "doesn't have it", reporting 45 GB lost that theseus held; guards `what_s_lost_is_what_no_member_answers_it_holds`, `a_scan_reports_only_what_no_member_has`, mesh `lost`
 
 ## Episodes
 

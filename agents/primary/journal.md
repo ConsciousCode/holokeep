@@ -279,3 +279,14 @@ one file deleted. The worst part is the record that stayed behind and
 said "here", which is exactly what stopped the mesh from mending it.
 Another session found it by reading; I'm glad the test agreed before I
 believed it.
+
+## 2026-12-10, no answer isn't no
+
+The 91k lost reports looked like a disaster and were mostly a scan with
+bad hearing. It took a timeout for "I don't have it", and it fetched
+what trimming had just let go of, so a full disk and a busy theseus
+turned into 45 GB of false alarms. What gave it away was reading two
+files at random: the chunks came straight back from theseus. I like
+that the check adverts were already there; the scan just had to ask
+instead of grab. Still uneasy that I can't prove every one of the 91k is
+held somewhere until the next scan runs with miny connected.

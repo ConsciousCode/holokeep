@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-09
+modified: 2026-12-10
 metadata:
   type: project
 ---
@@ -25,6 +25,12 @@ git and in the watch.
   `ext:` tags on `hk add`. Left: the `ext:` backfill script, MIME types
   (for discussion), views for "the soup at time X", 9P servers in
   `machines/*/root`. Bind mounts shelved.
+- **Lost blocks** (0.8.10 to 0.8.11, 2026-12-10): rehoming no longer
+  deletes one-chunk files ([[a-blob-that-was-its-own-block]]); the lost
+  scan asks members rather than fetching, reports only when all
+  answered, and takes back wrong reports ([[no-answer-isnt-no]]).
+  Ender's 91k reports (45 GB) wait on a scan with miny connected; miny's
+  daemon runs near 100% CPU, not yet looked into.
 - **Not done**:
   - Amino phase two ([[amino-phase-two]]).
   - A fetch outliving the command that started it; the user may want it
