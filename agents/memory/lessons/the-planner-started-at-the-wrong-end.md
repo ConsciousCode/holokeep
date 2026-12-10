@@ -4,7 +4,7 @@ description: "is_public and same_as, asked of every Amino want, let SQLite scan 
 kind: lesson
 date: 2026-12-10
 status: current
-guard: unit test what_each_want_asks_reads_no_whole_table (EXPLAIN QUERY PLAN of both queries has no SCAN c or SCAN m)
+guard: unit test what_each_want_asks_reads_no_whole_table (EXPLAIN QUERY PLAN of is_public, same_as, lost_since and keeps reads no whole claims, multihashes or claim_targets)
 modified: 2026-12-10
 metadata:
   type: feedback
@@ -29,12 +29,24 @@ been replaced on disk since it started, and miny's perf files couldn't
 be read on ender. What found the queries was reading the code on the hot
 path and running EXPLAIN QUERY PLAN on a copy of miny's database.
 
+The same shape turned up again in 0.8.14, through a frame-pointer
+build of hk on miny. `lost_since` (each trickle) walked
+`claim_targets` from the cursor across every kind of claim, then sorted,
+to keep 256 lost ones. Pinned, it's under a millisecond, against 0.79 s
+cold. `keeps` (each tend) read all 332k claim targets to find 12
+keeps, as `claims` has no index on `kind`. A plain index on `kind` made
+lost lookups by block *worse*: the planner walked all 111k lost claims
+through it. A partial index (`WHERE kind = 'keep'`) can't be chosen for
+any other kind. The same guard test now checks both.
+
 **Why:** a query that's cheap for one block can turn into a table scan
 as soon as the planner picks the other end of a join, and nothing fails;
 it just gets slow on the busiest, smallest node.
 
 **How to apply:** for a query run per request, write the join from
 the narrow side and pin it with `CROSS JOIN`, then check its plan in a
-test, as [[union-views-worked-out-whole]] says for walks. When profiling a
-daemon, sample a process whose binary hasn't been replaced since it
-started.
+test, as [[union-views-worked-out-whole]] says for walks. Prefer a partial index to an index on a column with one huge value.
+When profiling a daemon, sample a process whose binary hasn't been
+replaced since it started. On a small box, a frame-pointer build
+(`RUSTFLAGS="-C force-frame-pointers=yes"`, `perf record -g`), read on
+ender, beats DWARF unwinding by far.

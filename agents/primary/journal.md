@@ -313,3 +313,13 @@ and the idle timeout I'd trusted was waiting for a silence that never
 comes. Kubo trims its own; I hadn't thought I needed to. The budget
 comes from the machine's own limits rather than a knob, which feels
 right for a hoard: it keeps as many guests as it has chairs.
+
+## 2026-12-10, frame pointers
+
+The frame-pointer build was the right tool: twenty seconds of samples,
+read on ender in seconds, where DWARF had taken a quarter hour and
+named nothing. What it showed was humbling in a familiar way. It was
+the same mistake twice more, a query starting from the big end. And
+my first fix for one of them, an index on `kind`, would have made
+another worse, which the plan showed before any code did. A partial
+index felt like the right size of tool: it knows which few it's for.
