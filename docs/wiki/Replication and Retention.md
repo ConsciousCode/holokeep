@@ -378,7 +378,11 @@ from looking for anything.
 
 A running node performs the same scan 10 minutes after it starts and then once a
 day, unless started with `--no-lost-scan`. `hk node scan-lost` runs one
-immediately. `hk node status` says how many blocks are lost. `hk lost add`
+immediately. Each scan first forgets blocks recorded as ranges of kept files that
+are gone (a file with no row in the shards' index and nothing at its path), so that
+they count as not here, and the scan then fetches them back or reports them. Before
+0.8.10, rehoming a file whose only chunk was already a block in the shards deleted
+that file and kept the ranges. `hk node status` says how many blocks are lost. `hk lost add`
 reports blocks by hand, regardless of what's known, `hk lost rm` retracts
 (tombs) reports, and `hk lost ls` lists blocks that are reported lost and aren't
 here.

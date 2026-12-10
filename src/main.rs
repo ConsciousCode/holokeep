@@ -319,7 +319,9 @@ enum NodeCommand {
     /// ask members whether they keep it, and let go of what's due
     Collect,
     /// Have the running node look for what's been lost now, rather than
-    /// when it next would, and report what no member has. See `hk lost ls`
+    /// when it next would, and report what no member has. See `hk lost ls`.
+    /// What's recorded as ranges of kept files that are gone is forgotten
+    /// first, to be fetched back
     ScanLost,
     /// No longer take a peer for a member, as one that's gone for good: it
     /// holds up nothing now, and members saying it is one aren't heeded, so
@@ -2951,7 +2953,13 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
                 },
             }
         },
-        NodeCommand::ScanLost => drop(daemon::ask(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?),
+        NodeCommand::ScanLost => {
+            let said = daemon::ask(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?;
+            // What was found gone, if anything, before "scanning"
+            for line in said.iter().filter(|line| line.as_str() != "scanning") {
+                out!("{line}");
+            }
+        },
         NodeCommand::Trim => {
             let report = daemon::trim(place)?.context("this node isn't running: start `hk node run`")?;
             out!("let go of {} of {} spare blocks, freeing {}; {} held for the public; {} moved to another volume here; {} second copies here let go of", report.dropped, report.considered, health::bytes(report.freed), report.public, report.moved, report.seconds);

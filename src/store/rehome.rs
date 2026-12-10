@@ -175,6 +175,11 @@ impl Catalog {
             }
             in_delta.push(whole.is_some());
         }
+        // A file of one leaf that's a file of its own in the shards is
+        // already one file, the whole one's bytes
+        if let [false] = in_delta.as_slice() {
+            return Ok(false);
+        }
         let worth = |stored: i64, size: u64| u128::try_from(stored).unwrap_or_default().saturating_mul(10) >= u128::from(size).saturating_mul(WORTH);
         // Known before reading, when it's all there
         if in_delta.iter().all(|&delta| delta) && !worth(stored, candidate.size) {
@@ -202,6 +207,11 @@ impl Catalog {
         }
         let blob = whole.finish();
         let existed = shards.path(blob.as_ref()).exists();
+        // A leaf the whole is, kept as a block in the shards: the same file
+        // as the blob, which letting the block go below would remove
+        if existed && ranges.iter().any(|(key, ..)| *key == blob) {
+            return Ok(false);
+        }
         shards.persist(temp, blob.as_ref())?;
         let moved = self.db.atomically(|| {
             offsets.add_ranges(blob.as_ref(), &ranges)?;

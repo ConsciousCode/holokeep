@@ -497,6 +497,46 @@ impl OffsetStore {
     }
 }
 
+impl OffsetStore {
+    /// Forget the ranges of kept files that are gone, unknown to the
+    /// shards and not where they'd be, returning the blocks that leaves
+    /// no range of. A file's put in the shards before its ranges are
+    /// recorded, so ranges with no file are of one let go of by mistake.
+    pub fn forget_gone_kept(&self) -> Result<Vec<Multihash>> {
+        let Some(shards) = &self.shards else {
+            return Ok(Vec::new());
+        };
+        let conn = self.db.conn();
+        let blobs: Vec<(super::Id, Vec<u8>)> = conn
+            .prepare_cached(
+                "SELECT DISTINCT r.blob, m.multihash FROM offset_ranges r JOIN multihashes m ON m.id = r.blob
+                 WHERE r.blob NOT IN (SELECT blob FROM external_files)
+                     AND r.blob NOT IN (SELECT blob FROM shard_files WHERE dir = ?1)",
+            )?
+            .query_map([shards.id()], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut lost = Vec::new();
+        for (blob, multihash) in blobs {
+            // Unknown to the shards, which may not have caught up, so looked for
+            if shards.path(super::decode_key(NAME, &multihash)?.as_ref()).exists() {
+                continue;
+            }
+            let blocks: Vec<Vec<u8>> = conn
+                .prepare_cached("DELETE FROM offset_ranges WHERE blob = ?1 RETURNING (SELECT multihash FROM multihashes WHERE id = block)")?
+                .query_map([blob], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            conn.prepare_cached("DELETE FROM shard_roots WHERE blob = ?1")?.execute([blob])?;
+            for block in blocks {
+                let block = super::decode_key(NAME, &block)?;
+                if !self.ranged(block.as_ref())? {
+                    lost.push(block);
+                }
+            }
+        }
+        Ok(lost)
+    }
+}
+
 /// Letting go of kept files, which exist for the files they were imported
 /// as: once any of one's leaves goes, so has its file, and what's left of
 /// it is blocks other DAGs share, which the catalog moves out to be

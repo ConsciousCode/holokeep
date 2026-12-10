@@ -1599,6 +1599,64 @@ fn files_of_a_block_a_leaf_are_kept_whole_once_rehomed() {
     assert_eq!(router.rehome(u64::MAX).expect("rehome"), crate::store::Rehomed::default(), "once");
 }
 
+/// A file of one leaf in the shards, under a node of its own (as a
+/// bigger chunker or another importer makes one), is already whole: that
+/// leaf's file is the whole file's, so rehoming leaves it be rather than
+/// keeping it as itself and then letting itself go.
+#[test]
+fn a_file_of_one_leaf_in_the_shards_is_left_as_it_is() {
+    let scratch = Scratch::new("shards-rehome-one");
+    let mut router = sharded(&scratch);
+    let data = content(1000, 7);
+    let importer = Importer { chunk_size: 1000, ..Importer::default() };
+    let leaf = importer.add_file(&data[..], &mut router).expect("add");
+    assert_eq!(Link::from(leaf.cid.clone()), raw(&data).cid().clone().into(), "a block, its own file");
+    let root: Link = crate::dag::file_node(std::slice::from_ref(&leaf), crate::unixfs::Meta::default(), &mut router).expect("node").cid.into();
+    assert_eq!(kept_files(&scratch), [shard_path(&scratch, &data)]);
+
+    router.rehome(u64::MAX).expect("rehome");
+    assert_eq!(kept_files(&scratch), [shard_path(&scratch, &data)], "still there");
+    let mut out = Vec::new();
+    crate::export::cat(&router, &root, &mut out).expect("cat");
+    assert_eq!(out, data);
+    assert_eq!(router.rehome(u64::MAX).expect("rehome"), crate::store::Rehomed::default());
+}
+
+/// Ranges of a kept file that's gone, as one let go of by mistake leaves,
+/// are forgotten, so what was only those ranges is no longer here and is
+/// fetched back; those of files still there aren't, even where the shards
+/// have yet to catch up with one.
+#[test]
+fn ranges_of_kept_files_that_are_gone_are_forgotten() {
+    let scratch = Scratch::new("shards-gone");
+    let mut router = sharded(&scratch);
+    let importer = Importer { chunk_size: 200, ..Importer::default() };
+    let (gone, kept, uncaught) = (content(1000, 8), content(1000, 9), content(1000, 10));
+    let roots: Vec<Link> = [&gone, &kept, &uncaught].iter().map(|data| importer.add_file(&data[..], &mut router).expect("add").cid.into()).collect();
+    assert_eq!(router.rehome(u64::MAX).expect("rehome").files, 3);
+    assert!(router.forget_gone_kept().expect("forget").is_empty(), "all there");
+
+    let owned = |data: &[u8]| Multihash::decode(&raw(data).cid().multihash().to_bytes()).expect("multihash");
+    let blob = |data: &[u8]| owned(data);
+    router.shards.as_ref().expect("shards").forget(blob(&gone).as_ref()).expect("forget");
+    let uncaught_id = router.db.lookup(blob(&uncaught).as_ref()).expect("lookup").expect("id");
+    router.db.conn().execute("DELETE FROM shard_files WHERE blob = ?1", [uncaught_id]).expect("uncache");
+    let leaves = |data: &[u8]| -> Vec<Multihash> { data.chunks(200).map(owned).collect() };
+    assert!(leaves(&gone).iter().all(|leaf| router.has(leaf.as_ref()).expect("has")), "said to be here, though it isn't");
+
+    let mut lost = router.forget_gone_kept().expect("forget");
+    lost.sort_by_key(Multihash::to_bytes);
+    let mut expected = leaves(&gone);
+    expected.sort_by_key(Multihash::to_bytes);
+    assert_eq!(lost, expected);
+    assert!(leaves(&gone).iter().all(|leaf| !router.has(leaf.as_ref()).expect("has")), "no longer here");
+    let mut out = Vec::new();
+    crate::export::cat(&router, roots.get(1).expect("kept"), &mut out).expect("cat");
+    assert_eq!(out, kept);
+    assert!(leaves(&uncaught).iter().all(|leaf| router.has(leaf.as_ref()).expect("has")), "its file's there, for a rescan to find");
+    assert!(router.forget_gone_kept().expect("forget").is_empty(), "once");
+}
+
 /// A kept file is read by its whole CID, which isn't a block, through
 /// the root it's said to be the same as: whole, in part, or written out.
 /// What's read that way whole is checked, so a same claim that's wrong

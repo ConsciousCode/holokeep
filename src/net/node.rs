@@ -1671,12 +1671,26 @@ impl Node {
     pub fn forget_changed(&mut self, files: &[ExternalFile]) -> Result<usize> {
         self.changed.extend(files.iter().filter(|file| file.changed()).map(|file| file.path.clone()));
         let lost = self.catalog.forget_changed(files)?;
-        for key in &lost {
+        self.no_longer_here(&lost)
+    }
+
+    /// Forget what's recorded as ranges of kept files that are gone,
+    /// telling members, so it's fetched back or they make up the copies.
+    /// Returns how many blocks that was.
+    pub fn forget_gone_kept(&mut self) -> Result<usize> {
+        let lost = self.catalog.forget_gone_kept()?;
+        self.no_longer_here(&lost)
+    }
+
+    /// Tell members these blocks are no longer here, and forget they were
+    /// seen here. Returns how many.
+    fn no_longer_here(&mut self, lost: &[Multihash]) -> Result<usize> {
+        for key in lost {
             self.sightings.forget(key.as_ref())?;
             self.condemned.pardon(key.as_ref())?;
         }
         if !lost.is_empty() {
-            let dropped = trim::dropped(&lost);
+            let dropped = trim::dropped(lost);
             for peer in self.connected() {
                 self.swarm.behaviour_mut().dropped.send_request(&peer, dropped.clone());
             }

@@ -935,6 +935,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             () = tokio::time::sleep_until(lost_scan), if scanning && place.is_main() => {
                 let _doing = crate::doing::now("looking for what's lost");
                 walk_missed_holders(&node)?;
+                eprint!("{}", forget_gone_kept(&mut node)?);
                 unless_busy(node.scan_lost(), "looking for what's lost")?;
                 lost_scan = later(LOST_SCAN);
             },
@@ -1192,6 +1193,13 @@ fn watch_external(node: &Node, notify: tokio::sync::mpsc::UnboundedSender<PathBu
         }
     });
     Ok(watch)
+}
+
+/// Forget what's recorded as ranges of kept files that are gone, saying
+/// how many blocks that was, in a line, if any.
+fn forget_gone_kept(node: &mut Node) -> Result<String> {
+    let gone = node.forget_gone_kept()?;
+    Ok(if gone > 0 { format!("{gone} blocks were ranges of kept files that are gone, to be fetched back\n") } else { String::new() })
 }
 
 /// Something changed at a path: forget what was imported from it, if that
@@ -1630,6 +1638,7 @@ async fn answer(node: &mut Node, place: &Place, stream: tokio::net::UnixStream, 
             }
         },
         "scan-lost" => {
+            out.push_str(&forget_gone_kept(node)?);
             node.scan_lost()?;
             out.push_str("scanning\n");
         },

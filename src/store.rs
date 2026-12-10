@@ -3143,6 +3143,30 @@ impl Catalog {
         })
     }
 
+    /// Forget what's recorded as ranges of kept files that are gone (see
+    /// `OffsetStore::forget_gone_kept`), returning what's no longer here,
+    /// to be fetched from whoever has it.
+    pub fn forget_gone_kept(&self) -> Result<Vec<Multihash>> {
+        let Some(offsets) = &self.offsets else {
+            return Ok(Vec::new());
+        };
+        self.db.atomically(|| {
+            let mut lost = Vec::new();
+            for key in offsets.forget_gone_kept()? {
+                let Some(id) = self.db.lookup(key.as_ref())? else {
+                    continue;
+                };
+                for (volume, _) in self.placements(key.as_ref())?.into_iter().filter(|(_, form)| form == "offset") {
+                    self.unrecord(id, volume)?;
+                }
+                if !self.has(key.as_ref())? {
+                    lost.push(key);
+                }
+            }
+            Ok(lost)
+        })
+    }
+
     /// Before files at or under `path` imported in place are changed,
     /// moved or removed, keep what they were imported as, as blocks of
     /// their own, so the DAGs they're of stay whole, and forget them as
