@@ -97,3 +97,55 @@ fn blocks_are_named_as_directories_name_them_and_told_apart_when_alike() {
     let loose = AnyCid::V1(crate::block::Block::hash(crate::cid::Cidv1Spec::default(), b"loose".as_slice().into()).cid().clone());
     assert_eq!(super::named(&catalog, std::slice::from_ref(&loose)).expect("named"), [(loose.to_string().into_bytes(), loose)]);
 }
+
+/// Collections are folders of `collections/` in the root anchor: `@name`
+/// in a query is what's right in one, an anchor mounted there by what it
+/// is, and which hold a block is found from the block.
+#[test]
+fn a_collection_is_a_folder_and_at_its_name_is_what_it_holds() {
+    let scratch = Scratch::new("tags-collections");
+    let (mut catalog, cids) = hoard(&scratch, &[("games/zelda.iso", "z"), ("games/metroid.iso", "m"), ("notes/games.md", "n")]);
+    let cid = |path: &str| cids.get(path).expect("file").clone();
+    tag(&catalog, &cid("games/zelda.iso"), &["game", "ngc"]);
+    tag(&catalog, &cid("games/metroid.iso"), &["game"]);
+    tag(&catalog, &cid("notes/games.md"), &["game"]);
+    let importer = Importer { hidden: true, ..Importer::default() };
+    // An album that's an anchor of its own, holding the note
+    let album = scratch.path().join("album");
+    std::fs::create_dir_all(&album).expect("mkdir");
+    std::fs::write(album.join("games.md"), "n").expect("write");
+    let value = AnyCid::V1(importer.add_path(&album, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    let anchor = catalog.new_anchor().expect("anchor");
+    catalog.set_anchor(&anchor, &value).expect("set");
+    let top = scratch.path().join("top");
+    std::fs::create_dir_all(top.join("collections/gamecube")).expect("mkdir");
+    std::fs::write(top.join("collections/gamecube/zelda.iso"), "z").expect("write");
+    std::fs::write(top.join("collections/gamecube/the best one.iso"), "m").expect("write");
+    std::os::unix::fs::symlink(format!("/anchors/{anchor}"), top.join("collections/notes")).expect("symlink");
+    let root_value = AnyCid::V1(importer.add_path(&top, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    let root = catalog.root_anchor().expect("root").expect("a root");
+    catalog.set_anchor(&root, &root_value).expect("set");
+
+    let held = |query: &str| -> Vec<Link> {
+        let mut found = members(&catalog, query).expect("members");
+        found.sort_by_key(Link::to_bytes);
+        found
+    };
+    let sorted = |mut links: Vec<Link>| {
+        links.sort_by_key(Link::to_bytes);
+        links
+    };
+    assert_eq!(held("@gamecube"), sorted(vec![cid("games/zelda.iso"), cid("games/metroid.iso")]));
+    assert_eq!(held("@gamecube,-ngc"), [cid("games/metroid.iso")]);
+    assert_eq!(held("game,-@gamecube"), [cid("notes/games.md")]);
+    assert_eq!(held("@notes"), [cid("notes/games.md")], "an anchor by what it is");
+    assert_eq!(held("ngc+@notes"), sorted(vec![cid("games/zelda.iso"), cid("notes/games.md")]));
+    for nothing in ["@nothing", "@", "@gamecube/zelda.iso", "@.."] {
+        assert!(held(nothing).is_empty(), "{nothing}");
+    }
+    assert!(is_there(&catalog, "@nothing").expect("there"), "a query, matching nothing");
+
+    assert_eq!(collections_of(&catalog, &cid("games/metroid.iso")).expect("collections"), ["gamecube"]);
+    assert_eq!(collections_of(&catalog, &cid("notes/games.md")).expect("collections"), ["notes"]);
+    assert!(collections_of(&catalog, &root_value).expect("collections").is_empty());
+}

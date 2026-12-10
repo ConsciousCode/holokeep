@@ -7,8 +7,13 @@
 //! but the first of a term may have `-` before it (not). So `a,b+c,-d` is
 //! what has both `a` and `b`, with what has `c` but not `d`. A whole name
 //! that's a tag is that tag, whatever's in it.
+//!
+//! A factor `@name` is a collection: what's in the folder
+//! `collections/<name>` of the root anchor, an ordinary folder, linked
+//! there by name as anything is.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use crate::cid::CidRef as _;
 use crate::model::Link;
@@ -69,15 +74,71 @@ fn tagged(catalog: &Catalog, name: &str) -> Result<Option<Vec<Link>>> {
     }
 }
 
-/// What has a tag named in a query: as a whole name says it.
+/// What has a tag named in a query, as a whole name says it, or what's
+/// in a collection, for `@name`.
 fn tag(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
-    Ok(tagged(catalog, name)?.unwrap_or_default())
+    if let Some(tag) = tagged(catalog, name)? {
+        return Ok(tag);
+    }
+    name.strip_prefix('@').map_or_else(|| Ok(Vec::new()), |collection| self::collection(catalog, collection))
+}
+
+/// The folder of the root anchor that collections are in.
+pub const COLLECTIONS: &str = "collections";
+
+/// What a collection holds: what's right in `collections/<name>`, as it
+/// was last committed, an anchor by what it is now; nothing, if there's
+/// no such folder.
+pub fn collection(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Ok(Vec::new());
+    }
+    let Some(dir) = folder(catalog, &Path::new(COLLECTIONS).join(name))? else {
+        return Ok(Vec::new());
+    };
+    let mut held = Vec::new();
+    for entry in crate::export::list(catalog, &dir).unwrap_or_default() {
+        match crate::fs::mount_point(catalog, &entry.cid)? {
+            Some(anchor) => held.extend(catalog.anchor_value(&anchor)?),
+            None => held.push(entry.cid),
+        }
+    }
+    Ok(dedup(held))
+}
+
+/// The collections that hold a block, by name.
+pub fn collections_of(catalog: &Catalog, block: &Link) -> Result<Vec<String>> {
+    let Some(dir) = folder(catalog, Path::new(COLLECTIONS))? else {
+        return Ok(Vec::new());
+    };
+    let mut holding = Vec::new();
+    for entry in crate::export::list(catalog, &dir).unwrap_or_default() {
+        let name = String::from_utf8_lossy(&entry.name).into_owned();
+        if collection(catalog, &name)?.iter().any(|held| held.multihash() == block.multihash()) {
+            holding.push(name);
+        }
+    }
+    Ok(holding)
+}
+
+/// What's at a path of the soup, through a mount point there to what its
+/// anchor is: none if nothing is.
+fn folder(catalog: &Catalog, path: &Path) -> Result<Option<Link>> {
+    let at = match crate::fs::find(catalog, path) {
+        Ok(found) => found.at,
+        Err(crate::store::Error::User(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let Some(at) = at else {
+        return Ok(None);
+    };
+    crate::fs::mount_point(catalog, &at)?.map_or_else(|| Ok(Some(at)), |anchor| catalog.anchor_value(&anchor))
 }
 
 /// A query's terms, each its factors, with whether each is negated: none
 /// if it's no query, or a factor's empty, or a term's first is negated.
 fn parse(name: &str) -> Option<Vec<Vec<(bool, &str)>>> {
-    if !name.contains([',', '+']) && !name.starts_with('-') {
+    if !name.contains([',', '+']) && !name.starts_with(['-', '@']) {
         return None;
     }
     name.split('+')

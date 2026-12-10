@@ -57,6 +57,12 @@ plain name). Each tag is a directory of what has it.
   negated. A query matching nothing is an empty directory, not an error.
 - A whole name that is a tag is that tag, even if it contains `,` or `+`. Within a
   query, such a tag can't be named.
+- **Collections** are ordinary folders of `collections/` in the root anchor: an album
+  is `collections/<name>`, filled by `cp` or `ln`, which name the files' blocks again
+  rather than copying them (see Writing). Nothing about the folder is special. In a
+  query, `@name` is what's directly in it, as last committed, and a mount point there
+  counts as what its anchor is now: `tags/@gamecube,-played/`. `hk fs stat` says which
+  collections hold a file, as `in @gamecube @favourites`.
 - **Saved searches** are symlinks: `ln -s ~/soup/tags/game,ngc ~/soup/Games/GameCube`
   puts that query in the soup, where it's kept, versioned and synced like any link.
 - `hk fs` takes the same paths: `hk fs stat ~/soup/tags/game,ngc/zelda.iso`.

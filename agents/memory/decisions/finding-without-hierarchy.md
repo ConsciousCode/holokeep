@@ -55,7 +55,14 @@ metadata:
    in the soup would need "a single-use utility to scan what's already in
    there and add them but that can be done at any time" (the user,
    2026-12-09). The `/` in ",+-/" was only the path separator, no
-   operator.
+   operator. The scan is a Python script on the side, maybe
+   reading SQLite directly: "anyone using this after me won't need it".
+   MIME types, later, for discussion: "a revisable best first
+   (*non-exclusive*) guess. It isn't authoritative, meant more for
+   finding data across the hoard with coarse filters", as both
+   `mimetype:type/*` and `mimetype:type/subtype` (json being text/plain
+   and application/json both); sniffing "should only go as far as `file`
+   does, so some `magic` and if it doesn't know it just doesn't tag".
 6. Bind mounts of subpaths, then 9P servers in `machines/*/root`.
 
 **Why not inferred types.** The user's earlier "platonix" put metadata

@@ -3971,6 +3971,10 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                         out!("tags\t{}", tags.join(" "));
                     }
                 }
+                let collections = holokeep::tags::collections_of(&repo, &cid)?;
+                if !collections.is_empty() {
+                    out!("in\t{}", collections.iter().map(|name| format!("@{name}")).collect::<Vec<_>>().join(" "));
+                }
                 for (lens, same) in repo.same_as(&cid)? {
                     for other in same {
                         out!("same as\t{other}, as {}", holokeep::same::named(lens.as_deref()));
