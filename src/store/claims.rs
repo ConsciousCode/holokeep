@@ -107,6 +107,38 @@ pub(super) fn same_as_sql() -> String {
     )
 }
 
+/// How `find_dissolved` finds a dissolved claim of each kind: from its
+/// target, as `CROSS JOIN` holds the planner to. Left to itself, it went
+/// by `claim IS NULL`, so through every dissolved claim, a lost report
+/// among them for each block reported, for each one a member's notice
+/// named.
+pub(super) const DISSOLVED_GROUP: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN group_claims g ON g.id = c.id
+     WHERE c.claim IS NULL AND g.into_ = ?1 AND g.into_prefix = ?2 AND t.target = ?3 AND t.prefix = ?4";
+
+pub(super) const DISSOLVED_SET: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN set_claims s ON s.id = c.id
+     WHERE c.claim IS NULL AND s.value = ?1 AND s.value_prefix = ?2 AND s.at = ?3 AND t.target = ?4 AND t.prefix = ?5
+         AND s.after = ?6 AND s.owner IS ?7";
+
+pub(super) const DISSOLVED_LOST: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN lost_claims l ON l.id = c.id
+     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND l.at = ?3";
+
+pub(super) const DISSOLVED_NAME: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN name_claims n ON n.id = c.id
+     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND n.name = ?3 AND n.n = ?4";
+
+pub(super) const DISSOLVED_PUBLIC: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN public_claims p ON p.id = c.id
+     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND p.mode = ?3 AND p.n = ?4";
+
+pub(super) const DISSOLVED_OTHER: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim
+     WHERE c.claim IS NULL AND c.kind = ?3 AND t.target = ?1 AND t.prefix = ?2
+         AND coalesce((SELECT n FROM keep_n k WHERE k.claim = c.id), 0) = ?4
+         AND coalesce((SELECT copies FROM keep_copies k WHERE k.claim = c.id), 0) = ?5";
+
 /// What `ClaimStore::lost_since` asks, after a lost claim (`?1`), at most
 /// so many (`?2`): from the lost claims in order, as `CROSS JOIN` holds
 /// the planner to, or it reads the targets of every claim after the
@@ -1863,8 +1895,7 @@ impl ClaimStore {
                 };
                 self.db.conn()
                     .prepare_cached(
-                        "SELECT c.id FROM claims c JOIN group_claims g ON g.id = c.id JOIN claim_targets t ON t.claim = c.id
-                         WHERE c.claim IS NULL AND g.into_ = ?1 AND g.into_prefix = ?2 AND t.target = ?3 AND t.prefix = ?4",
+                        DISSOLVED_GROUP,
                     )?
                     .query_row(params![into, into_prefix, target, prefix], |r| r.get(0))
                     .optional()?
@@ -1883,9 +1914,7 @@ impl ClaimStore {
                 };
                 let ids: Vec<Id> = self.db.conn()
                     .prepare_cached(
-                        "SELECT c.id FROM claims c JOIN set_claims s ON s.id = c.id JOIN claim_targets t ON t.claim = c.id
-                         WHERE c.claim IS NULL AND s.value = ?1 AND s.value_prefix = ?2 AND s.at = ?3 AND t.target = ?4 AND t.prefix = ?5
-                             AND s.after = ?6 AND s.owner IS ?7",
+                        DISSOLVED_SET,
                     )?
                     .query_map(params![value, value_prefix, i64::try_from(set.at()).unwrap_or(i64::MAX), target, prefix, set.prev().is_some(), owner], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
@@ -1905,22 +1934,19 @@ impl ClaimStore {
             Claim::Sign(_) | Claim::Grant(_) | Claim::Serve(_) | Claim::Same(_) | Claim::User(_) | Claim::Rotate(_) => None,
             Claim::Lost(lost) => self.db.conn()
                 .prepare_cached(
-                    "SELECT c.id FROM claims c JOIN lost_claims l ON l.id = c.id JOIN claim_targets t ON t.claim = c.id
-                     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND l.at = ?3",
+                    DISSOLVED_LOST,
                 )?
                 .query_row(params![target, prefix, i64::try_from(lost.at()).unwrap_or(i64::MAX)], |r| r.get(0))
                 .optional()?,
             Claim::Name(named) => self.db.conn()
                 .prepare_cached(
-                    "SELECT c.id FROM claims c JOIN name_claims n ON n.id = c.id JOIN claim_targets t ON t.claim = c.id
-                     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND n.name = ?3 AND n.n = ?4",
+                    DISSOLVED_NAME,
                 )?
                 .query_row(params![target, prefix, named.name(), i64::try_from(named.n()).unwrap_or(i64::MAX)], |r| r.get(0))
                 .optional()?,
             Claim::Public(public) => self.db.conn()
                 .prepare_cached(
-                    "SELECT c.id FROM claims c JOIN public_claims p ON p.id = c.id JOIN claim_targets t ON t.claim = c.id
-                     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND p.mode = ?3 AND p.n = ?4",
+                    DISSOLVED_PUBLIC,
                 )?
                 .query_row(params![target, prefix, public.mode(), i64::try_from(public.n()).unwrap_or(i64::MAX)], |r| r.get(0))
                 .optional()?,
@@ -1932,10 +1958,7 @@ impl ClaimStore {
                 let kind = claim.kind();
                 self.db.conn()
                     .prepare_cached(
-                        "SELECT c.id FROM claims c JOIN claim_targets t ON t.claim = c.id
-                         WHERE c.claim IS NULL AND c.kind = ?3 AND t.target = ?1 AND t.prefix = ?2
-                             AND coalesce((SELECT n FROM keep_n k WHERE k.claim = c.id), 0) = ?4
-                             AND coalesce((SELECT copies FROM keep_copies k WHERE k.claim = c.id), 0) = ?5",
+                        DISSOLVED_OTHER,
                     )?
                     .query_row(params![target, prefix, kind, i64::try_from(n).unwrap_or(i64::MAX), i64::try_from(copies).unwrap_or(i64::MAX)], |r| r.get(0))
                     .optional()?

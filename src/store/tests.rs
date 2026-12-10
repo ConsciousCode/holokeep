@@ -4949,14 +4949,16 @@ fn what_s_lost_is_what_no_member_answers_it_holds() {
 fn what_each_want_asks_reads_no_whole_table() {
     let router = router();
     let conn = router.db.conn();
-    for sql in [claims::is_public_sql(), claims::same_as_sql(), claims::lost_since_sql(), claims::keeps_sql()] {
+    let dissolved = [claims::DISSOLVED_GROUP, claims::DISSOLVED_SET, claims::DISSOLVED_LOST, claims::DISSOLVED_NAME, claims::DISSOLVED_PUBLIC, claims::DISSOLVED_OTHER].map(str::to_owned);
+    for sql in [claims::is_public_sql(), claims::same_as_sql(), claims::lost_since_sql(), claims::keeps_sql()].into_iter().chain(dissolved) {
         let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
         let nulls = vec![rusqlite::types::Null; explain.parameter_count()];
         let plan: Vec<String> = explain.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).expect("plan")
             .collect::<rusqlite::Result<_>>().expect("rows");
         // A partial index of the few, as of the keeps, is no whole table
         let whole = |step: &str| matches!(step.split(' ').take(2).collect::<Vec<_>>()[..], ["SCAN", "c" | "m" | "t"]) && !step.ends_with("INDEX claims_keep");
-        let scans: Vec<&String> = plan.iter().filter(|step| whole(step) || step.starts_with("SEARCH t USING PRIMARY KEY (claim>")).collect();
+        // Every dissolved claim has no `claim`, so a search by that is a walk of them all
+        let scans: Vec<&String> = plan.iter().filter(|step| whole(step) || step.starts_with("SEARCH t USING PRIMARY KEY (claim>") || step.ends_with("(claim=?)") && step.starts_with("SEARCH c")).collect();
         assert!(scans.is_empty(), "{scans:?} in {plan:#?}");
     }
 }
