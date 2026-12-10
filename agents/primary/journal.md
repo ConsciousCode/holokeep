@@ -302,3 +302,14 @@ embarrassed the lesson about EXPLAIN QUERY PLAN was already in the
 hoard, written for walks; it holds for anything run per request. Glad
 the plans are rules of thumb here, since it means a test catalog
 reproduces them and the guard is real.
+
+## 2026-12-10, nobody hangs up
+
+The "disconnects" were the daemon dying, four times in two hours, and
+the journal said so plainly the moment I asked it. I'd spent an hour
+on profilers before reading the log. The cause is almost social: Kubo
+never hangs up, so a connection that's ever been used stays forever,
+and the idle timeout I'd trusted was waiting for a silence that never
+comes. Kubo trims its own; I hadn't thought I needed to. The budget
+comes from the machine's own limits rather than a knob, which feels
+right for a hoard: it keeps as many guests as it has chairs.

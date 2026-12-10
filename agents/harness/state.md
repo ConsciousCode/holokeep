@@ -33,6 +33,10 @@ git and in the watch.
   no longer scan whole tables per want, which held miny at 100% CPU
   ([[the-planner-started-at-the-wrong-end]]). To confirm on miny after
   hk-update.
+- **Amino's connections** (0.8.13): trimmed to a quarter of the
+  open-file limit, refused past half the RAM ([[kubo-never-hangs-up]]);
+  miny had crashed every ~35 min. To confirm on miny. Its main thread's
+  SQLite point lookups are still unnamed.
   Ender's 91k reports (45 GB) wait on a scan with miny connected; miny's
   daemon runs near 100% CPU, not yet looked into.
 - **Not done**:
