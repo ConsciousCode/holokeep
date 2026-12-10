@@ -107,6 +107,31 @@ const STALLED: Duration = Duration::from_millis(200);
 /// a request of its own, unless said otherwise (`amino-gateway-requests`).
 pub const GATEWAY_REQUESTS: usize = 8;
 
+/// What it takes the files the process may have open to be when there's
+/// no limit, for `connection_budget`.
+const FILES: u64 = 1024;
+
+/// Of the process's memory, as a share of the machine's, how much it may
+/// use before refusing new connections to Amino.
+const MEMORY_SHARE: f64 = 0.5;
+
+/// The most peers Amino keeps connected: a quarter of the files the
+/// process may have open, as each connection holds one of them and the
+/// mesh, the catalog and the mount want the rest; never fewer than enough
+/// to keep the DHT's routing table full.
+fn connection_budget() -> usize {
+    let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current.unwrap_or(FILES);
+    usize::try_from(files.checked_div(4).unwrap_or_default()).unwrap_or(usize::MAX).max(peers::ENOUGH)
+}
+
+/// Of the peers heard from as these were last, all but those kept, the
+/// `most` heard from least lately.
+fn quietest(heard: &HashMap<PeerId, Instant>, kept: &HashSet<PeerId>, most: usize) -> Vec<PeerId> {
+    let mut quiet: Vec<(Instant, PeerId)> = heard.iter().filter(|(peer, _)| !kept.contains(*peer)).map(|(peer, at)| (*at, *peer)).collect();
+    quiet.sort_unstable();
+    quiet.into_iter().take(most).map(|(_, peer)| peer).collect()
+}
+
 /// How many blocks running a gateway may not have before it's asked no
 /// more: a gateway with none of it says so as quickly as one with all.
 const GATEWAY_FAILS: usize = 16;
@@ -322,6 +347,9 @@ pub struct Behaviour {
     autonat: autonat::Behaviour,
     streams: libp2p_stream::Behaviour,
     inbound: inbound::Behaviour,
+    /// Refusing new connections while the process uses more than its
+    /// share of the machine's memory (`MEMORY_SHARE`).
+    memory: libp2p::memory_connection_limits::Behaviour,
     /// Dialling peers reached only through a relay (`/p2p-circuit`), as
     /// many behind NATs are, and punching through to them from there:
     /// a relay cuts what it carries off soon, so Bitswap goes over the
@@ -493,6 +521,10 @@ pub struct Amino {
     /// The bootstrap peers it joined by, to let go of once it knows enough
     /// others.
     let_go: Vec<PeerId>,
+    /// When each connected peer connected or last sent anything, and how
+    /// many it keeps connected at most (see `trim`).
+    heard: HashMap<PeerId, Instant>,
+    most_connected: usize,
 }
 
 impl Amino {
@@ -514,6 +546,7 @@ impl Amino {
             autonat: autonat::Behaviour::new(peer, autonat::Config::default()),
             streams: libp2p_stream::Behaviour::new(),
             inbound: inbound::Behaviour::new(StreamProtocol::new(bitswap::PROTOCOL), streams),
+            memory: libp2p::memory_connection_limits::Behaviour::with_max_percentage(MEMORY_SHARE),
             dcutr: relayed.is_some().then(|| dcutr::Behaviour::new(peer)).into(),
             relayed: relayed.into(),
         };
@@ -566,6 +599,8 @@ impl Amino {
             serving: false,
             keep_peers_in: None,
             let_go: Vec::new(),
+            heard: HashMap::new(),
+            most_connected: connection_budget(),
         };
         if !bootstrap.is_empty() {
             // Joining the DHT, which the behaviour does again now and then
@@ -598,6 +633,35 @@ impl Amino {
         if !kept.is_empty() && let Err(e) = peers::save(&repo, &kept) {
             eprintln!("amino: its peers couldn't be kept for next time: {e}");
         }
+    }
+
+    /// Close the connections of the peers heard from least lately, past
+    /// the most it keeps: each Kubo node that's ever wanted anything holds
+    /// its Bitswap stream open, so connections never go idle on their own,
+    /// and they once piled up till the process had no files left to open.
+    /// What a fetch is had of or dialled for, relays and what's reached
+    /// through them are kept.
+    fn trim(&mut self) {
+        let over = self.heard.len().saturating_sub(self.most_connected);
+        if over == 0 {
+            return;
+        }
+        let mut kept: HashSet<PeerId> = self.reserved.values().copied().collect();
+        kept.extend(self.relayed.keys().copied());
+        kept.extend(self.dialling.keys().copied());
+        for fetch in &self.fetches {
+            kept.extend(fetch.sources.iter().copied());
+            kept.extend(fetch.window.values().map(|(peer, _)| *peer));
+        }
+        for peer in quietest(&self.heard, &kept, over) {
+            let _ = self.swarm.disconnect_peer_id(peer);
+        }
+    }
+
+    /// Keep at most this many peers connected.
+    #[cfg(test)]
+    pub const fn connections(&mut self, most: usize) {
+        self.most_connected = most;
     }
 
     /// Ask these routers (`https://…`) who provides what a fetch gets
@@ -730,6 +794,7 @@ impl Amino {
                 },
                 _ = tick.tick() => {
                     self.finish();
+                    self.trim();
                     // Uses are worth keeping, not stopping for
                     let _ = self.catalog.write_uses_due();
                     let generation = self.catalog.generation().ok();
@@ -750,6 +815,9 @@ impl Amino {
                 Some((fetch, gateway, cid, data)) = self.https.recv() => self.over_http(fetch, &gateway, &cid, data),
                 Some((peer, wants)) = self.mesheds.recv() => self.answer_meshed(peer, &wants),
                 Some((peer, message)) = self.reads.recv() => {
+                    if let Some(at) = self.heard.get_mut(&peer) {
+                        *at = Instant::now();
+                    }
                     self.answer(peer, &message);
                     self.received(Some(peer), &message);
                     return Ok(Event::Received(peer, message));
@@ -820,6 +888,7 @@ impl Amino {
                     self.relayed_to = self.relayed_to.saturating_add(1);
                 }
                 self.connected.entry(peer_id).or_default().0 = Some(endpoint.get_remote_address().clone());
+                self.heard.insert(peer_id, Instant::now());
                 // Found by a router, and dialled to be asked
                 for id in self.dialling.remove(&peer_id).unwrap_or_default() {
                     if let Some(fetch) = self.fetch_of(id) {
@@ -834,6 +903,7 @@ impl Amino {
                 }
                 if num_established == 0 {
                     self.connected.remove(&peer_id);
+                    self.heard.remove(&peer_id);
                     self.relayed.remove(&peer_id);
                     self.relays.remove(&peer_id);
                 }

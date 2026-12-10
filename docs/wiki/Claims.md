@@ -504,6 +504,16 @@ requires a public address, or the setting `amino-server`.
   it says it listens on, wherever it actually connected from. So peers that
   dial in, and peers that a router finds, all add to the table. Only public
   addresses are accepted, from peers and from routers alike.
+- **How many peers stay connected.** A Kubo node keeps its Bitswap stream
+  to each peer open, so a connection to one that has ever asked for
+  anything never goes idle. The node keeps at most a quarter of the files
+  the process may open as connected peers (256 under the usual limit of
+  1024; never fewer than 20). Past that, each second, it closes the
+  connections of the peers heard from least lately. It keeps the peers a
+  fetch is getting blocks from or dialling, and relays. While the process
+  uses more than half the machine's memory, it refuses new connections.
+  Before 0.8.13 nothing closed them, and miny, a DHT server on one core
+  and 1 GB, ran out of open files or memory every 35 minutes or so.
 
 ### Checking on the node
 

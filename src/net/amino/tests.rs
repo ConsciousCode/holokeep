@@ -346,3 +346,46 @@ fn quic_listens_beside_tcp_on_the_same_port() {
     assert_eq!(at("/ip4/0.0.0.0/udp/4015/quic-v1"), None);
     assert_eq!(at("/memory/1"), None);
 }
+
+/// Drive the first and the rest for this long.
+async fn drive(a: &mut Amino, rest: &mut [Amino], long: Duration) {
+    let until = tokio::time::Instant::now().checked_add(long).expect("deadline");
+    while tokio::time::Instant::now() < until {
+        let others = futures::future::select_all(rest.iter_mut().map(|other| Box::pin(other.next())));
+        let _ = tokio::time::timeout_at(until, async {
+            tokio::select! {
+                _ = a.next() => {},
+                _ = others => {},
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn past_the_most_it_keeps_the_peers_heard_from_least_lately_are_let_go() {
+    let scratch = Scratch::new("amino-trim");
+    let (mut a, at) = swarm(Catalog::open_repo(&scratch.path().join("busy")).expect("catalog")).await;
+    a.connections(2);
+    let mut rest = Vec::new();
+    for n in 0..4 {
+        let (other, _) = swarm(Catalog::open_repo(&scratch.path().join(format!("asking{n}"))).expect("catalog")).await;
+        rest.push(other);
+    }
+    for other in &mut rest {
+        other.dial(at.clone()).expect("dial");
+    }
+    drive(&mut a, &mut rest, Duration::from_millis(300)).await;
+    // Each wants something in turn, the last two last
+    let wanted = link(&raw(b"wanted"));
+    for n in 0..rest.len() {
+        if let Some(other) = rest.get(n) {
+            other.send(a.peer_id(), Message { wants: vec![want(&wanted, WantType::Have)], ..Message::default() });
+        }
+        drive(&mut a, &mut rest, Duration::from_millis(200)).await;
+    }
+    drive(&mut a, &mut rest, Duration::from_millis(2500)).await;
+    let connected: HashSet<PeerId> = a.swarm.connected_peers().copied().collect();
+    let latest: HashSet<PeerId> = rest.iter().skip(2).map(Amino::peer_id).collect();
+    assert_eq!(connected, latest);
+}
