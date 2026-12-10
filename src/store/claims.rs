@@ -88,6 +88,41 @@ pub(super) const LIVE_ANY: &str = live!("1");
 /// Whether the claims row `c` counts for any user but the acting one.
 pub(super) const LIVE_OTHERS: &str = live!("u.key IS NOT (SELECT id FROM multihashes WHERE multihash = acting_user())");
 
+/// What `ClaimStore::same_as` asks, of a multihash (`?1`), its prefix
+/// (`?2`) and a lens (`?3`). `CROSS JOIN` holds the planner to the order
+/// written: left to itself, it reads every multihash to find the few the
+/// class names.
+pub(super) fn same_as_sql() -> String {
+    format!(
+        "WITH RECURSIVE class (target, prefix) AS (
+             SELECT id, ?2 FROM multihashes WHERE multihash = ?1
+             UNION SELECT t2.target, t2.prefix FROM class
+             JOIN claim_targets t ON t.target = class.target AND t.prefix = class.prefix
+             JOIN claims c ON c.id = t.claim JOIN same_claims s ON s.id = c.id
+             JOIN claim_targets t2 ON t2.claim = c.id
+             WHERE c.kind = 'same' AND s.lens IS ?3 AND {LIVE}
+         )
+         SELECT class.prefix, m.multihash FROM class CROSS JOIN multihashes m ON m.id = class.target
+         ORDER BY m.multihash, class.prefix"
+    )
+}
+
+/// What `ClaimStore::is_public` asks, of a multihash (`?1`), from the
+/// units whose reach it's in to the claims naming them. `CROSS JOIN`
+/// holds the planner to that order: left to itself, it reads every claim.
+pub(super) fn is_public_sql() -> String {
+    format!(
+        "WITH RECURSIVE up (unit) AS (
+             SELECT r.unit FROM multihashes m JOIN public_reach r ON r.block = m.id WHERE m.multihash = ?1
+             UNION SELECT e.unit FROM public_edges e JOIN up ON e.child = up.unit
+         )
+         SELECT 1 FROM up CROSS JOIN claim_targets t ON t.target = up.unit
+         CROSS JOIN claims c ON c.id = t.claim CROSS JOIN public_claims p ON p.id = c.id
+         WHERE c.kind = 'public' AND p.mode IN ('{}', '{}') AND {LIVE_ANY} LIMIT 1",
+        crate::claim::Public::ANNOUNCE, crate::claim::Public::SERVE,
+    )
+}
+
 /// The keys each user has authorized: its roots (itself, if it's a key,
 /// and the key its first event speaks through, if it's named by one; see
 /// `claim::User`), and devices a root has certified and none revoked.
@@ -2154,18 +2189,7 @@ impl ClaimStore {
         // By CID, not multihash: one multihash is different things to
         // different codecs
         let rows = self.db.conn()
-            .prepare_cached(&format!(
-                "WITH RECURSIVE class (target, prefix) AS (
-                     SELECT id, ?2 FROM multihashes WHERE multihash = ?1
-                     UNION SELECT t2.target, t2.prefix FROM class
-                     JOIN claim_targets t ON t.target = class.target AND t.prefix = class.prefix
-                     JOIN claims c ON c.id = t.claim JOIN same_claims s ON s.id = c.id
-                     JOIN claim_targets t2 ON t2.claim = c.id
-                     WHERE c.kind = 'same' AND s.lens IS ?3 AND {LIVE}
-                 )
-                 SELECT class.prefix, m.multihash FROM class JOIN multihashes m ON m.id = class.target
-                 ORDER BY m.multihash, class.prefix"
-            ))?
+            .prepare_cached(&same_as_sql())?
             .query_map(params![multihash.to_bytes(), prefix, lens], pair)?
             .collect::<Vec<_>>();
         Ok(links(rows.into_iter())?.into_iter().filter(|link| link != target).collect())
@@ -2402,18 +2426,7 @@ impl ClaimStore {
     /// knows, reaches a block: names a unit whose reach it's in, or one
     /// whose reach that's an edge of, and so on.
     pub fn is_public(&self, key: Key<'_>) -> Result<bool> {
-        Ok(self.db.conn()
-            .prepare_cached(&format!(
-                "WITH RECURSIVE up (unit) AS (
-                     SELECT r.unit FROM multihashes m JOIN public_reach r ON r.block = m.id WHERE m.multihash = ?1
-                     UNION SELECT e.unit FROM public_edges e JOIN up ON e.child = up.unit
-                 )
-                 SELECT 1 FROM up JOIN claim_targets t ON t.target = up.unit
-                 JOIN claims c ON c.id = t.claim JOIN public_claims p ON p.id = c.id
-                 WHERE c.kind = 'public' AND p.mode IN ('{}', '{}') AND {LIVE_ANY} LIMIT 1",
-                crate::claim::Public::ANNOUNCE, crate::claim::Public::SERVE,
-            ))?
-            .exists([key.to_bytes()])?)
+        Ok(self.db.conn().prepare_cached(&is_public_sql())?.exists([key.to_bytes()])?)
     }
 
     /// What public claims that count make public, as (mode, target), by

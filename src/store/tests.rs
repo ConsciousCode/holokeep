@@ -4940,3 +4940,20 @@ fn what_s_lost_is_what_no_member_answers_it_holds() {
     assert!(catalog.lost_blocks().expect("lost").is_empty(), "taken back");
     assert!(!catalog.has(leaf.multihash()).expect("has"), "and not fetched");
 }
+
+/// What's asked of every want a peer sends (`net::amino::answers`) starts
+/// from the block asked after, never from a whole table: a scan of every
+/// claim, or every multihash, once a want kept a one-core node busy.
+#[test]
+fn what_each_want_asks_reads_no_whole_table() {
+    let router = router();
+    let conn = router.db.conn();
+    for sql in [claims::is_public_sql(), claims::same_as_sql()] {
+        let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
+        let nulls = vec![rusqlite::types::Null; explain.parameter_count()];
+        let plan: Vec<String> = explain.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).expect("plan")
+            .collect::<rusqlite::Result<_>>().expect("rows");
+        let scans: Vec<&String> = plan.iter().filter(|step| ["SCAN c", "SCAN m"].contains(&step.as_str())).collect();
+        assert!(scans.is_empty(), "{scans:?} in {plan:#?}");
+    }
+}
