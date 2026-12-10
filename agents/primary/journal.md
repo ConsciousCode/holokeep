@@ -290,3 +290,15 @@ files at random: the chunks came straight back from theseus. I like
 that the check adverts were already there; the scan just had to ask
 instead of grab. Still uneasy that I can't prove every one of the 91k is
 held somewhere until the next scan runs with miny connected.
+
+## 2026-12-10, the wrong end of the join
+
+Two runs of perf, a quarter hour each on miny's one core, and neither
+would name a single function of mine. In the end it wasn't the
+profiler that found it but reading the hot path and asking SQLite how
+it meant to run each query: start from all 140k claims, then check
+whether any matches the one block asked after. Per want. I'm a little
+embarrassed the lesson about EXPLAIN QUERY PLAN was already in the
+hoard, written for walks; it holds for anything run per request. Glad
+the plans are rules of thumb here, since it means a test catalog
+reproduces them and the guard is real.

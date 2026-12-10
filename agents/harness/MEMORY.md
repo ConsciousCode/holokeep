@@ -42,4 +42,5 @@ Note format and kinds: see `agents/memory/index.md`.
 
 ## Now
 - [State](state.md) — what's done and what isn't
+- [miny is fair game](miny-is-fair-game.md) — ssh in to diagnose; changes still said first
 - [To do](todo.md) — the user's to-dos and what sessions owe

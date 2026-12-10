@@ -29,6 +29,10 @@ git and in the watch.
   deletes one-chunk files ([[a-blob-that-was-its-own-block]]); the lost
   scan asks members rather than fetching, reports only when all
   answered, and takes back wrong reports ([[no-answer-isnt-no]]).
+- **Amino's answering** (0.8.12, 2026-12-10): `is_public` and `same_as`
+  no longer scan whole tables per want, which held miny at 100% CPU
+  ([[the-planner-started-at-the-wrong-end]]). To confirm on miny after
+  hk-update.
   Ender's 91k reports (45 GB) wait on a scan with miny connected; miny's
   daemon runs near 100% CPU, not yet looked into.
 - **Not done**:
