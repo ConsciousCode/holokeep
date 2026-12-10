@@ -78,7 +78,8 @@ snapshot of the one in the soup) says how each piece works.
 - The user's real repo is `~/.holokeep`, mounted at `~/soup`. Don't run a
   new build against it while their older daemon and mount run: views
   call functions the old build lacks, and edits stall. After
-  `cargo install`, **tell the user to restart their daemon and mount.**
+  `cargo install`, **tell the user to run `~/bin/hk-update`**, which
+  restarts ender's daemon and updates the other machines.
 - The installed `hk` is in `~/.cargo/bin`, which isn't on the agent
   shell's PATH; use `./target/release/hk`.
 - Throwaway nodes: a fresh repo under the scratchpad, with
@@ -94,9 +95,9 @@ snapshot of the one in the soup) says how each piece works.
   `gateway = true`, `amino = true`) behind ufw; **theseus**; **bubby**,
   added 2026-12-08 and run by the user's AI assistant, Ezra (expected
   among the peers, not a stranger), which takes each new build too.
-  The user's `~/bin/hk-update` copies to theseus and miny and restarts
-  them; bubby's copy needs sudo, so the user installs it there by hand.
-  To update one,
+  The user's `~/bin/hk-update` (since 2026-12-10) restarts ender's
+  daemon and copies to theseus, miny and bubby and restarts them: one
+  command for all four. To update one by hand,
   copy `target/release/hk` over and restart the daemon: no need to pull
   and build there.
 - Ports: 4011 the mesh, 4015 Amino (TCP and UDP, for QUIC), 4014 the
