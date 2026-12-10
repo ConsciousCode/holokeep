@@ -64,6 +64,12 @@ metadata:
    and application/json both); sniffing "should only go as far as `file`
    does, so some `magic` and if it doesn't know it just doesn't tag".
 6. Bind mounts of subpaths, then 9P servers in `machines/*/root`.
+   Bind mounts shelved (2026-12-09): a symlink to a path in an anchor
+   "persists in the DAG, so it's slightly different from a bind mount
+   which is ephemeral on top of the VFS", and Linux's recursive binds
+   "definitely can't be done with anchors. But it's pretty rare that I
+   find myself wanting something like that" (the user): "shelving this
+   idea indefinitely unless or until there's a compelling reason".
 
 **Why not inferred types.** The user's earlier "platonix" put metadata
 and structure in the VFS as directory-like constructs, and "caved under
