@@ -107,6 +107,28 @@ pub(super) fn same_as_sql() -> String {
     )
 }
 
+/// What `ClaimStore::lost_since` asks, after a lost claim (`?1`), at most
+/// so many (`?2`): from the lost claims in order, as `CROSS JOIN` holds
+/// the planner to, or it reads the targets of every claim after the
+/// cursor, of whatever kind, and sorts them.
+pub(super) fn lost_since_sql() -> String {
+    "SELECT l.id, m.multihash FROM lost_claims l
+     CROSS JOIN claim_targets t ON t.claim = l.id CROSS JOIN multihashes m ON m.id = t.target
+     WHERE l.id > ?1 ORDER BY l.id LIMIT ?2"
+        .to_owned()
+}
+
+/// What `ClaimStore::keeps` asks.
+pub(super) fn keeps_sql() -> String {
+    format!(
+        "SELECT DISTINCT t.prefix, m.multihash FROM claims c
+         JOIN claim_targets t ON t.claim = c.id
+         JOIN multihashes m ON m.id = t.target
+         WHERE c.kind = 'keep' AND {LIVE}
+         ORDER BY m.multihash, t.prefix"
+    )
+}
+
 /// What `ClaimStore::is_public` asks, of a multihash (`?1`), from the
 /// units whose reach it's in to the claims naming them. `CROSS JOIN`
 /// holds the planner to that order: left to itself, it reads every claim.
@@ -435,6 +457,11 @@ const SCHEMA: &str =
              claim INTEGER UNIQUE REFERENCES multihashes (id),
              kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate'))
          );
+         -- The keeps, few among many claims, found without reading every
+         -- claim. Partial, so it's never taken for a walk of another kind,
+         -- as an index of every kind was for the lost, by the hundred
+         -- thousand.
+         CREATE INDEX IF NOT EXISTS claims_keep ON claims (id) WHERE kind = 'keep';
          -- Every claim's targets, which every type has.
          CREATE TABLE IF NOT EXISTS claim_targets (
              claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
@@ -2541,11 +2568,7 @@ impl ClaimStore {
     /// counting or not, and the row to go on from.
     pub fn lost_since(&self, cursor: i64, limit: usize) -> Result<(Vec<Multihash>, i64)> {
         let rows: Vec<(i64, Vec<u8>)> = self.db.conn()
-            .prepare_cached(
-                "SELECT l.id, m.multihash FROM lost_claims l
-                 JOIN claim_targets t ON t.claim = l.id JOIN multihashes m ON m.id = t.target
-                 WHERE l.id > ?1 ORDER BY l.id LIMIT ?2",
-            )?
+            .prepare_cached(&lost_since_sql())?
             .query_map(params![cursor, i64::try_from(limit).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let latest = rows.last().map_or(cursor, |(id, _)| *id);
@@ -2578,13 +2601,7 @@ impl ClaimStore {
     /// Every block a keep that counts targets, under the CIDs it was kept
     /// by.
     pub fn keeps(&self) -> Result<Vec<Link>> {
-        let mut stmt = self.db.conn().prepare_cached(&format!(
-            "SELECT DISTINCT t.prefix, m.multihash FROM claims c
-             JOIN claim_targets t ON t.claim = c.id
-             JOIN multihashes m ON m.id = t.target
-             WHERE c.kind = 'keep' AND {LIVE}
-             ORDER BY m.multihash, t.prefix"
-        ))?;
+        let mut stmt = self.db.conn().prepare_cached(&keeps_sql())?;
         links(stmt.query_map([], pair)?)
     }
 
