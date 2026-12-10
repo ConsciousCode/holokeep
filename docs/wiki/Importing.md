@@ -56,6 +56,19 @@ By default, `hk add` skips names starting with `.`, as Kubo does when run
 without `--hidden`. Overlay mounts (writes made through `hk mount`; see
 [[Mount]]) do include hidden files when they import.
 
+## Extension tags
+
+`hk add` tags each file it adds with its name's extension, lowercased: `IMG_0042.JPG`
+gets `ext:.jpg`, and `backup.tar.gz` gets `ext:.gz`. A CID carries no name, so this
+keeps a hint of what the bytes are, for queries like `tags/ext:.iso,-@played/` (see
+[[Mount#Tags and queries]]). A name with no extension, one whose only `.` is at its
+start (`.bashrc`), or one with anything but letters and digits after its last `.` gets
+no tag. Each file gets a claim of its own, as `hk tag add` makes, so `hk tag rm`
+removes one without touching the rest.
+
+Only `hk add` does this. Files written through the mount (with `cp`, `mv` or an editor)
+get no extension tag, nor did files added before 0.8.7.
+
 ## In place: `--nocopy`
 
 `hk add --nocopy` doesn't copy the contents of files, much like Kubo's

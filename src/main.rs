@@ -1852,11 +1852,14 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
             }
             let client = connect()?;
             let mut sink = Sink::new(&client);
-            let root = add(&importer, &path, quiet, &mut sink)?;
+            let (root, tags) = add(&importer, &path, quiet, &mut sink)?;
             sink.finish()?;
             // A visitor keeps nothing: what it sets is the owner's to keep
             if !no_keep && !client.is_visitor() {
                 client.ask(vec!["keep".to_owned(), "add".to_owned(), root.to_string()])?;
+            }
+            if !client.is_visitor() {
+                ask_tags(tags, &mut |words| client.ask(words).map(drop).map_err(anyhow::Error::from))?;
             }
         },
         Command::Cat { cid } => {
@@ -1926,11 +1929,12 @@ fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
             let mut sink = Sink::new(&local);
-            let root = add(&importer, &path, quiet, &mut sink)?;
+            let (root, tags) = add(&importer, &path, quiet, &mut sink)?;
             sink.finish()?;
             if !no_keep {
                 local.ask(&["keep".to_owned(), "add".to_owned(), root.to_string()])?;
             }
+            ask_tags(tags, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
         },
         Command::Cat { cid } => {
             fetched(&cid)?;
@@ -1977,13 +1981,16 @@ fn run(args: Args) -> anyhow::Result<()> {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
             open_repo(args.repo)?.batch_breathing(|repo| {
-                let kept = if nocopy {
+                let (kept, tags) = if nocopy {
                     add(&importer, &path, quiet, &mut InPlace::new(repo))?
                 } else {
                     add(&importer, &path, quiet, &mut Copying::new(repo))?
                 };
                 if !no_keep {
                     repo.keep_as(&kept, copies)?;
+                }
+                for (tag, cid) in tags {
+                    repo.tag(&cid, &tag_cid(&tag)?)?;
                 }
                 anyhow::Ok(())
             })
@@ -3783,19 +3790,29 @@ fn share(dir: Option<&PathBuf>, repo: &Catalog, anchor: &Link, who: &str, comman
 }
 
 /// Add a file or directory, returning its root.
-fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink) -> anyhow::Result<Link> {
+/// Import a path, or stdin for `-`, printing what's added. Returns the
+/// root, and the tag each file named with an extension is to have (see
+/// `holokeep::tags::extension`), as a name gives a hint of what the bytes
+/// are that the CID alone doesn't.
+fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink) -> anyhow::Result<(Link, Vec<(String, Link)>)> {
     if path == Path::new("-") {
         let root = importer.add_file(std::io::stdin().lock(), sink)?;
         out!("{}", root.cid);
-        return Ok(root.cid.into());
+        return Ok((root.cid.into(), Vec::new()));
     }
 
     // Report paths relative to the parent, like Kubo
     let base = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut tags = Vec::new();
     let mut report = |p: &Path, link: &dag::DagLink| {
         if !quiet {
             let rel = p.strip_prefix(base).unwrap_or(p);
             out!("added {} {}", link.cid, rel.display());
+        }
+        if let Some(tag) = p.file_name().and_then(holokeep::tags::extension)
+            && std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file())
+        {
+            tags.push((tag, Link::from(link.cid.clone())));
         }
     };
     let Some(root) = importer.add_path(path, sink, &mut report)? else {
@@ -3804,7 +3821,23 @@ fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink)
     if quiet {
         out!("{}", root.cid);
     }
-    Ok(root.cid.into())
+    Ok((root.cid.into(), tags))
+}
+
+/// Ask a node to tag each block as said, each tag's blocks a few hundred
+/// at a time.
+#[cfg(feature = "net")]
+fn ask_tags(tags: Vec<(String, Link)>, ask: &mut impl FnMut(Vec<String>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let mut by_tag: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for (tag, cid) in tags {
+        by_tag.entry(tag).or_default().push(cid.to_string());
+    }
+    for (tag, cids) in by_tag {
+        for some in cids.chunks(500) {
+            ask(["tag".to_owned(), "add".to_owned(), tag.clone()].into_iter().chain(some.iter().cloned()).collect())?;
+        }
+    }
+    Ok(())
 }
 
 /// A block's links, or the blocks linking to it.

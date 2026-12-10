@@ -149,3 +149,14 @@ fn a_collection_is_a_folder_and_at_its_name_is_what_it_holds() {
     assert_eq!(collections_of(&catalog, &cid("notes/games.md")).expect("collections"), ["notes"]);
     assert!(collections_of(&catalog, &root_value).expect("collections").is_empty());
 }
+
+#[test]
+fn a_name_s_extension_is_its_tag_lowercased() {
+    let ext = |name: &str| extension(std::ffi::OsStr::new(name));
+    assert_eq!(ext("IMG_0042.JPG").as_deref(), Some("ext:.jpg"));
+    assert_eq!(ext("backup.tar.gz").as_deref(), Some("ext:.gz"), "only the last");
+    assert_eq!(ext("song.mp3").as_deref(), Some("ext:.mp3"));
+    for none in ["README", ".bashrc", "trailing.", "notes.not an extension", "a.b-c", ""] {
+        assert_eq!(ext(none), None, "{none}");
+    }
+}

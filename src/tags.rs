@@ -50,6 +50,19 @@ pub fn members(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
     Ok(found.into_values().collect())
 }
 
+/// The tag `hk add` gives a file for the extension of the name it's
+/// added by: `ext:` and the extension, lowercased, as `ext:.png`.
+///
+/// None if the name has none: no `.` but at its start, or letters and
+/// digits not all that's after the last.
+pub fn extension(name: &std::ffi::OsStr) -> Option<String> {
+    let name = name.to_str()?;
+    let dot = name.rfind('.').filter(|&dot| dot > 0)?;
+    let extension = name.get(dot..)?;
+    let letters = extension.get(1..)?;
+    (!letters.is_empty() && letters.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| format!("ext:{}", extension.to_ascii_lowercase()))
+}
+
 /// Whether a name under `tags/` is there: a tag some block has, a tag's
 /// CID, or a query, whether or not anything matches it.
 pub fn is_there(catalog: &Catalog, name: &str) -> Result<bool> {
