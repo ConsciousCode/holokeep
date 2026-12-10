@@ -31,14 +31,15 @@ git and in the watch.
   answered, and takes back wrong reports ([[no-answer-isnt-no]]).
 - **Amino's answering** (0.8.12, 2026-12-10): `is_public` and `same_as`
   no longer scan whole tables per want, which held miny at 100% CPU
-  ([[the-planner-started-at-the-wrong-end]]). To confirm on miny after
-  hk-update.
+  ([[the-planner-started-at-the-wrong-end]]).
 - **Amino's connections** (0.8.13): trimmed to a quarter of the
   open-file limit, refused past half the RAM ([[kubo-never-hangs-up]]);
   miny had crashed every ~35 min; confirmed better (peaks ~50%).
 - **Dissolved-claim lookups** (0.8.15): from the target, not by
-  `claim IS NULL` through every lost report; held miny at ~90%. To
-  confirm on miny.
+  `claim IS NULL` through every lost report; held miny at ~90%.
+  Confirmed: miny settles ~30% on 0.8.15 (2026-12-10). Further cuts
+  left open: a `(peer, seen)` index for `Sightings::expire`, the lost
+  cursor resetting on start, `volume::generation` on the Amino tick.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).
