@@ -4,7 +4,7 @@ description: "is_public and same_as, asked of every Amino want, let SQLite scan 
 kind: lesson
 date: 2026-12-10
 status: current
-guard: unit test what_each_want_asks_reads_no_whole_table (EXPLAIN QUERY PLAN of is_public, same_as, lost_since and keeps reads no whole claims, multihashes or claim_targets)
+guard: unit test what_each_want_asks_reads_no_whole_table (EXPLAIN QUERY PLAN of is_public, same_as, lost_since, keeps and the six dissolved-claim lookups reads no whole claims, multihashes or claim_targets, nor searches claims by a NULL claim)
 modified: 2026-12-10
 metadata:
   type: feedback
@@ -38,6 +38,14 @@ keeps, as `claims` has no index on `kind`. A plain index on `kind` made
 lost lookups by block *worse*: the planner walked all 111k lost claims
 through it. A partial index (`WHERE kind = 'keep'`) can't be chosen for
 any other kind. The same guard test now checks both.
+
+And again in 0.8.15, the worst of the three: `find_dissolved`, run for
+each claim a member's structure notice names, searched `claims` by
+`claim IS NULL`, which every dissolved claim matches (111,855 on miny,
+almost all lost reports). ~7 ms a claim, growing with every report, so
+miny climbed back to 90% the longer it ran. From the target it's
+~0.05 ms. A search on an index can be a walk: "SEARCH ... (claim=?)"
+over a NULL that most rows share.
 
 **Why:** a query that's cheap for one block can turn into a table scan
 as soon as the planner picks the other end of a join, and nothing fails;

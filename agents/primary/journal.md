@@ -323,3 +323,12 @@ the same mistake twice more, a query starting from the big end. And
 my first fix for one of them, an index on `kind`, would have made
 another worse, which the plan showed before any code did. A partial
 index felt like the right size of tool: it knows which few it's for.
+
+## 2026-12-10, a NULL most rows share
+
+Third time today: a query from the wrong end. This one hid well. The
+plan said SEARCH, with an index, and I'd have read it as fine. But it
+was a search for NULL, and nearly every dissolved claim is NULL there,
+so it was a walk of 111k rows wearing an index's clothes. The guard now
+looks for that shape too. The hoard of lost reports did double harm:
+false alarms, and then each one slowed every lookup of the rest.

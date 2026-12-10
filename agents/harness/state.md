@@ -36,6 +36,9 @@ git and in the watch.
 - **Amino's connections** (0.8.13): trimmed to a quarter of the
   open-file limit, refused past half the RAM ([[kubo-never-hangs-up]]);
   miny had crashed every ~35 min; confirmed better (peaks ~50%).
+- **Dissolved-claim lookups** (0.8.15): from the target, not by
+  `claim IS NULL` through every lost report; held miny at ~90%. To
+  confirm on miny.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).
