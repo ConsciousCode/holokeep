@@ -2266,7 +2266,20 @@ fn mount(repo: PathBuf, dir: &Path, read_only: bool) -> anyhow::Result<()> {
                 [cid] => format!("fetching {cid} through the node"),
                 cids => format!("fetching {} blocks through the node", cids.len()),
             });
-            matches!(holokeep::net::daemon::fetch_blocks(&place, cids), Ok(Some(_)))
+            match holokeep::net::daemon::fetch_blocks(&place, cids) {
+                Ok(Some((_, missing))) => {
+                    // What's read of them then fails, so say why
+                    if let Some(first) = missing.first() {
+                        eprintln!("no member had {} of the blocks asked for, such as {first}", missing.len());
+                    }
+                    true
+                },
+                Ok(None) => false,
+                Err(e) => {
+                    eprintln!("fetching through the node: {e}");
+                    false
+                },
+            }
         }))
     };
     #[cfg(not(feature = "net"))]

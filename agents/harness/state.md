@@ -54,10 +54,13 @@ git and in the watch.
   stretch to measure.
 - **One-chunk files** (0.8.21): fetching a small file's leaf no longer
   swaps it for its layout, which made ROMs on theseus read as EIO on
-  ender ([[a-one-chunk-file-swapped-for-its-layout]]). The mount still
-  turns store errors into a bare EIO without logging them.
-- **Disconnect causes** (0.8.20): logged, to find why miny drops theseus
-  and ender every few minutes; read them after hk-update.
+  ender ([[a-one-chunk-file-swapped-for-its-layout]]). Since 0.8.22 the
+  mount logs what each EIO stands for, and what no member had.
+- **Disconnect causes** (0.8.20): miny drops ender, theseus and bubby
+  every few minutes with Noise "decrypt error", only on connections from
+  the home's public address, never inside the home; miny's kernel sees
+  no bad checksums. Suspect: Navi (OpenWrt) flow offloading corrupting
+  NATed traffic. Waiting on the user to try it off.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).

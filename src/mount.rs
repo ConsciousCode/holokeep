@@ -492,12 +492,32 @@ fn errno(e: &io::Error) -> Errno {
         io::ErrorKind::NotFound => Errno::ENOENT,
         io::ErrorKind::IsADirectory => Errno::EISDIR,
         io::ErrorKind::NotADirectory => Errno::ENOTDIR,
-        _ => Errno::EIO,
+        _ => {
+            say_failed(&e.to_string());
+            Errno::EIO
+        },
     }
 }
 
-fn store_errno(_: crate::store::Error) -> Errno {
-    Errno::EIO
+fn store_errno(e: crate::store::Error) -> Errno {
+    errno(&io::Error::other(e))
+}
+
+/// How long the same failure goes unsaid again: a program retrying a read
+/// would otherwise fill the log with it.
+const SAID_AGAIN: Duration = Duration::from_secs(10);
+
+/// Say what an `EIO` stands for, which the program reading sees only as
+/// "Input/output error": a block not here, the database busy, a file
+/// kept in place that's changed.
+fn say_failed(what: &str) {
+    static LAST: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_ref().is_some_and(|(said, when)| said == what && when.elapsed() < SAID_AGAIN) {
+        return;
+    }
+    eprintln!("input/output error: {what}");
+    *last = Some((what.to_owned(), std::time::Instant::now()));
 }
 
 impl Soup {
