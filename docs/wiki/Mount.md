@@ -170,6 +170,25 @@ ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.m
 - Versions are copied out with `cp` like any other file; copying a whole one inside the
   soup names its block again (see Writing).
 
+## Extended attributes and tags
+
+Each path has extended attributes, which `getfattr -d <path>` lists (since 0.8.25):
+
+- `user.hk.cid` is the CID of the block at the path. A file only in the work directory,
+  not yet committed, has none.
+- `user.hk.anchor` is the anchor whose top the directory is: a mount point's anchor, or
+  the root anchor at the top of the soup.
+- `user.xdg.tags` is the path's tags, by name, separated by commas, in the format Dolphin
+  and Baloo use for their own tags. At an anchor's top these are the anchor's tags,
+  since the anchor stays the same through every edit and a tag on the folder's current
+  contents would be left behind by the next one. Anywhere else they're the tags of the
+  block at the path.
+
+Setting `user.xdg.tags` (`setfattr -n user.xdg.tags -v "music,old" <path>`, or Dolphin's
+tag panel) tags and untags until the tags are exactly those given; removing it untags
+everything. That needs a writable mount. The `user.hk.*` attributes can only be read.
+A tag that has no name, made with `hk tag add --cid`, is shown by its CID.
+
 ## Writing: overlays
 
 Writing to an anchor turns it into an **overlay mount**: changes are collected in a

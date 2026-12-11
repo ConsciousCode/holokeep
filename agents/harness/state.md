@@ -59,8 +59,19 @@ git and in the watch.
 - **Disconnect causes** (0.8.20): miny drops ender, theseus and bubby
   every few minutes with Noise "decrypt error", only on connections from
   the home's public address, never inside the home; miny's kernel sees
-  no bad checksums. Suspect: Navi (OpenWrt) flow offloading corrupting
-  NATed traffic. Waiting on the user to try it off.
+  no bad checksums. Navi's flow offloading turned out to be off already;
+  it calmed overnight and the user shelved it (2026-12-11), saying odd
+  topologies shouldn't cause trouble if the design is right.
+- **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
+  is a directory's own versions (the root's at the top); `..` is lexical
+  in `hk fs`; file versions show their set time (ctime always); every
+  command naming a block or anchor takes a soup path (`Named`, `./` for
+  a path that could be a CID, thin clients CIDs only, `hk tag
+  --anchor`); the mount answers `user.hk.cid`, `user.hk.anchor` and
+  `user.xdg.tags` (tags, settable; an anchor's at its top). Not done:
+  the `ext:` backfill. The root holds `magiclang` as a plain folder
+  with a block no member has ("DAG too deep" fetching it), so the wiki
+  snapshot now stats `wiki` alone.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).

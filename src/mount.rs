@@ -31,7 +31,7 @@
 //! another account's is as good as not here, as for `hk cat`. Anchors and
 //! tags are looked up again every second, so the mount follows them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt as _};
@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime};
 
 use fuser::{
     CopyFileRangeFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, KernelConfig, LockOwner, MountOption, OpenFlags,
-    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, TimeOrNow,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr, Request, TimeOrNow,
     WriteFlags,
 };
 
@@ -135,6 +135,17 @@ type TagEntries = (std::time::Instant, Tagged);
 
 /// What's after a name to name its versions (see `Inode::Versions`).
 const VERSIONS: &[u8] = b"@@";
+
+/// The extended attribute saying the block a path is, if it's one yet.
+const XATTR_CID: &str = "user.hk.cid";
+/// The extended attribute saying the anchor a directory is the top of:
+/// a mount point's, or the root's at the top.
+const XATTR_ANCHOR: &str = "user.hk.anchor";
+/// The extended attribute of a path's tags, by name, between commas, as
+/// Dolphin and Baloo keep them: of the anchor, at an anchor's top, which
+/// stays it through every edit, else of the block. Set, it tags and
+/// untags to make them so.
+const XATTR_TAGS: &str = "user.xdg.tags";
 
 /// The top's inode number.
 const ROOT: u64 = 1;
@@ -1100,6 +1111,101 @@ impl Soup {
         }
     }
 
+    /// What an inode is, for its extended attributes: the block, if it's
+    /// one yet (not while it's only in the work directory), and the anchor
+    /// it's the top of, if any.
+    fn described(&self, catalog: &Catalog, ino: u64) -> Result<(Option<Link>, Option<Link>), Errno> {
+        Ok(match self.inode(ino)? {
+            Inode::Root => match Self::root(catalog)? {
+                Some(root) => (Self::anchor_root(catalog, &root)?, Some(root)),
+                None => (None, None),
+            },
+            Inode::Node(cid, _) => (Some(cid), None),
+            Inode::Path(anchor, rel, _) => {
+                let block = match self.at(catalog, &anchor, &rel)? {
+                    Some(At::Base(cid, _)) => Some(cid),
+                    Some(At::Work(_)) | None => None,
+                };
+                (block, rel.as_os_str().is_empty().then_some(anchor))
+            },
+            _ => (None, None),
+        })
+    }
+
+    /// The tags of what an inode is (see `XATTR_TAGS`), by the names
+    /// they're shown with, a tag that's no name by its CID, and what each
+    /// tags.
+    fn tags_of(&self, catalog: &Catalog, ino: u64) -> Result<(Option<Link>, BTreeMap<String, Link>), Errno> {
+        let (block, anchor) = self.described(catalog, ino)?;
+        let Some(target) = anchor.or(block) else {
+            return Ok((None, BTreeMap::new()));
+        };
+        let Some(claims) = catalog.claims() else {
+            return Ok((Some(target), BTreeMap::new()));
+        };
+        let tags = claims.tags(target.multihash()).map_err(store_errno)?;
+        Ok((Some(target), tags.into_iter().map(|tag| (crate::claim::tag_name(&tag).map_or_else(|| tag.to_string(), str::to_owned), tag)).collect()))
+    }
+
+    /// An extended attribute's value (see `XATTR_CID`, `XATTR_ANCHOR` and
+    /// `XATTR_TAGS`).
+    pub fn xattr(&self, ino: u64, name: &OsStr) -> Result<Vec<u8>, Errno> {
+        let catalog = self.catalog()?;
+        let said = match name.to_str() {
+            Some(XATTR_CID) => self.described(&catalog, ino)?.0.map(|block| block.to_string()),
+            Some(XATTR_ANCHOR) => self.described(&catalog, ino)?.1.map(|anchor| anchor.to_string()),
+            Some(XATTR_TAGS) => Some(self.tags_of(&catalog, ino)?.1.into_keys().collect::<Vec<_>>().join(",")).filter(|tags| !tags.is_empty()),
+            _ => None,
+        };
+        said.map(String::into_bytes).ok_or(Errno::ENODATA)
+    }
+
+    /// The names of an inode's extended attributes, each ended by a 0.
+    pub fn xattr_names(&self, ino: u64) -> Result<Vec<u8>, Errno> {
+        let mut names = Vec::new();
+        for name in [XATTR_CID, XATTR_ANCHOR, XATTR_TAGS] {
+            if self.xattr(ino, OsStr::new(name)).is_ok() {
+                names.extend_from_slice(name.as_bytes());
+                names.push(0);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Set an inode's tags (`XATTR_TAGS`) to these, tagging and untagging
+    /// what it is, in a writable mount. The others are only said.
+    pub fn set_xattr(&self, ino: u64, name: &OsStr, value: &[u8]) -> Result<(), Errno> {
+        if name.to_str() != Some(XATTR_TAGS) {
+            return Err(if name.as_bytes().starts_with(b"user.hk.") { Errno::EPERM } else { Errno::ENOTSUP });
+        }
+        if self.work.is_none() {
+            return Err(Errno::EROFS);
+        }
+        let wanted: BTreeSet<&str> = std::str::from_utf8(value).map_err(|_| Errno::EINVAL)?.split(',').map(str::trim).filter(|tag| !tag.is_empty()).collect();
+        let _writing = self.writing();
+        let catalog = self.catalog()?;
+        let (target, tags) = self.tags_of(&catalog, ino)?;
+        let target = target.ok_or(Errno::ENOTSUP)?;
+        for (shown, tag) in &tags {
+            if !wanted.contains(shown.as_str()) {
+                catalog.untag(&target, tag).map_err(store_errno)?;
+            }
+        }
+        for name in wanted.into_iter().filter(|name| !tags.contains_key(*name)) {
+            let tag = crate::claim::tag(name).ok_or(Errno::EINVAL)?;
+            catalog.tag(&target, &tag).map_err(store_errno)?;
+        }
+        Ok(())
+    }
+
+    /// Remove an extended attribute: of the tags, untagging every one.
+    pub fn remove_xattr(&self, ino: u64, name: &OsStr) -> Result<(), Errno> {
+        if self.xattr(ino, name).is_err() {
+            return Err(Errno::ENODATA);
+        }
+        self.set_xattr(ino, name, b"")
+    }
+
     /// An inode's attributes.
     pub fn attr(&self, ino: u64) -> Result<FileAttr, Errno> {
         let inode = self.inode(ino)?;
@@ -1392,6 +1498,21 @@ impl Drop for Soup {
     }
 }
 
+/// Answer for an extended attribute, or the names of them: its size
+/// alone if asked with no room, else it, if it fits.
+fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
+    let Ok(len) = u32::try_from(value.len()) else {
+        return reply.error(Errno::E2BIG);
+    };
+    if size == 0 {
+        reply.size(len);
+    } else if len > size {
+        reply.error(Errno::ERANGE);
+    } else {
+        reply.data(value);
+    }
+}
+
 impl Filesystem for Soup {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         if let Some(ctx) = self.served_ctx_for(parent.0) {
@@ -1418,6 +1539,46 @@ impl Filesystem for Soup {
         }
         match self.attr(ino.0) {
             Ok(attr) => reply.attr(&self.ttl(ino.0), &attr),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
+        if self.served_ctx_for(ino.0).is_some() {
+            return reply.error(Errno::ENODATA);
+        }
+        match self.xattr(ino.0, name) {
+            Ok(value) => reply_xattr(reply, size, &value),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+        if self.served_ctx_for(ino.0).is_some() {
+            return reply_xattr(reply, size, &[]);
+        }
+        match self.xattr_names(ino.0) {
+            Ok(names) => reply_xattr(reply, size, &names),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn setxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, value: &[u8], _flags: i32, _position: u32, reply: ReplyEmpty) {
+        if self.served_ctx_for(ino.0).is_some() {
+            return reply.error(Errno::ENOTSUP);
+        }
+        match self.set_xattr(ino.0, name, value) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        if self.served_ctx_for(ino.0).is_some() {
+            return reply.error(Errno::ENODATA);
+        }
+        match self.remove_xattr(ino.0, name) {
+            Ok(()) => reply.ok(),
             Err(e) => reply.error(e),
         }
     }
@@ -3896,6 +4057,55 @@ mod tests {
         // A name that's taken is what it is
         save(&soup, &anchor, "x@@", b"real");
         assert_eq!(read(&soup, &format!("{top}/x@@")), b"real");
+    }
+
+    /// A path's extended attributes say the block it is and, at an
+    /// anchor's top, the anchor; its tags are `user.xdg.tags`, as Dolphin
+    /// keeps them, of the anchor at its top, else of the block, and setting
+    /// them tags and untags to make them so, in a writable mount only.
+    #[test]
+    fn a_paths_tags_are_its_xdg_tags_xattr_of_its_anchor_at_its_top() {
+        let scratch = Scratch::new("mount-xattr");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = format!("anchors/{anchor}");
+        let tags = OsStr::new("user.xdg.tags");
+        let a = ino(&soup, &format!("{top}/a")).expect("a").ino.0;
+        let block = crate::fs::find(&Catalog::open_repo(&repo).expect("catalog"), &Path::new("anchors").join(anchor.to_string()).join("a")).expect("a").at.expect("there");
+        assert_eq!(soup.xattr(a, OsStr::new("user.hk.cid")), Ok(block.to_string().into_bytes()));
+        assert_eq!(soup.xattr(a, OsStr::new("user.hk.anchor")), Err(Errno::ENODATA), "no anchor's top");
+        assert_eq!(soup.xattr(a, tags), Err(Errno::ENODATA), "untagged");
+        assert_eq!(soup.xattr_names(a), Ok(b"user.hk.cid\0".to_vec()));
+
+        let tagged = |target: &Link| -> Vec<String> {
+            let catalog = Catalog::open_repo(&repo).expect("catalog");
+            let mut names: Vec<String> = catalog.claims().expect("claims").tags(target.multihash()).expect("tags").iter().filter_map(|tag| crate::claim::tag_name(tag).map(str::to_owned)).collect();
+            names.sort();
+            names
+        };
+        soup.set_xattr(a, tags, b"music, old").expect("tag");
+        assert_eq!(tagged(&block), ["music", "old"]);
+        assert_eq!(soup.xattr(a, tags), Ok(b"music,old".to_vec()));
+        soup.set_xattr(a, tags, b"music,new").expect("retag");
+        assert_eq!(tagged(&block), ["music", "new"], "old untagged, new tagged");
+        soup.remove_xattr(a, tags).expect("untag");
+        assert!(tagged(&block).is_empty());
+        assert_eq!(soup.remove_xattr(a, tags), Err(Errno::ENODATA), "none left");
+        assert_eq!(soup.set_xattr(a, OsStr::new("user.hk.cid"), b"x"), Err(Errno::EPERM), "only said");
+
+        // At an anchor's top, the anchor's, which stays it through edits
+        let dir = ino(&soup, &top).expect("top").ino.0;
+        assert_eq!(soup.xattr(dir, OsStr::new("user.hk.anchor")), Ok(anchor.to_string().into_bytes()));
+        soup.set_xattr(dir, tags, b"notes").expect("tag");
+        assert_eq!(tagged(&anchor), ["notes"]);
+        let value = Catalog::open_repo(&repo).expect("catalog").anchor_value(&anchor).expect("value").expect("set");
+        assert!(tagged(&value).is_empty(), "not what it is now");
+
+        // Read-only, it's only said
+        let opened = repo.clone();
+        let read_only = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None);
+        let dir = ino(&read_only, &top).expect("top").ino.0;
+        assert_eq!(read_only.xattr(dir, tags), Ok(b"notes".to_vec()));
+        assert_eq!(read_only.set_xattr(dir, tags, b"more"), Err(Errno::EROFS));
     }
 
     /// With folding off, as outside tests, what's committed stays in the
