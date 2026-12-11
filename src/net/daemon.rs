@@ -936,7 +936,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 let _doing = crate::doing::now("looking for what's lost");
                 walk_missed_holders(&node)?;
                 eprint!("{}", forget_gone_kept(&mut node)?);
-                unless_busy(node.scan_lost(), "looking for what's lost")?;
+                unless_busy(node.scan_lost().map(drop), "looking for what's lost")?;
                 lost_scan = later(LOST_SCAN);
             },
             Some(path) = changes.recv() => notice_change(&mut node, &mut remounts, path, &mut changed_again)?,
@@ -1639,8 +1639,7 @@ async fn answer(node: &mut Node, place: &Place, stream: tokio::net::UnixStream, 
         },
         "scan-lost" => {
             out.push_str(&forget_gone_kept(node)?);
-            node.scan_lost()?;
-            out.push_str("scanning\n");
+            let _ = writeln!(out, "{}\nscanning", node.scan_lost()?);
         },
         which @ ("listeners" | "client-listeners") => {
             for addr in if which == "listeners" { node.listeners() } else { node.client_listeners() } {

@@ -342,6 +342,25 @@ impl Default for Weighing {
     }
 }
 
+/// A scan for what's lost, asking a batch at a time (see
+/// `Node::scan_lost`): each a check of its own, settled as it's answered,
+/// so a member answering slowly costs only the batch it didn't answer in
+/// time, not the whole scan.
+struct LostScan {
+    /// The check asking about the batch, and what it names.
+    check: CheckId,
+    batch: Vec<Link>,
+    /// What's still to ask about.
+    rest: Vec<Link>,
+    /// Whether every member's been there to ask, so that what none holds
+    /// may be reported lost: with one away, it may be with them, so a
+    /// scan only takes back reports of what's held.
+    everyone: bool,
+    /// How many it's reported lost and taken back the reports of.
+    reported: usize,
+    taken_back: usize,
+}
+
 /// The trickle's trims: when it may start the next (`trim::pause`), and
 /// the one it started, with when.
 #[derive(Debug)]
@@ -379,8 +398,7 @@ pub struct Node {
     trickle_trim: TrickleTrim,
     next_trim: TrimId,
     weighing: Weighing,
-    /// The check a lost scan's waiting on, and what it asked about.
-    lost_scan: Option<(CheckId, Vec<Link>)>,
+    lost_scan: Option<LostScan>,
     /// Fetching what writers wrote at a friend's door, as a vault's node
     /// does (see `fetch_written`).
     written_fetch: Option<FetchId>,
@@ -1615,44 +1633,94 @@ impl Node {
     /// one says it holds. See `Catalog::lost_to_ask`. Members are asked
     /// whether they hold it, not sent for it: what trimming let go of is
     /// still there to look for, and fetching it would undo the trim. With
-    /// a member away, it could be with them, so this waits for next time.
-    pub fn scan_lost(&mut self) -> Result<()> {
-        if self.lost_scan.is_some() {
-            return Ok(());
+    /// a member away, it could be with them, so only reports of what the
+    /// others hold are taken back. Asks `ADVERT_BATCH` at a time, one
+    /// batch after another; says what it started, as the daemon's log does.
+    pub fn scan_lost(&mut self) -> Result<String> {
+        if let Some(scan) = &self.lost_scan {
+            return Ok(format!("already scanning, with {} blocks still to ask about", scan.rest.len().saturating_add(scan.batch.len())));
         }
         let blocks = self.catalog.lost_to_ask()?;
         if blocks.is_empty() {
-            return Ok(());
+            return Ok("nothing to look for".to_owned());
         }
-        let me = self.peer_id();
-        let members: Vec<PeerId> = self.members.list()?.into_keys().filter(|peer| *peer != me).collect();
-        if members.is_empty() {
-            return self.settle_lost(&blocks, &crate::health::Known::default());
-        }
-        let connected = self.connected();
-        let away = members.iter().filter(|peer| !connected.contains(peer)).count();
-        if away > 0 {
-            eprintln!("{} blocks may be lost, or with the {away} members away", blocks.len());
-            return Ok(());
-        }
-        let keys: Vec<Multihash> = blocks.iter().filter_map(|cid| Multihash::decode(&cid.multihash().to_bytes()).ok()).collect();
-        let id = self.start_check(&keys, Asking::All)?;
-        self.lost_scan = Some((id, blocks));
-        self.finish_check(id)
+        let (members, away) = self.members_away()?;
+        let said = if members.is_empty() {
+            let (reported, taken_back) = self.settle_lost(&blocks, &crate::health::Known::default(), true)?;
+            format!("no members to ask: reported {reported} blocks lost, and took back the reports of {taken_back}")
+        } else if away.len() == members.len() {
+            format!("{} blocks may be lost, or with the members, all away", blocks.len())
+        } else {
+            let said = format!("asking {} members about {} blocks, {} at a time", members.len().saturating_sub(away.len()), blocks.len(), durability::ADVERT_BATCH);
+            let everyone = away.is_empty();
+            self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: blocks, everyone, reported: 0, taken_back: 0 });
+            self.next_lost_batch()?;
+            if everyone { said } else { format!("{said}, only to take back reports of what they hold, with {} away: {}", away.len(), away.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) }
+        };
+        eprintln!("{said}");
+        Ok(said)
     }
 
-    /// Report lost, and take back reports, as what members said of these
-    /// blocks has it.
-    fn settle_lost(&mut self, blocks: &[Link], known: &crate::health::Known) -> Result<()> {
-        let (lost, found) = self.catalog.lost_verdicts(blocks, known)?;
-        self.catalog.settle_lost(&lost, &found)?;
-        if !lost.is_empty() {
-            eprintln!("reported {} blocks lost, which no member holds", lost.len());
-        }
-        if !found.is_empty() {
-            eprintln!("took back the reports of {} blocks lost, which a member holds", found.len());
+    /// The mesh's other members, and which of them aren't connected.
+    fn members_away(&self) -> Result<(Vec<PeerId>, Vec<PeerId>)> {
+        let me = self.peer_id();
+        let members: Vec<PeerId> = self.members.list()?.into_keys().filter(|peer| *peer != me).collect();
+        let connected = self.connected();
+        let away = members.iter().filter(|peer| !connected.contains(peer)).copied().collect();
+        Ok((members, away))
+    }
+
+    /// Ask about the lost scan's next batch, settling any that's answered
+    /// at once (as one naming only identity CIDs is); or, with none left,
+    /// say what the scan came to.
+    fn next_lost_batch(&mut self) -> Result<()> {
+        while let Some(mut scan) = self.lost_scan.take() {
+            if scan.rest.is_empty() {
+                eprintln!("looked for what's lost: reported {} blocks lost, and took back the reports of {}", scan.reported, scan.taken_back);
+                return Ok(());
+            }
+            // A member gone since it began may hold what's asked about next
+            scan.everyone &= self.members_away()?.1.is_empty();
+            scan.batch = scan.rest.split_off(scan.rest.len().saturating_sub(durability::ADVERT_BATCH));
+            let keys: Vec<Multihash> = scan.batch.iter().filter_map(|cid| Multihash::decode(&cid.multihash().to_bytes()).ok()).collect();
+            scan.check = self.start_check(&keys, Asking::All)?;
+            let check = scan.check;
+            let answered = self.checks.get(&check).is_some_and(Check::done).then(|| self.checks.remove(&check)).flatten();
+            if let Some(answered) = answered {
+                self.settle_lost_batch(&mut scan, &answered.known())?;
+            }
+            else {
+                self.lost_scan = Some(scan);
+                return Ok(());
+            }
+            self.lost_scan = Some(scan);
         }
         Ok(())
+    }
+
+    /// Settle what a lost scan's batch was asked about, as its check found.
+    fn settle_lost_batch(&mut self, scan: &mut LostScan, known: &crate::health::Known) -> Result<()> {
+        match self.settle_lost(&scan.batch, known, scan.everyone) {
+            Ok((reported, taken_back)) => {
+                scan.reported = scan.reported.saturating_add(reported);
+                scan.taken_back = scan.taken_back.saturating_add(taken_back);
+            },
+            // What couldn't be written now, the next scan finds
+            Err(e) if e.is_busy() => eprintln!("reporting what's lost: {e}"),
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// Report lost, if every member was asked, and take back reports, as
+    /// what members said of these blocks has it. Returns how many of each.
+    fn settle_lost(&mut self, blocks: &[Link], known: &crate::health::Known, everyone: bool) -> Result<(usize, usize)> {
+        let (mut lost, found) = self.catalog.lost_verdicts(blocks, known)?;
+        if !everyone {
+            lost.clear();
+        }
+        self.catalog.settle_lost(&lost, &found)?;
+        Ok((lost.len(), found.len()))
     }
 
     /// What's newly reported lost that's here after all, to audit: if it's
@@ -2393,10 +2461,10 @@ impl Node {
         {
             let known = check.known();
             match self.lost_scan.take() {
-                Some((scan, blocks)) if scan == id => match self.settle_lost(&blocks, &known) {
-                    // What couldn't be written now, the next scan finds
-                    Err(e) if e.is_busy() => eprintln!("reporting what's lost: {e}"),
-                    done => done?,
+                Some(mut scan) if scan.check == id => {
+                    self.settle_lost_batch(&mut scan, &known)?;
+                    self.lost_scan = Some(scan);
+                    self.next_lost_batch()?;
                 },
                 other => {
                     self.lost_scan = other;
@@ -2709,6 +2777,12 @@ impl Node {
     /// The member this is a client of, if it's a client.
     pub const fn client_of(&self) -> Option<PeerId> {
         self.client_of
+    }
+
+    /// How many adverts checks are waiting on answers to.
+    #[cfg(test)]
+    pub fn adverts_waiting(&self) -> usize {
+        self.checks.values().map(Check::waiting).sum()
     }
 
     /// The members and clients connected: not visitors, who are told

@@ -378,7 +378,10 @@ from looking for anything.
   answered and none holds it. A member that didn't answer (it timed out, or
   couldn't read its database) might hold it, so then nothing is reported. If any
   known member is away, the scan only lists what it would report.
-- A report is taken back (tombed) once a member answers that it holds the block.
+- A report is taken back (tombed) once a member answers that it holds the block,
+  even with another member away: that one could only hold it as well. Before
+  0.8.16, a member away meant nothing was taken back either, and a node starting
+  up scanned before its members had reconnected, then waited a day.
   Before 0.8.11, the scan fetched its candidates and counted a member that didn't
   answer as not having them, so a busy member could get a block reported lost
   while holding it.
@@ -389,7 +392,15 @@ from looking for anything.
 
 A running node performs the same scan 10 minutes after it starts and then once a
 day, unless started with `--no-lost-scan`. `hk node scan-lost` runs one
-immediately. Each scan first forgets blocks recorded as ranges of kept files that
+immediately, and says what it started: how many members it's asking about how
+many blocks, or which members are away. What the scan came to (how many blocks
+it reported lost, and how many reports it took back) is in the node's log.
+The node asks about 512 blocks at a time, one batch after another, and settles
+each batch as it's answered. Before 0.8.16 it sent every batch at once: a
+member takes some seconds to answer each, so with tens of thousands of reports
+most batches ran past the minute a member has to answer. A member that timed out
+on one batch then didn't count for any, so nothing was taken back, and nothing
+said so. Each scan first forgets blocks recorded as ranges of kept files that
 are gone (a file with no row in the shards' index and nothing at its path), so that
 they count as not here, and the scan then finds them on a member or reports them. Before
 0.8.10, rehoming a file whose only chunk was already a block in the shards deleted

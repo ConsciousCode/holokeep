@@ -159,6 +159,12 @@ impl Check {
         }
     }
 
+    /// How many adverts are waiting on an answer.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.asking.len()
+    }
+
     /// Whether every advert's been answered, or given up on.
     pub fn done(&self) -> bool {
         self.asking.is_empty()

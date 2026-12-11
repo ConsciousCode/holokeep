@@ -437,10 +437,36 @@ async fn a_scan_reports_only_what_no_member_has() {
     b.catalog().put_block(deep, CidVersion::V1).expect("put");
     forget(&b, deep);
     forget(&a, deep);
+    // but what the other holds, wrongly reported, is taken back all the same
+    b.catalog().report_lost(&link(held)).expect("report").expect("a claim");
     b.members().add(&PeerId::random()).expect("add");
-    b.scan_lost().expect("scan");
-    let _ = within(Duration::from_secs(1), &mut [&mut a, &mut b], |_| false).await;
+    let said = b.scan_lost().expect("scan");
+    assert!(said.contains("1 away"), "says who's away: {said}");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(held)).is_ok_and(|at| at.is_none())).await, "not taken back with a member away");
     assert_eq!(lost_at(&b, deep), None, "not with a member away");
+}
+
+/// A scan of many blocks asks a batch at a time, so a member answering
+/// slowly never has more waiting on it than it can answer before they
+/// time out, and every batch's answers count.
+#[tokio::test]
+async fn a_scan_asks_a_batch_at_a_time() {
+    let (mut a, mut b, _) = Box::pin(holding()).await;
+    let many = durability::ADVERT_BATCH.saturating_mul(2).saturating_add(1);
+    let blocks: Vec<Block> = (0..many).map(|n| raw(format!("held {n}").as_bytes())).collect();
+    for block in &blocks {
+        a.catalog().put_block(block, CidVersion::V1).expect("put");
+        b.catalog().report_lost(&link(block)).expect("report").expect("a claim");
+    }
+    let said = b.scan_lost().expect("scan");
+    assert!(said.contains(&format!("about {many} blocks")), "says what it's asking: {said}");
+    let mut most = 0;
+    let done = within(Duration::from_secs(30), &mut [&mut a, &mut b], |n| {
+        most = most.max(n[1].adverts_waiting());
+        n[1].catalog().lost_blocks().is_ok_and(|lost| lost.is_empty())
+    }).await;
+    assert!(done, "not every report taken back");
+    assert!(most <= 1, "{most} adverts waiting on one member at once");
 }
 
 #[tokio::test]

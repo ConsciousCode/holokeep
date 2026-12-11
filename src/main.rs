@@ -319,9 +319,11 @@ enum NodeCommand {
     /// ask members whether they keep it, and let go of what's due
     Collect,
     /// Have the running node look for what's been lost now, rather than
-    /// when it next would, and report what no member has. See `hk lost ls`.
-    /// What's recorded as ranges of kept files that are gone is forgotten
-    /// first, to be fetched back
+    /// when it next would, and report what no member has, a batch at a
+    /// time; with members away, it only takes back reports of what the
+    /// others hold. Says what it started; what it came to is in the node's
+    /// log. See `hk lost ls`. What's recorded as ranges of kept files that
+    /// are gone is forgotten first, to be fetched back
     ScanLost,
     /// No longer take a peer for a member, as one that's gone for good: it
     /// holds up nothing now, and members saying it is one aren't heeded, so
@@ -649,8 +651,8 @@ enum LostCommand {
     /// Look for what was here and still matters, without anyone having let
     /// go of it, asking the running node's members whether they hold it,
     /// and report what none of them does, each having answered; and take
-    /// back reports of what one does. With members away, only says what
-    /// it's still to ask
+    /// back reports of what one does. With members away, it only takes
+    /// back reports, and says what it's still to ask
     Scan {
         /// Say what would be reported, and report nothing
         #[arg(long)]
@@ -2956,8 +2958,10 @@ fn node(place: &holokeep::net::mesh::Place, command: NodeCommand) -> anyhow::Res
             }
         },
         NodeCommand::ScanLost => {
-            let said = daemon::ask(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?;
-            // What was found gone, if anything, before "scanning"
+            // Choosing what to ask about takes a while with many reported
+            let said = daemon::ask_patiently(place, "scan-lost")?.context("this node isn't running: start `hk node run`")?;
+            // What was found gone, if anything, and what the scan started,
+            // before "scanning"
             for line in said.iter().filter(|line| line.as_str() != "scanning") {
                 out!("{line}");
             }
@@ -5127,8 +5131,11 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             let (lost, found) = repo.lost_verdicts(&blocks, &known)?;
             if away > 0 {
                 eprintln!("{} blocks may be with the {away} members away, so none is reported", lost.len());
-            } else if !dry_run {
-                repo.settle_lost(&lost, &found)?;
+            }
+            // What a member holds isn't lost, whoever's away; what none
+            // here holds may be with one that is
+            if !dry_run {
+                repo.settle_lost(if away > 0 { &[] } else { &lost }, &found)?;
                 if !found.is_empty() {
                     eprintln!("took back the reports of {} blocks lost, which a member holds", found.len());
                 }

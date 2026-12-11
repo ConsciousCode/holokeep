@@ -332,3 +332,13 @@ was a search for NULL, and nearly every dissolved claim is NULL there,
 so it was a walk of 111k rows wearing an index's clothes. The guard now
 looks for that shape too. The hoard of lost reports did double harm:
 false alarms, and then each one slowed every lookup of the rest.
+
+## 2026-12-10, the scan that said nothing
+
+I named a culprit too fast. A nameless certified key, connected to
+nobody: it looked guilty. It was bubby's account key, busy signing, and
+never a member at all. One read of `mesh_members` cleared it. What
+actually broke was four small things that each failed quietly, and
+together they meant the scan had probably never taken anything back on
+a mesh this size. Sampling twenty "lost" blocks and finding all twenty
+held on theseus and bubby settled it faster than any reading of code.

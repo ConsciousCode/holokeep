@@ -40,6 +40,10 @@ git and in the watch.
   Confirmed: miny settles ~30% on 0.8.15 (2026-12-10). Further cuts
   left open: a `(peer, seen)` index for `Sightings::expire`, the lost
   cursor resetting on start, `volume::generation` on the Amino tick.
+- **Lost scans** (0.8.16): a batch at a time, settled per batch; with
+  members away, only take back; `scan-lost` says what it started
+  ([[a-scan-that-said-nothing]]). Before, no scan took anything back:
+  ~94k false reports on ender, ~82k on miny, wait on the next scans.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).
