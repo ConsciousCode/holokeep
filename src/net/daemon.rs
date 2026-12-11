@@ -563,6 +563,27 @@ fn ask_within(place: &Place, command: &str, time: Option<Duration>) -> Result<Op
     Ok(Some(lines))
 }
 
+/// Open the node of a place, waiting out whatever else is writing to the
+/// database, as a mount committing what the one before left may be for
+/// some while: nothing's done till the node's open anyway. Given up on,
+/// the daemon exited and took the mount with it, its commit undone, and
+/// each start did the same.
+async fn open_node_patiently(place: &Place) -> Result<(Node, bool)> {
+    let mut said = false;
+    loop {
+        match open_node(place) {
+            Err(e) if e.is_busy() => {
+                if !said {
+                    eprintln!("waiting to start, something else writing to the database");
+                    said = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            },
+            opened => return opened,
+        }
+    }
+}
+
 /// The node for a mesh, acting for the account it's for.
 /// Open the node of a place, and say whether it's alone: a repo in no
 /// mesh yet still runs its main node, for what it does on its own, such
@@ -803,7 +824,7 @@ async fn stopped((interrupt, terminate): &mut (tokio::signal::unix::Signal, toki
 
 #[allow(clippy::too_many_lines, reason = "the daemon's one loop, an arm for each thing it waits on")]
 pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance, collecting: bool, scanning: bool, shared: bool) -> Result<()> {
-    let (mut node, mut alone) = open_node(place)?;
+    let (mut node, mut alone) = open_node_patiently(place).await?;
     balance.set(&mut node)?;
     node.set_repo(place.repo.clone());
     // Mounts reach anchors other nodes serve through the main mesh's node
@@ -1755,6 +1776,29 @@ mod tests {
         assert_eq!(answer(&mut theirs).await, Rmsg::Clunk);
         drop(theirs);
         assert!(matches!(heard.recv().await, Some(Relayed::Closed(of)) if of == session));
+    }
+
+    /// Started while something else writes to the database, as a mount
+    /// committing what the one before left, the node waits for it rather
+    /// than giving up: giving up, the daemon exited and killed the mount
+    /// mid-commit, so every start undid the last one's commit. A new
+    /// repo's node makes its mesh's tables as it opens, which needs the
+    /// write lock as making a mesh's grants count does.
+    #[tokio::test]
+    async fn a_node_starting_waits_out_another_writer() {
+        let scratch = crate::testutil::Scratch::new("waits-out");
+        drop(crate::store::Catalog::open_repo(scratch.path()).expect("repo"));
+        let writer = rusqlite::Connection::open(scratch.path().join("blocks.db")).expect("open");
+        writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let holding = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            writer.execute_batch("COMMIT").expect("commit");
+        });
+        let started = std::time::Instant::now();
+        let opened = open_node_patiently(&Place::main(scratch.path())).await;
+        holding.join().expect("writer");
+        assert!(opened.is_ok(), "gave up: {:?}", opened.err());
+        assert!(started.elapsed() >= Duration::from_secs(2), "it didn't wait for the writer");
     }
 
     #[tokio::test]

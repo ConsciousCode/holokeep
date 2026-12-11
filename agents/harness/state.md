@@ -44,6 +44,9 @@ git and in the watch.
   members away, only take back; `scan-lost` says what it started
   ([[a-scan-that-said-nothing]]). Before, no scan took anything back:
   ~94k false reports on ender, ~82k on miny, wait on the next scans.
+- **Starting while busy** (0.8.17): the daemon waits out another writer
+  before opening its node; theseus had crash-looped, killing its mount
+  mid-commit each time ([[a-busy-start-undid-its-mount]]).
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).

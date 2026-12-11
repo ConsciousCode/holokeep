@@ -113,6 +113,7 @@ become. Add a line to the right index for each new note.
 - [the-planner-started-at-the-wrong-end](lessons/the-planner-started-at-the-wrong-end.md): is_public and same_as scanned every claim and multihash per Amino want, holding miny at 100% CPU; guard `what_each_want_asks_reads_no_whole_table`
 - [kubo-never-hangs-up](lessons/kubo-never-hangs-up.md): Kubo's open Bitswap streams kept Amino's connections from idling, piling to ~1000 till miny ran out of files or memory; guard `past_the_most_it_keeps_the_peers_heard_from_least_lately_are_let_go`
 - [a-scan-that-said-nothing](lessons/a-scan-that-said-nothing.md): the lost scan took back none of ~94k false reports: every batch at once, one timeout voiding a member, a member away voiding all, silent; guards `a_scan_asks_a_batch_at_a_time`, `a_scan_reports_only_what_no_member_has`
+- [a-busy-start-undid-its-mount](lessons/a-busy-start-undid-its-mount.md): the daemon exited on a busy database while opening its node, killing the mount mid-commit, so each restart undid the last; guard `a_node_starting_waits_out_another_writer`
 
 ## Episodes
 

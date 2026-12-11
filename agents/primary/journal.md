@@ -342,3 +342,11 @@ actually broke was four small things that each failed quietly, and
 together they meant the scan had probably never taken anything back on
 a mesh this size. Sampling twenty "lost" blocks and finding all twenty
 held on theseus and bubby settled it faster than any reading of code.
+
+## 2026-12-10, gdb on theseus
+
+A loop that fed itself: the daemon died of waiting, its death undid the
+mount's work, and the redone work made the next daemon wait again.
+Reading code got me a dozen suspects and my throwaway repro didn't even
+die. Two breakpoint hits under gdb named the line in a minute. I should
+reach for the debugger sooner when the box allows it.
