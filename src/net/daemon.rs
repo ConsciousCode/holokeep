@@ -1309,7 +1309,7 @@ fn report(event: &Event) {
     match event {
         Event::Listening(addr) => eprintln!("listening on {addr}"),
         Event::Connected(peer) => eprintln!("connected to {peer}"),
-        Event::Disconnected(peer) => eprintln!("disconnected from {peer}"),
+        Event::Disconnected(peer, why) => eprintln!("disconnected from {peer}: {why}"),
         Event::Learned(peers) => {
             for peer in peers {
                 eprintln!("learned of member {peer}");

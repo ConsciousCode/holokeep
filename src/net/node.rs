@@ -247,7 +247,8 @@ pub type TrimId = u64;
 pub enum Event {
     Listening(Multiaddr),
     Connected(PeerId),
-    Disconnected(PeerId),
+    /// The last connection to a peer closed: why, and how it was reached.
+    Disconnected(PeerId, String),
     /// Members learned of from another.
     Learned(Vec<PeerId>),
     /// A connection which failed or was refused, and why.
@@ -2486,6 +2487,21 @@ impl Node {
         self.client_of.is_none()
     }
 
+    /// A peer's last connection closed: forget what was only of it, and
+    /// say why, so a connection that keeps dropping says so. No cause is
+    /// a close asked for, by either end.
+    fn closed(&mut self, peer: PeerId, endpoint: &libp2p::core::ConnectedPoint, cause: Option<&libp2p::swarm::ConnectionError>) -> Event {
+        self.on_disconnected(&peer);
+        self.sessions.gone(&peer);
+        self.clocks.forget(&peer);
+        let why = cause.map_or_else(|| "closed".to_owned(), ToString::to_string);
+        let (way, addr) = match endpoint {
+            libp2p::core::ConnectedPoint::Dialer { address, .. } => ("dialled", address),
+            libp2p::core::ConnectedPoint::Listener { send_back_addr, .. } => ("from", send_back_addr),
+        };
+        Event::Disconnected(peer, format!("{why}; {way} {addr}"))
+    }
+
     /// Drive every audit which is no longer waiting.
     fn drive_audits(&mut self) -> Result<()> {
         let ids: Vec<AuditId> = self.audits.keys().copied().collect();
@@ -3211,15 +3227,12 @@ impl Node {
                 self.on_connected(peer_id)?;
                 Some(Event::Connected(peer_id))
             },
-            SwarmEvent::ConnectionClosed { peer_id, connection_id, num_established, .. } => {
+            SwarmEvent::ConnectionClosed { peer_id, connection_id, num_established, endpoint, cause } => {
                 self.circuits.remove(&connection_id);
                 if num_established > 0 {
                     return Ok(None);
                 }
-                self.on_disconnected(&peer_id);
-                self.sessions.gone(&peer_id);
-                self.clocks.forget(&peer_id);
-                Some(Event::Disconnected(peer_id))
+                Some(self.closed(peer_id, &endpoint, cause.as_ref()))
             },
             SwarmEvent::OutgoingConnectionError { peer_id, connection_id, error } => Some(self.unconnected(peer_id, connection_id, error.to_string())?),
             SwarmEvent::IncomingConnectionError { connection_id, error, .. } => Some(self.unconnected(None, connection_id, error.to_string())?),
