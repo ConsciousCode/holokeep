@@ -357,3 +357,17 @@ The user asked whether we should build a statement cache, and the
 answer was that we had one, sized for a to-do app. Four hundred call
 sites trusting a cache that held sixteen. The test suite getting a
 quarter faster was a nice receipt. I like defaults less every day.
+
+## 2026-12-11, paths everywhere
+
+The user asked for `.@@`, and checking it on the live mount turned up a
+quieter problem: a file version with no mtime of its own showed when
+the mount started. Then the wiki snapshot failed because a plain folder
+at the top of the root was missing a block. The script had been
+fetching the whole root just to read one link. Each of those had been
+broken a while, and each turned up only because I looked at the real
+mount rather than reasoning about it.
+
+`Named` was ninety-three compiler errors of busywork. The compiler
+listed every site, and the only real decision in it was that a thin
+client can't look up a path, since it has no soup to look in.

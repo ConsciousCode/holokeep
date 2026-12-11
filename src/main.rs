@@ -64,11 +64,11 @@ enum Command {
     },
     /// Write a file's contents to stdout, like `ipfs cat`
     Cat {
-        cid: Link,
+        cid: Named,
     },
     /// Write a file, directory or symlink out, like `ipfs get`
     Get {
-        cid: Link,
+        cid: Named,
         /// Where to write it [default: the CID]
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -76,7 +76,7 @@ enum Command {
     /// List the CIDs a block links to, like `ipfs refs`, or with --back,
     /// the CIDs of every block in the repo which links to it
     Refs {
-        cid: Link,
+        cid: Named,
         /// Blocks linking to this one, rather than those it links to
         #[arg(long)]
         back: bool,
@@ -448,7 +448,7 @@ enum VolumeCommand {
     /// another machine: the DAGs under these CIDs, or every block
     Copy {
         name: String,
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// Write each attached volume's superblock, or these volumes': what it
     /// takes to bring this node back from that volume alone, its key and
@@ -492,14 +492,14 @@ enum RiskCommand {
 enum BlockCommand {
     /// Write a block's bytes to stdout, like `ipfs block get`
     Get {
-        cid: Link,
+        cid: Named,
     },
     /// Say where each block's copies are, here and on other members, what
     /// each risks, and how many failures it would take to lose them all,
     /// against how many its keeps say it should
     Where {
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
         #[command(flatten)]
         ask: AskArgs,
     },
@@ -538,18 +538,18 @@ enum SameCommand {
         #[arg(long = "as", default_value = "data")]
         lens: String,
         #[arg(required = true, num_args = 2..)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// Take back saying two blocks are the same, printing the tombs. What
     /// else says so, by way of other blocks, stands
     Rm {
         #[arg(long = "as", default_value = "data")]
         lens: String,
-        a: Link,
-        b: Link,
+        a: Named,
+        b: Named,
     },
     /// List what's the same as a block, a line each: the lens, and its CID
-    Ls { cid: Link },
+    Ls { cid: Named },
 }
 
 #[derive(Subcommand, Debug)]
@@ -568,7 +568,7 @@ enum OverlayCommand {
     /// mount running, the mount does it once nothing of the anchor's open
     /// or yet to be committed. What nothing names or keeps is then
     /// collected in time, like anything let go of
-    Rm { anchor: Link },
+    Rm { anchor: Named },
 }
 
 #[derive(Subcommand, Debug)]
@@ -627,18 +627,18 @@ enum PublicCommand {
         #[arg(long)]
         tag: Vec<String>,
         #[arg(required_unless_present = "tag")]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// Make a block private again, in whatever mode it was made public,
     /// printing the tombs. What it links to stays public if something else
     /// public does too
-    Rm { cid: Link },
+    Rm { cid: Named },
     /// List what's been made public, a line each: the mode, and the CID,
     /// or `tag <name>` for a tag
     Ls,
     /// Say whether a block's anyone's to have, as what's public here,
     /// whichever account made it so, reaches it: `public` or `private`
-    Check { cid: Link },
+    Check { cid: Named },
 }
 
 /// A lens as `hk same` takes it: `data` is none, each codec's data model.
@@ -695,7 +695,7 @@ enum KeepCommand {
     /// here, or fetched through the running node
     Add {
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
         /// How many failures it should take to lose what this is the
         /// nearest keep of, anchors under it that no keep of their own
         /// targets among them, rather than the copies the mesh runs with: 1
@@ -706,7 +706,7 @@ enum KeepCommand {
     /// Stop keeping blocks, printing the tombs which retract their keeps
     Rm {
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// List what's kept
     Ls,
@@ -1113,8 +1113,8 @@ enum AnchorCommand {
     /// Say an anchor is a DAG now, which must all be here or fetched
     /// through the running node; prints the set
     Set {
-        anchor: Link,
-        cid: Link,
+        anchor: Named,
+        cid: Named,
         /// Fetch none of it now: what isn't here is fetched as it's read,
         /// through `hk mount`, so what the anchor holds may then not all
         /// be here
@@ -1123,13 +1123,13 @@ enum AnchorCommand {
     },
     /// Print what an anchor is now, then every value it's had, oldest
     /// first, with when
-    Show { anchor: Link },
+    Show { anchor: Named },
     /// Forget what an anchor was before a time, seconds since the epoch as
     /// `show` prints it, printing what that lets go of. What only those
     /// versions refer to is then collected in time, deleted files and
     /// anchors nothing else names among them. History's kept until this says
     Forget {
-        anchor: Link,
+        anchor: Named,
         /// Forget the versions from before this
         #[arg(long)]
         before: u64,
@@ -1142,7 +1142,7 @@ enum AnchorCommand {
     /// held till this, whether or not anything keeps or links to it. A
     /// tomb is forever: holding it again takes a new anchor. Never the root
     /// anchor
-    Rm { anchor: Link },
+    Rm { anchor: Named },
     /// Print this account's root anchor, the top of `hk mount`, and what
     /// it is now
     Root,
@@ -1152,7 +1152,7 @@ enum AnchorCommand {
     /// What they set counts in your view; their own view of it is apart
     #[cfg(feature = "net")]
     Share {
-        anchor: Link,
+        anchor: Named,
         who: String,
         #[arg(required = true)]
         commands: Vec<String>,
@@ -1167,7 +1167,7 @@ enum AnchorCommand {
     /// write away, what they set before still counts, and nothing after
     #[cfg(feature = "net")]
     Unshare {
-        anchor: Link,
+        anchor: Named,
         who: String,
         #[arg(required = true)]
         commands: Vec<String>,
@@ -1175,36 +1175,47 @@ enum AnchorCommand {
     /// List who may read and write views of anchors, yours and those
     /// shared with you, or one anchor's
     #[cfg(feature = "net")]
-    Shared { anchor: Option<Link> },
+    Shared { anchor: Option<Named> },
     /// Print a user's view of an anchor, by their peer ID, as an anchor of
     /// its own: what to show or mount (`ln -s /anchors/<view>` in the
     /// mount) to see what they've shared, or set it if they let you
-    View { anchor: Link, owner: String },
+    View { anchor: Named, owner: String },
 }
 
 #[derive(Subcommand, Debug)]
 enum TagCommand {
-    /// Tag blocks with a name, printing the claim tagging each
+    /// Tag blocks with a name, printing the claim tagging each: each by
+    /// its CID or a path of the soup (`./` before a name that could be a CID)
     Add {
         name: String,
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
         /// The tag is the block this CID names, not a name
         #[arg(long = "cid")]
         by_cid: bool,
+        /// Tag the anchor a mount point at each path names, which stays
+        /// it, not what it is now
+        #[arg(long)]
+        anchor: bool,
     },
     /// Untag blocks, printing the tombs which retract their claims
     Rm {
         name: String,
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
         /// The tag is the block this CID names, not a name
         #[arg(long = "cid")]
         by_cid: bool,
+        /// Untag the anchor a mount point at each path names
+        #[arg(long)]
+        anchor: bool,
     },
-    /// List a block's tags
+    /// List a block's tags, by its CID or a path of the soup
     Ls {
-        cid: Link,
+        cid: Named,
+        /// The tags of the anchor a mount point at the path names
+        #[arg(long)]
+        anchor: bool,
     },
     /// List the blocks with a tag
     Find {
@@ -1226,7 +1237,7 @@ enum DagCommand {
     /// Write the DAG under a CID to a `CARv1`, like `ipfs dag export`, which
     /// claims about it are left out of, unless they're asked for
     Export {
-        cid: Link,
+        cid: Named,
         /// With the claims about it after it, tags, keeps and so on, dissolved
         /// or not, with their signatures and what makes those count, and
         /// following anchors to what they are: the rest of what it is here.
@@ -1255,7 +1266,7 @@ enum DagCommand {
     /// and never announced
     #[cfg(feature = "net")]
     Fetch {
-        cid: Link,
+        cid: Named,
         /// Ask Amino even though something here links to it
         #[arg(long)]
         amino: bool,
@@ -1269,7 +1280,7 @@ enum DagCommand {
     /// keeps say, and which one failure loses, and of what. Following
     /// anchors and keeps as keeping does, and walking nothing that isn't here
     Health {
-        cid: Link,
+        cid: Named,
         #[command(flatten)]
         ask: AskArgs,
     },
@@ -1567,7 +1578,7 @@ fn as_account(_: &Path, _: &[String]) -> anyhow::Result<()> {
 fn tag_here_or_there(repo: Option<PathBuf>, command: TagCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo)?;
     if foreign(&dir) {
-        return as_account(&dir, &tag_words(command));
+        return as_account(&dir, &tag_words(command, &|named, anchors| named_blocks(named, Some(&dir), anchors))?);
     }
     tag(open_repo(Some(dir))?, command)
 }
@@ -1576,13 +1587,17 @@ fn tag_here_or_there(repo: Option<PathBuf>, command: TagCommand) -> anyhow::Resu
 fn keep_here_or_there(repo: Option<PathBuf>, command: KeepCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo)?;
     if foreign(&dir) {
-        if let KeepCommand::Add { cids, copies } = &command {
+        if let KeepCommand::Add { copies, .. } = &command {
             anyhow::ensure!(copies.is_none(), "this repo is another user's: how many copies to keep is its owner's to say");
-            for cid in cids {
-                fetch_first(Some(&dir), cid)?;
+        }
+        let fetching = matches!(command, KeepCommand::Add { .. });
+        let words = keep_words(command, &|named, anchors| named_blocks(named, Some(&dir), anchors))?;
+        if fetching {
+            for cid in words.iter().filter_map(|word| word.parse::<Link>().ok()) {
+                fetch_first(Some(&dir), &cid)?;
             }
         }
-        return as_account(&dir, &keep_words(command));
+        return as_account(&dir, &words);
     }
     keep(Some(&dir), open_repo(Some(dir.clone()))?, command)
 }
@@ -1778,29 +1793,33 @@ fn meshes_by_account(_: &Path, _: u32) -> anyhow::Result<InMeshes> {
     Ok(InMeshes::new())
 }
 
-fn tag_words(command: TagCommand) -> Vec<String> {
-    let cids = |cids: Vec<Link>| cids.into_iter().map(|cid| cid.to_string());
+/// How what's named on the command line is found, before it's passed on
+/// to a node as words: the blocks, or the anchors if asked (`Named`).
+type Resolve<'a> = &'a dyn Fn(Vec<Named>, bool) -> anyhow::Result<Vec<Link>>;
+
+fn tag_words(command: TagCommand, resolve: Resolve) -> anyhow::Result<Vec<String>> {
+    let cids = |cids: Vec<Named>, anchor: bool| -> anyhow::Result<Vec<String>> { Ok(resolve(cids, anchor)?.into_iter().map(|cid| cid.to_string()).collect()) };
     let flag = |by_cid: bool| by_cid.then(|| "--cid".to_owned());
-    match command {
-        TagCommand::Add { name, cids: list, by_cid } => ["tag".to_owned(), "add".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list)).collect(),
-        TagCommand::Rm { name, cids: list, by_cid } => ["tag".to_owned(), "rm".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list)).collect(),
-        TagCommand::Ls { cid } => vec!["tag".to_owned(), "ls".to_owned(), cid.to_string()],
+    Ok(match command {
+        TagCommand::Add { name, cids: list, by_cid, anchor } => ["tag".to_owned(), "add".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list, anchor)?).collect(),
+        TagCommand::Rm { name, cids: list, by_cid, anchor } => ["tag".to_owned(), "rm".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).chain(cids(list, anchor)?).collect(),
+        TagCommand::Ls { cid, anchor } => ["tag".to_owned(), "ls".to_owned()].into_iter().chain(cids(vec![cid], anchor)?).collect(),
         TagCommand::Find { name, by_cid } => ["tag".to_owned(), "find".to_owned()].into_iter().chain(flag(by_cid)).chain([name]).collect(),
-    }
+    })
 }
 
-fn keep_words(command: KeepCommand) -> Vec<String> {
-    let cids = |cids: Vec<Link>| cids.into_iter().map(|cid| cid.to_string());
-    match command {
+fn keep_words(command: KeepCommand, resolve: Resolve) -> anyhow::Result<Vec<String>> {
+    let cids = |cids: Vec<Named>| -> anyhow::Result<Vec<String>> { Ok(resolve(cids, false)?.into_iter().map(|cid| cid.to_string()).collect()) };
+    Ok(match command {
         KeepCommand::Add { cids: list, copies } => ["keep", "add"]
             .into_iter()
             .map(str::to_owned)
             .chain(copies.map(|copies| format!("--copies={copies}")))
-            .chain(cids(list))
+            .chain(cids(list)?)
             .collect(),
-        KeepCommand::Rm { cids: list } => ["keep".to_owned(), "rm".to_owned()].into_iter().chain(cids(list)).collect(),
+        KeepCommand::Rm { cids: list } => ["keep".to_owned(), "rm".to_owned()].into_iter().chain(cids(list)?).collect(),
         KeepCommand::Ls => vec!["keep".to_owned(), "ls".to_owned()],
-    }
+    })
 }
 
 fn open_repo(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
@@ -1879,36 +1898,40 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
             }
         },
         Command::Cat { cid } => {
+            let cid = cid.cid()?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             export::cat(&connect()?, &cid, &mut out)?;
             out.flush()?;
         },
         Command::Get { cid, output } => {
+            let cid = cid.cid()?;
             let dest = output.unwrap_or_else(|| PathBuf::from(cid.to_string()));
             export::get(&connect()?, &cid, &dest).with_context(|| format!("writing {}", dest.display()))?;
         },
         Command::Block(BlockCommand::Get { cid }) => {
+            let cid = cid.cid()?;
             let block = connect()?.get(std::slice::from_ref(&cid))?.into_iter().next().with_context(|| format!("block {cid} not found"))?;
             io::stdout().lock().write_all(block.data())?;
         },
-        Command::Keep(command) => ask(&connect()?, &keep_words(command).iter().map(String::as_str).collect::<Vec<_>>())?,
-        Command::Tag(command) => ask(&connect()?, &tag_words(command).iter().map(String::as_str).collect::<Vec<_>>())?,
+        Command::Keep(command) => ask(&connect()?, &keep_words(command, &by_cid)?.iter().map(String::as_str).collect::<Vec<_>>())?,
+        Command::Tag(command) => ask(&connect()?, &tag_words(command, &by_cid)?.iter().map(String::as_str).collect::<Vec<_>>())?,
         Command::Anchor(AnchorCommand::Shared { anchor: None }) => ask(&connect()?, &["shared"])?,
         Command::Anchor(AnchorCommand::New) => ask(&connect()?, &["anchor", "new"])?,
         Command::Anchor(AnchorCommand::Root) => ask(&connect()?, &["anchor", "root"])?,
-        Command::Anchor(AnchorCommand::Show { anchor }) => ask(&connect()?, &["anchor", "show", &anchor.to_string()])?,
+        Command::Anchor(AnchorCommand::Show { anchor }) => ask(&connect()?, &["anchor", "show", &anchor.cid()?.to_string()])?,
         // A visitor passes on what it may as itself
         Command::Anchor(AnchorCommand::Share { anchor, who, commands, lasting }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
-            out!("{}", connect()?.share_own(&anchor, &user_named(&who)?, &anchor_commands(&commands)?, &[], ending(lasting))?);
+            out!("{}", connect()?.share_own(&anchor.cid()?, &user_named(&who)?, &anchor_commands(&commands)?, &[], ending(lasting))?);
         },
         Command::Anchor(AnchorCommand::Unshare { anchor, who, commands }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
-            out!("{}", connect()?.share_own(&anchor, &user_named(&who)?, &[], &anchor_commands(&commands)?, None)?);
+            out!("{}", connect()?.share_own(&anchor.cid()?, &user_named(&who)?, &[], &anchor_commands(&commands)?, None)?);
         },
         Command::Node(NodeArgs { command: NodeCommand::Invite { visitor: true, .. }, .. }) if holokeep::net::thin::visitor_ticket(dir)?.is_some() => {
             out!("{}", holokeep::net::thin::visitor_ticket(dir)?.unwrap_or_default());
             eprintln!("note: it's this visitor's own ticket, naming no one: it lets in whoever the owner's shares, and those passed on, say may read");
         },
         Command::Anchor(AnchorCommand::Set { anchor, cid, lazy }) => {
+            let (anchor, cid) = (anchor.cid()?, cid.cid()?);
             let client = connect()?;
             if client.is_visitor() {
                 out!("{}", client.set_own(&anchor, &cid)?);
@@ -1953,17 +1976,20 @@ fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
             ask_tags(tags, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
         },
         Command::Cat { cid } => {
+            let cid = cid.block(Some(&dir.to_path_buf()))?;
             fetched(&cid)?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             export::cat(&local, &cid, &mut out)?;
             out.flush()?;
         },
         Command::Get { cid, output } => {
+            let cid = cid.block(Some(&dir.to_path_buf()))?;
             fetched(&cid)?;
             let dest = output.unwrap_or_else(|| PathBuf::from(cid.to_string()));
             export::get(&local, &cid, &dest).with_context(|| format!("writing {}", dest.display()))?;
         },
         Command::Block(BlockCommand::Get { cid }) => {
+            let cid = cid.block(Some(&dir.to_path_buf()))?;
             fetched(&cid)?;
             let block = local.get(std::slice::from_ref(&cid))?.into_iter().next().with_context(|| format!("block {cid} not found"))?;
             io::stdout().lock().write_all(block.data())?;
@@ -2012,17 +2038,22 @@ fn run(args: Args) -> anyhow::Result<()> {
             })
         },
         Command::Cat { cid } => {
+            let cid = cid.block(args.repo.as_ref())?;
             let repo = fetched(args.repo, &cid)?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             export::cat(&repo, &cid, &mut out)?;
             Ok(out.flush()?)
         },
         Command::Get { cid, output } => {
+            let cid = cid.block(args.repo.as_ref())?;
             let repo = fetched(args.repo, &cid)?;
             let dest = output.unwrap_or_else(|| PathBuf::from(cid.to_string()));
             export::get(&repo, &cid, &dest).with_context(|| format!("writing {}", dest.display()))
         },
-        Command::Refs { cid, back } => refs(&open_repo(args.repo)?, &cid, back),
+        Command::Refs { cid, back } => {
+            let repo = open_repo(args.repo)?;
+            refs(&repo, &cid.block_in(&repo)?, back)
+        },
         Command::Dag(command) => dag(args.repo, command),
         Command::Git(GitCommand::Import { git, no_keep }) => git_import(args.repo, &git, no_keep),
         Command::Tag(command) => tag_here_or_there(args.repo, command),
@@ -3127,7 +3158,7 @@ enum ServeCommand {
     /// Say an anchor is served by a node's service, this node's unless
     /// another's named; prints the claim
     Add {
-        anchor: Link,
+        anchor: Named,
         /// The service's name in the serving node's `[[serve]]` config
         service: String,
         /// The serving node, by peer ID [default: this one]
@@ -3138,9 +3169,9 @@ enum ServeCommand {
         persist: bool,
     },
     /// Say an anchor's no longer served; prints the tombs
-    Rm { anchor: Link },
+    Rm { anchor: Named },
     /// Print who serves an anchor, if anyone
-    Show { anchor: Link },
+    Show { anchor: Named },
 }
 
 #[cfg(feature = "net")]
@@ -3152,14 +3183,14 @@ fn serve(dir: &Path, command: ServeCommand) -> anyhow::Result<()> {
                 Some(node) => node,
                 None => holokeep::net::mesh::node_key(dir)?.public().to_peer_id(),
             };
-            out!("{}", repo.serve_anchor(&anchor, &node.to_bytes(), &service, persist)?);
+            out!("{}", repo.serve_anchor(&anchor.anchor_in(&repo)?, &node.to_bytes(), &service, persist)?);
         },
         ServeCommand::Rm { anchor } => {
-            for tomb in repo.unserve_anchor(&anchor)? {
+            for tomb in repo.unserve_anchor(&anchor.anchor_in(&repo)?)? {
                 out!("{tomb}");
             }
         },
-        ServeCommand::Show { anchor } => match repo.serving(&anchor)? {
+        ServeCommand::Show { anchor } => match repo.serving(&anchor.anchor_in(&repo)?)? {
             Some(serving) => {
                 let node = libp2p::PeerId::from_bytes(serving.node()).map_or_else(|_| "an unreadable peer ID".to_owned(), |peer| peer.to_string());
                 out!("node\t{node}");
@@ -3377,6 +3408,7 @@ fn volume(dir: &Path, mut repo: Catalog, command: VolumeCommand) -> anyhow::Resu
             }
         },
         VolumeCommand::Copy { name, cids } => {
+            let cids = names_in(cids, &repo, false)?;
             let report = repo.batch(|repo| repo.copy_to(&name, &cids))?;
             out!("copied {} blocks and {} dissolved claims", report.copied, report.claims);
             if !report.unreadable.is_empty() {
@@ -4140,10 +4172,12 @@ fn block(repo: Option<PathBuf>, command: BlockCommand) -> anyhow::Result<()> {
     match command {
         BlockCommand::Where { cids, ask } => {
             let dir = repo_dir(repo)?;
-            block_where(&open_repo(Some(dir.clone()))?, &dir, &cids, ask)
+            let repo = open_repo(Some(dir.clone()))?;
+            block_where(&repo, &dir, &names_in(cids, &repo, false)?, ask)
         },
         BlockCommand::Get { cid } => {
             let repo = open_repo(repo)?;
+            let cid = cid.block_in(&repo)?;
             in_repo(&repo, &cid)?;
             let block = repo.get_block(&cid)?.with_context(|| format!("block {cid} not found"))?;
             Ok(io::stdout().lock().write_all(block.data())?)
@@ -4231,10 +4265,114 @@ fn dag_health(repo: &Catalog, dir: &Path, root: &Link, ask: AskArgs) -> anyhow::
     Ok(())
 }
 
+/// A block or an anchor named on the command line: by its CID, or by a
+/// path of the soup as `hk fs` takes them. Anything with a `/` in it is a
+/// path, as a CID never has one, so `./<cid>` names a file called that.
+#[derive(Debug, Clone)]
+enum Named {
+    Cid(Link),
+    Path(PathBuf),
+}
+
+impl std::str::FromStr for Named {
+    type Err = std::convert::Infallible;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(match text.parse::<Link>() {
+            Ok(cid) if !text.contains('/') => Self::Cid(cid),
+            _ => Self::Path(PathBuf::from(text)),
+        })
+    }
+}
+
+impl Named {
+    /// Its CID, as a thin client has no soup of its own to find a path in.
+    #[cfg(any(feature = "net", test))]
+    fn cid(self) -> anyhow::Result<Link> {
+        match self {
+            Self::Cid(cid) => Ok(cid),
+            Self::Path(path) => anyhow::bail!("{}: name it by its CID, as there's no soup here to find a path in", path.display()),
+        }
+    }
+
+    /// The block it names, in a repo open already (see `block_at`).
+    fn block_in(self, repo: &Catalog) -> anyhow::Result<Link> {
+        match self {
+            Self::Cid(cid) => Ok(cid),
+            Self::Path(path) => block_at(repo, &path),
+        }
+    }
+
+    /// The anchor it names, in a repo open already (see `anchor_named`).
+    fn anchor_in(self, repo: &Catalog) -> anyhow::Result<Link> {
+        match self {
+            Self::Cid(cid) => Ok(cid),
+            Self::Path(path) => anchor_named(repo, &path),
+        }
+    }
+
+    /// The block it names (see `named_blocks`).
+    fn block(self, repo: Option<&PathBuf>) -> anyhow::Result<Link> {
+        named_blocks(vec![self], repo, false)?.into_iter().next().context("nothing named")
+    }
+}
+
+/// The blocks these name, or the anchors if `anchors`: a CID's own, or
+/// what's at a path, which for a mount point is what its anchor is (or
+/// the anchor, if `anchors`). The repo's opened only for a path, and once.
+fn named_blocks(named: Vec<Named>, repo: Option<&PathBuf>, anchors: bool) -> anyhow::Result<Vec<Link>> {
+    let mut opened: Option<Catalog> = None;
+    let mut blocks = Vec::with_capacity(named.len());
+    for named in named {
+        let path = match named {
+            Named::Cid(cid) => {
+                blocks.push(cid);
+                continue;
+            },
+            Named::Path(path) => path,
+        };
+        if opened.is_none() {
+            let dir = repo_dir(repo.cloned())?;
+            let catalog = open_repo(Some(dir.clone()))?;
+            // So a path's what the mount shows, as for `hk fs`
+            if !anchors {
+                commit_whats_written(&dir, &catalog);
+            }
+            opened = Some(catalog);
+        }
+        let catalog = opened.as_ref().context("the repo, opened just now")?;
+        blocks.push(if anchors { anchor_named(catalog, &path)? } else { block_at(catalog, &path)? });
+    }
+    Ok(blocks)
+}
+
+/// The blocks these name, by CID alone (see `Named::cid`).
+#[cfg(any(feature = "net", test))]
+fn by_cid(named: Vec<Named>, _anchors: bool) -> anyhow::Result<Vec<Link>> {
+    named.into_iter().map(Named::cid).collect()
+}
+
+/// The blocks these name in a repo open already, or the anchors if
+/// `anchors` (see `Named::block_in` and `Named::anchor_in`).
+fn names_in(named: Vec<Named>, repo: &Catalog, anchors: bool) -> anyhow::Result<Vec<Link>> {
+    named.into_iter().map(|named| if anchors { named.anchor_in(repo) } else { named.block_in(repo) }).collect()
+}
+
+/// What's at a path of the soup: through a mount point there, what its
+/// anchor is.
+fn block_at(repo: &Catalog, path: &Path) -> anyhow::Result<Link> {
+    let found = holokeep::fs::find(repo, &holokeep::fs::soup_path(path))?;
+    let at = found.at.with_context(|| format!("{}: nothing's there yet", path.display()))?;
+    match holokeep::fs::mount_point(repo, &at)? {
+        Some(anchor) => repo.anchor_value(&anchor)?.with_context(|| format!("{}: its anchor, {anchor}, is nothing yet", path.display())),
+        None => Ok(at),
+    }
+}
+
 /// The anchor a CID or a path of the soup names: one, or a mount point of
-/// one (see `hk fs`).
+/// one (see `hk fs`). What has a `/` in it is a path, as for `Named`.
 fn anchor_named(repo: &Catalog, named: &Path) -> anyhow::Result<Link> {
-    if let Some(anchor) = named.to_str().and_then(|text| text.parse::<Link>().ok()) {
+    if let Some(anchor) = named.to_str().filter(|text| !text.contains('/')).and_then(|text| text.parse::<Link>().ok()) {
         return Ok(anchor);
     }
     let located = holokeep::fs::locate(repo, &holokeep::fs::soup_path(named))?;
@@ -4726,6 +4864,7 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
     match command {
         #[cfg(feature = "net")]
         DagCommand::Fetch { cid, amino, private } => {
+            let cid = cid.block(repo.as_ref())?;
             let dir = repo_dir(repo)?;
             let place = holokeep::net::mesh::Place::main(&dir);
             let (mut fetched, mut missing) = holokeep::net::daemon::fetch(&place, &cid)?.context("this node isn't running: start `hk node run`")?;
@@ -4749,7 +4888,8 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
         },
         DagCommand::Health { cid, ask } => {
             let dir = repo_dir(repo)?;
-            dag_health(&open_repo(Some(dir.clone()))?, &dir, &cid, ask)
+            let repo = open_repo(Some(dir.clone()))?;
+            dag_health(&repo, &dir, &cid.block_in(&repo)?, ask)
         },
         DagCommand::Import { paths } => {
             open_repo(repo)?.batch_breathing(|repo| {
@@ -4772,6 +4912,7 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
             })
         },
         DagCommand::Export { cid, claims, history, sealed_root, output } => {
+            let cid = cid.block(repo.as_ref())?;
             fetch_first(repo.as_ref(), &cid)?;
             let dir = repo_dir(repo)?;
             let mut repo = open_repo(Some(dir.clone()))?;
@@ -4854,20 +4995,21 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
     match command {
         AnchorCommand::New => out!("{}", repo.new_anchor()?),
         AnchorCommand::View { anchor, owner } => {
+            let anchor = anchor.anchor_in(&repo)?;
             let view = holokeep::claim::view(&anchor, &user_named(&owner)?).with_context(|| format!("{anchor} isn't an anchor, or is a view already"))?;
             out!("{view}");
         },
         #[cfg(feature = "net")]
-        AnchorCommand::Share { anchor, who, commands, lasting } => share(dir, &repo, &anchor, &who, &commands, true, ending(lasting))?,
+        AnchorCommand::Share { anchor, who, commands, lasting } => share(dir, &repo, &anchor.anchor_in(&repo)?, &who, &commands, true, ending(lasting))?,
         #[cfg(feature = "net")]
-        AnchorCommand::Unshare { anchor, who, commands } => share(dir, &repo, &anchor, &who, &commands, false, None)?,
+        AnchorCommand::Unshare { anchor, who, commands } => share(dir, &repo, &anchor.anchor_in(&repo)?, &who, &commands, false, None)?,
         #[cfg(feature = "net")]
         AnchorCommand::Shared { anchor } => {
             let place = holokeep::net::mesh::Place::main(&repo_dir(dir.cloned())?);
             let genesis = holokeep::net::daemon::members(&place)?.genesis()?.context("the mesh has no grants, so nothing's shared")?;
             let state = repo.grant_state(&genesis)?.context("the mesh's first grant isn't here")?;
             let me = repo.user()?;
-            let only = anchor.map(|anchor| holokeep::claim::viewed(&anchor).map_or(anchor, |(of, _)| of));
+            let only = anchor.map(|anchor| anchor.anchor_in(&repo)).transpose()?.map(|anchor| holokeep::claim::viewed(&anchor).map_or(anchor, |(of, _)| of));
             for share in state.shares() {
                 let mine = me.as_ref().is_some_and(|me| *me == share.owner || *me == share.user);
                 if !mine || only.as_ref().is_some_and(|only| *only != share.anchor) {
@@ -4879,6 +5021,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             }
         },
         AnchorCommand::Set { anchor, cid, lazy } => {
+            let (anchor, cid) = (anchor.anchor_in(&repo)?, cid.block_in(&repo)?);
             anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
             if !lazy {
                 hold_all(dir, &repo, std::slice::from_ref(&cid))?;
@@ -4895,6 +5038,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             }
         },
         AnchorCommand::Rm { anchor } => {
+            let anchor = anchor.anchor_in(&repo)?;
             anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
             match repo.drop_anchor(&anchor)? {
                 Some(tomb) => {
@@ -4905,6 +5049,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             }
         },
         AnchorCommand::Forget { anchor, before, dry_run } => {
+            let anchor = anchor.anchor_in(&repo)?;
             anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
             let versions = repo.versions_before(&anchor, before)?;
             if !dry_run && let Some(tomb) = repo.forget_versions(&anchor, &versions)? {
@@ -4915,6 +5060,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             }
         },
         AnchorCommand::Show { anchor } => {
+            let anchor = anchor.anchor_in(&repo)?;
             anyhow::ensure!(holokeep::claim::is_anchor(&anchor), "{anchor} isn't an anchor");
             match repo.anchor_value(&anchor)? {
                 Some(value) => out!("{value}"),
@@ -4974,8 +5120,9 @@ fn same(repo: Option<PathBuf>, command: SameCommand) -> anyhow::Result<()> {
     let repo = open_repo(repo)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        SameCommand::Add { lens, cids } => writeln!(out, "{}", repo.say_same(&cids, lens_named(&lens))?)?,
+        SameCommand::Add { lens, cids } => writeln!(out, "{}", repo.say_same(&names_in(cids, &repo, false)?, lens_named(&lens))?)?,
         SameCommand::Rm { lens, a, b } => {
+            let (a, b) = (a.block_in(&repo)?, b.block_in(&repo)?);
             let tombs = repo.unsay_same(&a, &b, lens_named(&lens))?;
             if tombs.is_empty() {
                 anyhow::bail!("nothing here says {a} and {b} are the same as {lens}");
@@ -4985,7 +5132,7 @@ fn same(repo: Option<PathBuf>, command: SameCommand) -> anyhow::Result<()> {
             }
         },
         SameCommand::Ls { cid } => {
-            for (lens, same) in repo.same_as(&cid)? {
+            for (lens, same) in repo.same_as(&cid.block_in(&repo)?)? {
                 for other in same {
                     writeln!(out, "{}\t{other}", holokeep::same::named(lens.as_deref()))?;
                 }
@@ -5021,6 +5168,7 @@ fn overlay(repo: Option<PathBuf>, command: OverlayCommand) -> anyhow::Result<()>
             Ok(())
         },
         OverlayCommand::Rm { anchor } => {
+            let anchor = anchor.anchor_in(&repo)?;
             let mount = repo.mounts()?.into_iter().find(|mount| mount.overlay && mount.anchor == anchor).with_context(|| format!("{anchor} has no work directory here"))?;
             anyhow::ensure!(mount.path.exists(), "{anchor} has no work directory now");
             if holokeep::fs::mount_points().is_empty() {
@@ -5099,8 +5247,9 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
     let mut repo = open_repo(repo)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        PublicCommand::Add { serve, tag, mut cids } => {
+        PublicCommand::Add { serve, tag, cids } => {
             let mode = if serve { Public::SERVE } else { Public::ANNOUNCE };
+            let mut cids = names_in(cids, &repo, false)?;
             for name in &tag {
                 cids.push(tag_cid(name, false)?);
             }
@@ -5112,6 +5261,7 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
             })?;
         },
         PublicCommand::Rm { cid } => {
+            let cid = cid.block_in(&repo)?;
             let tombs = repo.unpublish(&cid)?;
             if tombs.is_empty() {
                 anyhow::bail!("{cid} wasn't made public here");
@@ -5128,7 +5278,7 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
                 }
             }
         },
-        PublicCommand::Check { cid } => writeln!(out, "{}", if repo.is_public(&cid)? { "public" } else { "private" })?,
+        PublicCommand::Check { cid } => writeln!(out, "{}", if repo.is_public(&cid.block_in(&repo)?)? { "public" } else { "private" })?,
     }
     Ok(out.flush()?)
 }
@@ -5186,6 +5336,7 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
         KeepCommand::Add { cids, copies } => {
+            let cids = names_in(cids, &repo, false)?;
             hold_all(dir, &repo, &cids)?;
             repo.batch(|repo| {
                 for cid in &cids {
@@ -5194,14 +5345,17 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
                 anyhow::Ok(())
             })?;
         },
-        KeepCommand::Rm { cids } => repo.batch(|repo| {
-            for cid in cids {
-                for tomb in repo.unkeep(&cid)? {
-                    writeln!(out, "{tomb}")?;
+        KeepCommand::Rm { cids } => {
+            let cids = names_in(cids, &repo, false)?;
+            repo.batch(|repo| {
+                for cid in cids {
+                    for tomb in repo.unkeep(&cid)? {
+                        writeln!(out, "{tomb}")?;
+                    }
                 }
-            }
-            anyhow::Ok(())
-        })?,
+                anyhow::Ok(())
+            })?;
+        },
         KeepCommand::Ls => {
             for cid in repo.claims().context("this repo keeps no claims")?.keeps()? {
                 writeln!(out, "{cid}")?;
@@ -5214,8 +5368,8 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
 fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        TagCommand::Add { name, cids, by_cid } => {
-            let tag = tag_cid(&name, by_cid)?;
+        TagCommand::Add { name, cids, by_cid, anchor } => {
+            let (tag, cids) = (tag_cid(&name, by_cid)?, names_in(cids, &repo, anchor)?);
             repo.batch(|repo| {
                 for cid in cids {
                     writeln!(out, "{}", repo.tag(&cid, &tag)?)?;
@@ -5223,8 +5377,8 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
                 anyhow::Ok(())
             })?;
         },
-        TagCommand::Rm { name, cids, by_cid } => {
-            let tag = tag_cid(&name, by_cid)?;
+        TagCommand::Rm { name, cids, by_cid, anchor } => {
+            let (tag, cids) = (tag_cid(&name, by_cid)?, names_in(cids, &repo, anchor)?);
             repo.batch(|repo| {
                 for cid in cids {
                     for tomb in repo.untag(&cid, &tag)? {
@@ -5234,7 +5388,8 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
                 anyhow::Ok(())
             })?;
         },
-        TagCommand::Ls { cid } => {
+        TagCommand::Ls { cid, anchor } => {
+            let cid = if anchor { cid.anchor_in(&repo)? } else { cid.block_in(&repo)? };
             let claims = repo.claims().context("this repo keeps no claims")?;
             for tag in claims.tags(cid.multihash())? {
                 match claim::tag_name(&tag) {
@@ -5273,7 +5428,46 @@ mod tests {
             let Ok(Args { command: Command::Tag(command), .. }) = Args::try_parse_from(std::iter::once("hk").chain(line.iter().copied())) else {
                 panic!("{line:?} parses");
             };
-            assert_eq!(tag_words(command), line, "passed on as typed");
+            assert_eq!(tag_words(command, &by_cid).expect("by CID"), line, "passed on as typed");
         }
+    }
+
+    /// A block or an anchor is named by its CID, or by a path of the soup
+    /// as `hk fs` takes them, which anything with a `/` in it is: what's
+    /// there, and through a mount point, what its anchor is, or the anchor.
+    #[test]
+    fn a_block_or_anchor_is_named_by_its_cid_or_a_path_of_the_soup() {
+        let scratch = std::env::temp_dir().join(format!("hk-named-{}", std::process::id()));
+        let tree = scratch.join("t");
+        std::fs::create_dir_all(tree.join("sub")).expect("mkdir");
+        std::fs::write(tree.join("a"), "first").expect("write");
+        std::fs::write(tree.join("sub/b"), "bee").expect("write");
+        let mut repo = Catalog::open_repo(&scratch.join("repo")).expect("catalog");
+        let importer = Importer { hidden: true, ..Importer::default() };
+        let value = holokeep::cid::AnyCid::V1(importer.add_path(&tree, &mut repo, &mut |_, _| {}).expect("import").expect("root").cid);
+        let root = repo.root_anchor().expect("root").expect("a root");
+        repo.set_anchor(&root, &value).expect("set");
+
+        let a = holokeep::fs::find(&repo, Path::new("a")).expect("a").at.expect("there");
+        assert!(matches!("./a".parse::<Named>(), Ok(Named::Path(_))));
+        assert!(matches!(a.to_string().parse::<Named>(), Ok(Named::Cid(cid)) if cid == a), "a CID");
+        assert!(matches!(format!("./{a}").parse::<Named>(), Ok(Named::Path(_))), "`./` makes it a path");
+        assert!(matches!("a".parse::<Named>(), Ok(Named::Path(_))), "no CID, so a path");
+        let named = |text: &str| text.parse::<Named>().unwrap_or_else(|never| match never {});
+        assert_eq!(named("/a").block_in(&repo).expect("a"), a);
+        assert_eq!(named("/sub/../a").block_in(&repo).expect("lexical"), a);
+        assert!(named("/nothing").block_in(&repo).is_err());
+
+        let sub = holokeep::fs::locate(&repo, Path::new("sub")).expect("sub");
+        let anchor = holokeep::fs::promote(&mut repo, &sub).expect("promote");
+        let sub_value = repo.anchor_value(&anchor).expect("value").expect("set");
+        assert_eq!(named("/sub").block_in(&repo).expect("sub"), sub_value, "what its anchor is");
+        assert_eq!(named("/sub").anchor_in(&repo).expect("sub"), anchor, "or the anchor");
+        assert_eq!(names_in(vec![named("/sub"), named(&a.to_string())], &repo, false).expect("both"), [sub_value, a.clone()]);
+        assert!(named("/a").anchor_in(&repo).is_err(), "no mount point");
+        assert_eq!(named(&a.to_string()).cid().expect("by CID"), a);
+        assert!(named("/a").cid().is_err(), "no soup to find it in");
+        drop(repo);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

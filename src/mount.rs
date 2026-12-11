@@ -3887,7 +3887,8 @@ mod tests {
             let set = SystemTime::UNIX_EPOCH + Duration::from_secs(version.at);
             let attr = ino(&soup, &format!("{top}/a@@/{}", version.name)).expect("version");
             assert_eq!(attr.ctime, set, "version {}", version.name);
-            assert!(attr.mtime <= set, "version {}: its own time, written before it was set", version.name);
+            // A set's time is in whole seconds, a file's to the nanosecond
+            assert!(attr.mtime < set + Duration::from_secs(1), "version {}: its own time, written before it was set", version.name);
         }
         let first = SystemTime::UNIX_EPOCH + Duration::from_secs(sets.first().expect("set").at);
         assert_eq!(ino(&soup, &format!("{top}/a@@/1")).expect("first").mtime, first, "imported saying no time");

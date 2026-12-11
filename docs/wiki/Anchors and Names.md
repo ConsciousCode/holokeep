@@ -22,7 +22,8 @@ anchor's **heads** are the current sets: those that count and haven't been
 replaced (see [[#Forks and merges]]). Usually there is exactly one head,
 the latest counting set. All earlier sets are the anchor's history. The
 basic commands are `hk anchor new`, `hk anchor set <anchor> <cid>` and
-`hk anchor show <anchor>`.
+`hk anchor show <anchor>`. Each of these takes either a CID or a path of the soup, as
+[[Mount#From outside: `hk fs`]] describes, so `hk anchor show ~/soup/wiki` works.
 
 An anchor **holds** every value it has ever had, whether or not anything
 keeps it or links to it, until you forget old history with

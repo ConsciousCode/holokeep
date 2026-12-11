@@ -64,8 +64,8 @@ plain name). Each tag is a directory of what has it.
   query, such a tag can't be named.
 - **Collections** are the folders of whatever is tagged `collections`. Ordinarily that's
   one anchor, mounted at `collections/` in the root, set up once:
-  `mkdir ~/soup/collections`, `hk fs anchor ~/soup/collections` (which prints the
-  anchor), then `hk tag add collections <anchor>`. Where it's mounted doesn't matter,
+  `mkdir ~/soup/collections`, `hk fs anchor ~/soup/collections`, then
+  `hk tag add --anchor collections ~/soup/collections`. Where it's mounted doesn't matter,
   nor does whether it's mounted at all. A new collection is then just
   `mkdir ~/soup/collections/<name>`, filled by `cp` or `ln`, which name the files'
   blocks again rather than copying them (see Writing). In a query, `@name` is what's directly in every such folder named `name`, and a mount
@@ -444,6 +444,17 @@ given, not by where a link along the way leads. That's also how the mount handle
 from a mount point: it goes back the way it came. So `hk fs stat ../notes` works from
 anywhere in the soup, and a path whose `..` goes above the soup's top is refused.
 (Before 0.8.23, any `..` was refused.)
+
+Other commands take these paths too, wherever they ask for a block or an anchor
+(since 0.8.24): `hk cat`, `get` and `refs`, `hk tag`, `keep`, `same` and `public`,
+`hk dag export`, `fetch` and `health`, `hk block get` and `where`, `hk volume copy`,
+`hk anchor`, `hk overlay rm` and `hk serve`. A path names what's there, so a mount
+point names what its anchor is, while a command that asks for an anchor takes the
+anchor itself. `hk tag --anchor` tags the anchor instead, which stays the same through
+every edit, rather than the folder's current contents, which a tag would be left on
+after the next edit. Anything with a `/` in it is a path, since a CID never contains
+one, so `./<name>` names a file whose name could be read as a CID. A thin client has
+no soup of its own to look a path up in, so it takes CIDs only.
 
 `hk fs` reads what's committed. So that it sees what the mount shows, it first asks a
 running mount to commit what's been written: it leaves a `.commit-now` marker in the
