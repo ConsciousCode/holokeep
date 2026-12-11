@@ -362,9 +362,10 @@ const NEXT: &str = "(SELECT coalesce(max(latest), 0) + 1 FROM (
     SELECT max(generation) AS latest FROM generations
     UNION ALL SELECT max(generation) FROM claim_generations))";
 
-/// The latest generation of a database volume.
+/// The latest generation of a database volume. Asked every second by
+/// Amino, so its statement's kept prepared, not made each time.
 pub fn generation(db: &Db) -> Result<i64> {
-    Ok(db.conn().query_row(&format!("SELECT {LATEST}"), [], |row| row.get(0))?)
+    Ok(db.conn().prepare_cached(&format!("SELECT {LATEST}"))?.query_row([], |row| row.get(0))?)
 }
 
 /// A database file's label, if it's a volume, without changing it.

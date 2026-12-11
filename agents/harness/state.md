@@ -47,6 +47,9 @@ git and in the watch.
 - **Starting while busy** (0.8.17): the daemon waits out another writer
   before opening its node; theseus had crash-looped, killing its mount
   mid-commit each time ([[a-busy-start-undid-its-mount]]).
+- **Amino's tick** (0.8.18): `volume::generation` keeps its statement
+  prepared; profiled at ~12% of miny's Amino thread, all in compiling
+  it each second. Re-profile miny to confirm.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).
