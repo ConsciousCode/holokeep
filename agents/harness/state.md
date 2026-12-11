@@ -52,6 +52,12 @@ git and in the watch.
   `prepare_cached`, and each connection keeps 1024, not rusqlite's 16
   ([[sixteen-statements]]). Re-profile miny's main thread in a busy
   stretch to measure.
+- **One-chunk files** (0.8.21): fetching a small file's leaf no longer
+  swaps it for its layout, which made ROMs on theseus read as EIO on
+  ender ([[a-one-chunk-file-swapped-for-its-layout]]). The mount still
+  turns store errors into a bare EIO without logging them.
+- **Disconnect causes** (0.8.20): logged, to find why miny drops theseus
+  and ender every few minutes; read them after hk-update.
 - **Trickle and tend queries** (0.8.14): `lost_since` pinned, keeps by
   the partial index `claims_keep`. Still open: `Sightings::expire`
   reads every old sighting each audit (needs an index on `(peer, seen)`).

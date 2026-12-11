@@ -117,6 +117,17 @@ impl Blocks {
     }
 }
 
+/// Whether a layout here links to a block itself: as a file of one chunk's
+/// does, whose whole file's CID is its leaf's, so that block's what's
+/// wanted, not the layout.
+fn links_to(catalog: &Catalog, layout: &Link, block: &Link) -> bool {
+    let Ok(Some(node)) = catalog.get_block(layout) else {
+        return false;
+    };
+    let key = block.multihash().to_bytes();
+    crate::links::links(layout.codec(), node.data()).unwrap_or_default().iter().any(|link| link.multihash().to_bytes() == key)
+}
+
 /// Answer a want from what the catalog can read.
 pub fn answer(catalog: &Catalog, want: &Want) -> Blocks {
     let mut answer = Blocks::default();
@@ -222,7 +233,9 @@ impl Fetch {
         // they link to is of a layout already.
         if std::mem::take(&mut self.roots) {
             for link in &mut self.queue {
-                if let Some(layout) = catalog.same_file(link)? {
+                if let Some(layout) = catalog.same_file(link)?
+                    && !links_to(catalog, &layout, link)
+                {
                     *link = layout;
                 }
             }
@@ -330,7 +343,10 @@ impl Fetch {
             if let Some((link, tried)) = asked.remove(key.as_slice()) {
                 // Not a block, but a whole file's, said to be the same as a
                 // layout, which is fetched instead
-                if said && let Some(layout) = catalog.same_file(&link)? {
+                if said
+                    && let Some(layout) = catalog.same_file(&link)?
+                    && !links_to(catalog, &layout, &link)
+                {
                     self.queue.push(layout);
                     continue;
                 }

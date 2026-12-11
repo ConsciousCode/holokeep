@@ -2893,3 +2893,51 @@ async fn every_member_hears_whats_public() {
     assert_eq!(fetch(&mut a, &mut b, root).await.0, 4);
     assert!(b.catalog().is_public(&leaf).expect("public"));
 }
+
+/// A file of one chunk is that chunk: its whole file's CID is its leaf's.
+/// Asked for alone, as a mount reading it asks, it's fetched, not swapped
+/// for the layout here said to be the same, which only links to it: so
+/// swapped, nothing was fetched, and the read failed.
+#[tokio::test]
+async fn a_one_chunk_files_leaf_is_fetched_though_its_layout_is_here() {
+    let (mut a, mut b, _) = Box::pin(holding()).await;
+    let scratch = crate::testutil::Scratch::new("one-chunk");
+    let file = scratch.path().join("small.zip");
+    std::fs::write(&file, b"a file of one chunk").expect("write");
+    // Its mode and mtime give it a layout of its own, linking to its leaf
+    let importer = crate::import::Importer { preserve: true, ..crate::import::Importer::default() };
+    let root = importer.add_path(&file, b.catalog_mut(), &mut |_, _| {}).expect("import").expect("root");
+    let leaf = raw(b"a file of one chunk");
+    let root = AnyCid::V1(root.cid);
+    assert_ne!(root, link(&leaf), "a layout of its own");
+    // As keeping it whole says
+    b.catalog().say_same(&[root.clone(), link(&leaf)], Some(crate::same::UNIXFS)).expect("same");
+    // The other holds the leaf; this one only the layout
+    a.catalog().put_block(&leaf, CidVersion::V1).expect("put");
+    assert_eq!(b.catalog().lose(leaf.cid().multihash()).expect("lose"), 1);
+    assert_eq!(crate::export::Fetch::same_file(b.catalog(), &link(&leaf)).expect("same"), Some(root), "said to be the same as its layout");
+    let id = b.fetch_blocks(vec![link(&leaf)]).expect("fetch");
+    assert_eq!(fetched(&mut a, &mut b, id).await, (1, vec![]));
+    assert!(has(&b, &leaf));
+}
+
+/// A member without a one-chunk file's leaf, which says it's the same as
+/// the layout here, doesn't end the fetch as though that were it: the
+/// leaf's asked of the next member, or, with none, said to be missing.
+#[tokio::test]
+async fn a_one_chunk_files_leaf_no_member_has_is_said_missing() {
+    let (mut a, mut b, _) = Box::pin(holding()).await;
+    let scratch = crate::testutil::Scratch::new("one-chunk-missing");
+    let file = scratch.path().join("small.zip");
+    std::fs::write(&file, b"a file of one chunk, nowhere").expect("write");
+    let importer = crate::import::Importer { preserve: true, ..crate::import::Importer::default() };
+    let leaf = raw(b"a file of one chunk, nowhere");
+    // Both have its layout and say so, and neither has its leaf
+    for node in [&mut a, &mut b] {
+        let root = AnyCid::V1(importer.add_path(&file, node.catalog_mut(), &mut |_, _| {}).expect("import").expect("root").cid);
+        node.catalog().say_same(&[root, link(&leaf)], Some(crate::same::UNIXFS)).expect("same");
+        assert_eq!(node.catalog().lose(leaf.cid().multihash()).expect("lose"), 1);
+    }
+    let id = b.fetch_blocks(vec![link(&leaf)]).expect("fetch");
+    assert_eq!(fetched(&mut a, &mut b, id).await, (0, vec![link(&leaf)]));
+}
