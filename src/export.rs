@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::cid::{BaseCid, DAG_PB_CODEC, RAW_CODEC};
+use crate::cid::{BaseCid, CidRef as _, DAG_PB_CODEC, RAW_CODEC};
 use crate::model::Link;
 use crate::pb::PbNode;
 use crate::store::Catalog;
@@ -162,12 +162,23 @@ enum Node {
 }
 
 fn load(src: &impl Fetch, cid: &Link) -> io::Result<Node> {
-    // A whole file's CID, read through a layout of it
+    // A whole file's CID, read through a layout of it; but not a layout
+    // linking to it, as a one-chunk file's does, its leaf's CID being the
+    // whole file's: that would be read through the layout again and again
     if cid.codec() == RAW_CODEC
         && let Some(layout) = src.same_file(cid)?
     {
-        return load(src, &layout);
+        let node = decode(src, &layout)?;
+        let links_to = matches!(&node, Node::Pb { links, .. } if links.iter().any(|(link, _)| link.multihash() == cid.multihash()));
+        if !links_to {
+            return Ok(node);
+        }
     }
+    decode(src, cid)
+}
+
+/// A block as UnixFS, as it's kept.
+fn decode(src: &impl Fetch, cid: &Link) -> io::Result<Node> {
     let bytes = src.fetch(cid)?;
     match cid.codec() {
         RAW_CODEC => Ok(Node::Raw(bytes)),
@@ -879,5 +890,32 @@ mod tests {
         fs::write(scratch.path().join("taken"), "mine").expect("write");
         assert!(get(&router, &file, &scratch.path().join("taken")).is_err());
         assert_eq!(fs::read(scratch.path().join("taken")).expect("read"), b"mine");
+    }
+
+    /// A one-chunk file's whole CID is its leaf's, so with the leaf gone
+    /// and said to be the same as its layout, reading it isn't swapped for
+    /// the layout over and over, which named the leaf again: it's missing.
+    #[test]
+    fn a_one_chunk_files_missing_leaf_is_missing_not_too_deep() {
+        let scratch = Scratch::new("export-one-chunk");
+        let tree = scratch.path().join("t");
+        fs::create_dir_all(&tree).expect("mkdir");
+        fs::write(tree.join("small.svg"), b"a file of one chunk").expect("write");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let importer = Importer { preserve: true, hidden: true, ..Importer::default() };
+        let dir = AnyCid::V1(importer.add_path(&tree, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+        let layout = list(&catalog, &dir).expect("list").into_iter().next().expect("the file").cid;
+        let leaf = Block::hash(Cidv1Spec::default(), b"a file of one chunk".to_vec().into_boxed_slice());
+        let leaf = AnyCid::V1(leaf.cid().clone());
+        assert_ne!(layout, leaf, "a layout of its own, for its mode and mtime");
+        catalog.say_same(&[layout.clone(), leaf.clone()], Some(crate::same::UNIXFS)).expect("same");
+        assert_eq!(catalog.lose(leaf.multihash()).expect("lose"), 1);
+        assert_eq!(Fetch::same_file(&catalog, &leaf).expect("same"), Some(layout.clone()));
+        for read in [&leaf, &layout] {
+            let err = cat(&catalog, read, &mut Vec::new()).expect_err("missing");
+            assert_eq!(err.kind(), io::ErrorKind::NotFound, "{read}: {err}");
+        }
+        let err = get(&catalog, &dir, &scratch.path().join("out")).expect_err("missing");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
     }
 }

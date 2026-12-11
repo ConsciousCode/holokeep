@@ -4,8 +4,8 @@ description: "Small files whose only block was on another member read as Input/o
 kind: lesson
 date: 2026-12-10
 status: current
-guard: unit tests a_one_chunk_files_leaf_is_fetched_though_its_layout_is_here and a_one_chunk_files_leaf_no_member_has_is_said_missing (each fails with its check taken out)
-modified: 2026-12-10
+guard: unit tests a_one_chunk_files_leaf_is_fetched_though_its_layout_is_here, a_one_chunk_files_leaf_no_member_has_is_said_missing and a_one_chunk_files_missing_leaf_is_missing_not_too_deep (each fails with its check taken out)
+modified: 2026-12-11
 metadata:
   type: feedback
 ---
@@ -33,3 +33,12 @@ How it was found: asking the daemon over its socket as the mount does
 the database while `plan` skipped it, then the swap. Still silent: the
 mount's fetcher counts any answer as success, and `store_errno` turns
 every store error into a bare EIO without logging it.
+
+The same collision again in 0.8.26, in `export::load`, which reads a
+whole file's CID through its layout when the block isn't here. With a
+one-chunk file's leaf gone, the layout's link to the leaf was swapped
+for the layout again, round and round to the depth limit. So
+`magiclang/letters-angled.svg`, lost for real, said "DAG too deep"
+rather than "not found". `load` now applies the same `links_to` rule. Wherever a
+whole-file CID is swapped for a layout, check whether the layout links
+to that same CID.
