@@ -67,10 +67,43 @@ fn unescape(field: &str) -> PathBuf {
 /// it; otherwise, the path as given, of the soup itself.
 pub fn soup_path(given: &Path) -> PathBuf {
     let absolute = std::path::absolute(given).unwrap_or_else(|_| given.to_path_buf());
-    let mut mounts = mount_points();
-    // The deepest first, should one be inside another
-    mounts.sort_by_key(|mount| std::cmp::Reverse(mount.as_os_str().len()));
-    mounts.iter().find_map(|mount| absolute.strip_prefix(mount).ok().map(Path::to_path_buf)).unwrap_or_else(|| given.to_path_buf())
+    below(&mount_points(), &absolute).unwrap_or_else(|| given.to_path_buf())
+}
+
+/// What's below the deepest of these mounts an absolute path is in, once
+/// its `..`s are taken off, if it's in one.
+fn below(mounts: &[PathBuf], absolute: &Path) -> Option<PathBuf> {
+    let absolute = lexical(absolute);
+    mounts.iter()
+        .filter_map(|mount| absolute.strip_prefix(mount).ok().map(|rest| (mount.as_os_str().len(), rest)))
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, rest)| rest.to_path_buf())
+}
+
+/// A path with each `..` taking off the name before it, and each `.`
+/// gone: read by the names it says, as Plan 9 reads one, not by where a
+/// link along it leads. That's how the mount takes `..` from a mount
+/// point too: back the way it was reached. A `..` with no name before
+/// it is kept, but the top's own is the top.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    let mut names = 0usize;
+    for component in path.components() {
+        match component {
+            Component::CurDir => {},
+            Component::ParentDir if names > 0 => {
+                out.pop();
+                names = names.saturating_sub(1);
+            },
+            Component::ParentDir if out.has_root() => {},
+            Component::Normal(_) => {
+                out.push(component);
+                names = names.saturating_add(1);
+            },
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// What's at a path of the soup.
@@ -122,11 +155,11 @@ pub fn locate(catalog: &Catalog, path: &Path) -> Result<Located> {
 /// anchor, or one under `cid/<cid>` or `tags/<tag>/<name or CID>`.
 pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
     let mut names = Vec::new();
-    for component in path.components() {
+    for component in lexical(path).components() {
         match component {
             Component::Normal(name) => names.push(name.as_bytes().to_vec()),
             Component::RootDir | Component::CurDir => {},
-            Component::ParentDir | Component::Prefix(_) => return Err(user(format!("{}: say the path without `..`", path.display()))),
+            Component::ParentDir | Component::Prefix(_) => return Err(user(format!("{}: `..` goes above the soup's top", path.display()))),
         }
     }
     let named_cid = |name: &[u8]| std::str::from_utf8(name).ok().and_then(|name| name.parse::<Link>().ok());

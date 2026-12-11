@@ -7,11 +7,11 @@ hk=${HK:-hk}
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-root=$("$hk" "$@" anchor root | sed -n 2p)
-[ "$root" != unset ] || { echo "the root anchor is unset" >&2; exit 1; }
-"$hk" "$@" get "$root" -o "$tmp/root" >/dev/null
-target=$(readlink "$tmp/root/wiki") || { echo "the root names no wiki" >&2; exit 1; }
-anchor=${target#/anchors/}
+# Asked of the root's `wiki` alone, as the soup's own path (`hk fs`), so
+# what's missing elsewhere in the root doesn't stop it
+stat=$(cd / && "$hk" "$@" fs stat wiki) || { echo "the root names no wiki" >&2; exit 1; }
+anchor=$(awk '$1 == "mounts" { print $2 }' <<<"$stat")
+[ -n "$anchor" ] || { echo "the root's wiki isn't a mount point" >&2; exit 1; }
 value=$("$hk" "$@" anchor show "$anchor" | head -1)
 rm -rf docs/wiki
 mkdir -p docs

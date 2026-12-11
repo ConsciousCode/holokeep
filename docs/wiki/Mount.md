@@ -150,12 +150,18 @@ ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.m
   or without its 0s, so `name@@/1` still works once there are ten. The entries are the
   versions `hk fs log` lists that had something there.
 - `ls -l name@@/` shows when each was made, in local time: a file's version keeps its
-  own mtime, and a directory's version is shown with the time its set was made.
+  own mtime if it has one, and otherwise, like a directory's version, is shown with the
+  time its set was made. Every version's ctime is the time its set was made, so
+  `ls -lc name@@/` lists when each was saved. (Before 0.8.23 a file version with no
+  mtime of its own showed the time the mount started.)
 - `name@@/-1` is the version before the current one, `-2` the one before that, and so
   on. Once the name has been removed, `-1` is the last version it had, so a removed file
   can be found again as `name@@/-1`.
 - A file's version is its block, and a directory's version is the whole tree as it was.
   A mount point's versions are its anchor's values, as is `anchors/<anchor>@@/`.
+- `.@@` is the versions of the directory it's in: inside a mount point, its anchor's
+  values, and at the top, the root anchor's, which has no name of its own to put `@@`
+  after. (Since 0.8.23.) There's no `..@@`, since `../.@@` already says it.
   Mount points within an old tree show their anchors as they are now, just as they do
   under `cid/`: what a whole soup looked like at some time is a question for an
   explicit view, not for `@@`.
@@ -432,6 +438,12 @@ the mount. A path may be:
 
 Paths are followed through mount points, so the item at a path is found in the anchor
 whose directory names it, which is where the mount would write it.
+
+Each `..` in a path removes the name before it, as Plan 9 reads paths: by the names
+given, not by where a link along the way leads. That's also how the mount handles `..`
+from a mount point: it goes back the way it came. So `hk fs stat ../notes` works from
+anywhere in the soup, and a path whose `..` goes above the soup's top is refused.
+(Before 0.8.23, any `..` was refused.)
 
 `hk fs` reads what's committed. So that it sees what the mount shows, it first asks a
 running mount to commit what's been written: it leaves a `.commit-now` marker in the

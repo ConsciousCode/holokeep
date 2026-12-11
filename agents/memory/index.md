@@ -44,6 +44,7 @@ become. Add a line to the right index for each new note.
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order
 - [public-pull-not-push](decisions/public-pull-not-push.md): the mesh pushes, Amino pulls; credit, `cooperative`, leases
 - [ttl-is-intent](decisions/ttl-is-intent.md): how long a member may be away; watermarks gone
+- [paths-everywhere](decisions/paths-everywhere.md): CID or soup path (`./` forces a path), lexical `..`, `.@@`, tags as xattrs
 - [whole-file-cids](decisions/whole-file-cids.md): `Same` claims bridge whole-file CIDs to blocks verified one at a time
 - [mesh-need-driven-exchange](decisions/mesh-need-driven-exchange.md): pnet + daemon, adverts, wants, pushes, rendezvous
 - [collection](decisions/collection.md): the holding rule, condemn and ask every member, grace

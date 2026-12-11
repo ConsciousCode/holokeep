@@ -50,10 +50,13 @@ fn a_path_is_found_through_mount_points_in_the_anchor_naming_it() {
     assert_eq!(locate(&catalog, &Path::new("anchors").join(vault.to_string()).join("notes/a.md")).expect("locate"), located);
     let point = locate(&catalog, Path::new("vault")).expect("locate");
     assert_eq!(point.anchor, catalog.root_anchor().expect("root").expect("a root"));
-    assert_eq!(mount_point(&catalog, point.at.as_ref().expect("there")).expect("stat"), Some(vault));
+    assert_eq!(mount_point(&catalog, point.at.as_ref().expect("there")).expect("stat"), Some(vault.clone()));
 
     assert!(locate(&catalog, Path::new("/vault/nothing")).is_err());
-    assert!(locate(&catalog, Path::new("/vault/notes/../School")).is_err());
+    // `..` takes off the name before it, by what's said, as Plan 9 reads it
+    assert_eq!(locate(&catalog, Path::new("/vault/notes/../School/./z.txt")).expect("locate").rel, Path::new("School/z.txt"));
+    assert_eq!(locate(&catalog, &Path::new("anchors").join(vault.to_string()).join("..").join("..").join("vault")).expect("locate"), point);
+    assert!(locate(&catalog, Path::new("vault/../../vault")).is_err(), "above the top");
     assert!(locate(&catalog, Path::new("/cid/bafkqaaa")).is_err());
 }
 
@@ -137,6 +140,19 @@ fn a_directory_promoted_is_an_anchor_mounted_where_it_was() {
     let a = locate(&catalog, Path::new("/vault/notes/a.md")).expect("locate");
     assert_eq!((&a.anchor, a.rel.as_path()), (&anchor, Path::new("a.md")));
     assert!(promote(&mut catalog, &point).is_err(), "a mount point already");
+}
+
+/// A path under a mount is what's below it, once each `..` has taken off
+/// the name before it, wherever that leads.
+#[test]
+fn a_path_given_is_the_soups_once_its_dot_dots_are_taken_off() {
+    assert_eq!(lexical(Path::new("/m/soup/a/../b/./c")), Path::new("/m/soup/b/c"));
+    assert_eq!(lexical(Path::new("/m/../../soup")), Path::new("/soup"), "the top's own `..` is itself");
+    assert_eq!(lexical(Path::new("a/../../b")), Path::new("../b"), "kept, to be refused");
+    let mounts = [PathBuf::from("/m/soup")];
+    assert_eq!(below(&mounts, Path::new("/m/soup/a/../b")), Some(PathBuf::from("b")));
+    assert_eq!(below(&mounts, Path::new("/m/soup/../soup/b")), Some(PathBuf::from("b")));
+    assert_eq!(below(&mounts, Path::new("/m/soup/../x")), None, "out of the mount");
 }
 
 #[test]
