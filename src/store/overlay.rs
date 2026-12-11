@@ -354,7 +354,7 @@ impl Catalog {
     /// every path it resolves, and the anchor's heads are an expensive view.
     pub fn anchor_state(&self, anchor: &Link) -> Result<(Option<Link>, std::rc::Rc<Marks>)> {
         let conn = self.db.conn();
-        let version = (conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?, conn.total_changes());
+        let version = (conn.prepare_cached("PRAGMA data_version")?.query_row([], |row| row.get::<_, i64>(0))?, conn.total_changes());
         let key = anchor.to_bytes();
         if let Some((at, value, marks)) = self.anchor_states.borrow().get(&key)
             && *at == version
@@ -366,7 +366,7 @@ impl Catalog {
         // Working those out may have written, as a merge's view does, which
         // is in them; but what another connection wrote meanwhile may not be,
         // so they're then noted as of before, to be worked out again
-        let after = (conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?, conn.total_changes());
+        let after = (conn.prepare_cached("PRAGMA data_version")?.query_row([], |row| row.get::<_, i64>(0))?, conn.total_changes());
         let version = if after.0 == version.0 { after } else { version };
         self.anchor_states.borrow_mut().insert(key, (version, value.clone(), std::rc::Rc::clone(&marks)));
         Ok((value, marks))
@@ -468,7 +468,7 @@ impl Catalog {
              SELECT m.multihash FROM down JOIN multihashes m ON m.id = down.id",
             steps.join(" UNION "),
         );
-        let named = conn.prepare(&sql)?.query_map([root.multihash().to_bytes()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let named = conn.prepare_cached(&sql)?.query_map([root.multihash().to_bytes()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(named)
     }
 

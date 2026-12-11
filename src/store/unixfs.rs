@@ -337,9 +337,10 @@ impl BlockStore for UnixfsStore {
         self.db.atomically(|| {
             let conn = self.db.conn();
             let id = self.db.intern(block.cid().multihash())?;
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO unixfs_nodes (block, type, data, filesize, hash_type, fanout, mode, mtime, mtime_nsec)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?.execute(
                 params![
                     id,
                     u64::from(node.data.data_type).cast_signed(),

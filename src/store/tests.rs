@@ -4962,3 +4962,29 @@ fn what_each_want_asks_reads_no_whole_table() {
         assert!(scans.is_empty(), "{scans:?} in {plan:#?}");
     }
 }
+
+/// A connection keeps every statement hk prepares, not rusqlite's 16: a
+/// daemon goes round dozens in turn, and past 16 each pushed out one it
+/// would want again, to be made afresh.
+#[test]
+fn a_connection_keeps_its_statements_prepared() {
+    let db = Db::memory().expect("db");
+    let many = 200;
+    for n in 0..many {
+        db.conn().prepare_cached(&format!("SELECT {n}")).expect("prepare").query_row([], |_| Ok(())).expect("run");
+    }
+    // What SQLite still holds of this connection's statements: only those
+    // the cache kept, the rest having been finalized as they were let go
+    let mut held = 0;
+    // SAFETY: the handle is the open connection's own, only read here, and
+    // nothing prepares or finalizes on it meanwhile
+    unsafe {
+        let handle = db.conn().handle();
+        let mut stmt = rusqlite::ffi::sqlite3_next_stmt(handle, std::ptr::null_mut());
+        while !stmt.is_null() {
+            held += 1;
+            stmt = rusqlite::ffi::sqlite3_next_stmt(handle, stmt);
+        }
+    }
+    assert!(held >= many, "kept {held} of {many} statements");
+}

@@ -350,3 +350,10 @@ mount's work, and the redone work made the next daemon wait again.
 Reading code got me a dozen suspects and my throwaway repro didn't even
 die. Two breakpoint hits under gdb named the line in a minute. I should
 reach for the debugger sooner when the box allows it.
+
+## 2026-12-10, sixteen
+
+The user asked whether we should build a statement cache, and the
+answer was that we had one, sized for a to-do app. Four hundred call
+sites trusting a cache that held sixteen. The test suite getting a
+quarter faster was a nice receipt. I like defaults less every day.

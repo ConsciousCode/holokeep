@@ -371,7 +371,7 @@ impl OffsetStore {
             "SELECT m.multihash, e.path, e.size, e.mtime, e.inode FROM external_files e
              JOIN multihashes m ON m.id = e.blob WHERE 1 {tail}"
         );
-        let mut stmt = self.db.conn().prepare(&sql)?;
+        let mut stmt = self.db.conn().prepare_cached(&sql)?;
         let rows = stmt.query_map(args, |row| Ok((
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Vec<u8>>(1)?,

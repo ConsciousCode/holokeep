@@ -293,6 +293,14 @@ const FOUND_CLAIM_MAX: u64 = 64 * 1024;
 #[derive(Clone)]
 pub struct Db(Rc<Connection>);
 
+/// How many prepared statements a connection keeps, by their SQL, for
+/// `prepare_cached`: room for every one hk has (some 400 places, a few
+/// made per table or volume), so none is pushed out by the rest and made
+/// again. rusqlite keeps 16, enough for an app with little SQL; a daemon
+/// going round audits, trims and members' asks uses dozens in turn, and
+/// past 16 each pushes out one it'll want again. Each is a few KiB.
+const STATEMENTS_KEPT: usize = 1024;
+
 /// Before `SQLite`'s first connection: no count of all it allocates,
 /// which every allocation, on any connection, would take one lock for,
 /// so a mount's threads, each with its own, would wait on each other.
@@ -326,6 +334,7 @@ impl Db {
         // might is compiled again each time it's taken from the cache, which
         // clears its bindings, and the claims' are big
         conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT);
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -1162,7 +1171,7 @@ impl Catalog {
         }
         self.db.atomically(|| {
             // Take the write lock before reading the head
-            self.db.conn().execute("DELETE FROM sign_claims WHERE 0", [])?;
+            self.db.conn().prepare_cached("DELETE FROM sign_claims WHERE 0")?.execute([])?;
             let prev = store.head(&key.id())?;
             let Some(sign) = crate::claim::Sign::new(key, fresh, prev, now()) else {
                 return Ok(None);
