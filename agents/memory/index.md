@@ -41,6 +41,7 @@ become. Add a line to the right index for each new note.
 ## Decisions
 
 - [finding-without-hierarchy](decisions/finding-without-hierarchy.md): cp links by CID, name@@ versions, tag queries , + -, collections as folders of whatever is tagged collections, names per listing, ext: tags at import, explicit derived views
+- [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order
 - [public-pull-not-push](decisions/public-pull-not-push.md): the mesh pushes, Amino pulls; credit, `cooperative`, leases
 - [ttl-is-intent](decisions/ttl-is-intent.md): how long a member may be away; watermarks gone

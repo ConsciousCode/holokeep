@@ -371,3 +371,13 @@ mount rather than reasoning about it.
 `Named` was ninety-three compiler errors of busywork. The compiler
 listed every site, and the only real decision in it was that a thin
 client can't look up a path, since it has no soup to look in.
+
+## 2026-12-11, the backfill and two things it turned up
+
+Asked whether Python would be too slow for the tag backfill. Measured it
+instead: 141,832 files in 40 s, all of it time spent in the mount. On the way
+I found that my own 0.8.25 xattrs told nothing about any file ever written
+through the mount, since committed files stay in the work directory, the
+whole wiki included. The unit test only used imported files. The user's
+urlencode answer was better than any of my four options: a substitute
+character is a collision waiting to happen, and escaping `%` too closes it.
