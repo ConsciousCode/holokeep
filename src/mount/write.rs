@@ -390,6 +390,9 @@ struct Written {
     /// How many times it's been written to, ever, to tell whether it was
     /// as it was committed.
     changes: u64,
+    /// How many times it had been written to as of what it was last
+    /// committed as: all of it, if that's `changes`.
+    settled: u64,
     /// Which of [`PACES`] it's at.
     pace: usize,
     /// The least time between its commits, as the rules say of where it's
@@ -403,7 +406,7 @@ struct Written {
 
 impl Written {
     const fn new(anchor: Link) -> Self {
-        Self { anchor, dirty: None, unsynced: 0, open: 0, changes: 0, pace: 0, floor: Duration::ZERO, stale: false, committed: None }
+        Self { anchor, dirty: None, unsynced: 0, open: 0, changes: 0, settled: 0, pace: 0, floor: Duration::ZERO, stale: false, committed: None }
     }
 
     /// Whether what's written is due to be committed, at `now`: written
@@ -580,6 +583,12 @@ impl Committer {
         self.of(anchor, |it| it.floor = floor);
     }
 
+    /// Whether all that's been written to an anchor is committed, and
+    /// nothing of it is open to write.
+    pub(super) fn is_settled(&self, anchor: &Link) -> bool {
+        self.written().get(&anchor.to_bytes()).is_none_or(|it| it.settled == it.changes && it.open == 0)
+    }
+
     /// How many times an anchor's been written to.
     fn changes(&self, anchor: &Link) -> u64 {
         self.of(anchor, |it| it.changes)
@@ -655,6 +664,7 @@ impl Committer {
             match imported {
                 Ok(Some(value)) => {
                     let pace = self.of(&anchor, |it| {
+                        it.settled = changes;
                         let was = it.pace;
                         it.committed(now);
                         (was != it.pace).then_some(it.pace)
@@ -1475,7 +1485,7 @@ impl Soup {
     /// What a file in the work directory was committed as, if it's still
     /// just that, unchanged and not open to write: as committed files stay
     /// there unless they're folded out, it's named again by that block.
-    fn committed_as(&self, catalog: &Catalog, anchor: &Link, rel: &Path, meta: &fs::Metadata) -> Result<crate::store::overlay::Base, Errno> {
+    pub(super) fn committed_as(&self, catalog: &Catalog, anchor: &Link, rel: &Path, meta: &fs::Metadata) -> Result<crate::store::overlay::Base, Errno> {
         if !meta.is_file() || self.handles().values().any(|handle| handle.writable && handle.anchor.as_ref() == Some(anchor) && handle.rel == rel) {
             return Ok(None);
         }

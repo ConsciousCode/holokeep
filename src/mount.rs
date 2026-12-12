@@ -1124,7 +1124,15 @@ impl Soup {
             Inode::Path(anchor, rel, _) => {
                 let block = match self.at(catalog, &anchor, &rel)? {
                     Some(At::Base(cid, _)) => Some(cid),
-                    Some(At::Work(_)) | None => None,
+                    // What's in the work directory is what it was committed
+                    // as, if it's still just that: a file unchanged since
+                    // and not open to write, a directory once nothing of
+                    // its anchor waits to be
+                    Some(At::Work(meta)) if meta.is_dir() => {
+                        if self.committer.is_settled(&anchor) { Self::base_at(catalog, &anchor, &rel)?.map(|(cid, _)| cid) } else { None }
+                    },
+                    Some(At::Work(meta)) => self.committed_as(catalog, &anchor, &rel, &meta)?.map(|(cid, _)| cid),
+                    None => None,
                 };
                 (block, rel.as_os_str().is_empty().then_some(anchor))
             },
@@ -4106,6 +4114,40 @@ mod tests {
         let dir = ino(&read_only, &top).expect("top").ino.0;
         assert_eq!(read_only.xattr(dir, tags), Ok(b"notes".to_vec()));
         assert_eq!(read_only.set_xattr(dir, tags, b"more"), Err(Errno::EROFS));
+    }
+
+    /// With folding off, as outside tests, what's committed stays in the
+    /// work directory, and its `user.hk.cid` is what it was committed as,
+    /// till it's written to again; a directory's, once nothing of its
+    /// anchor waits to be committed.
+    #[test]
+    fn whats_committed_in_the_work_directory_says_its_cid() {
+        let scratch = Scratch::new("mount-xattr-work");
+        let (soup, anchor, repo) = writable(&scratch);
+        soup.committer.set_folds(false);
+        let commit = || soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+        let cid = OsStr::new("user.hk.cid");
+        let found = |rel: &str| crate::fs::find(&Catalog::open_repo(&repo).expect("catalog"), &Path::new("anchors").join(anchor.to_string()).join(rel)).expect("found").at.expect("there");
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        let (_, fh) = soup.create(top, OsStr::new("song")).expect("create");
+        soup.write(fh, 0, b"la la").expect("write");
+        soup.release(fh);
+        let song = ino(&soup, &format!("anchors/{anchor}/song")).expect("song").ino.0;
+        assert_eq!(soup.xattr(song, cid), Err(Errno::ENODATA), "not committed yet");
+        assert_eq!(soup.xattr(top, cid), Err(Errno::ENODATA), "nor its directory");
+        commit();
+        assert!(soup.work_path(&anchor, Path::new("song")).expect("work").exists(), "not folded");
+        assert_eq!(soup.xattr(song, cid), Ok(found("song").to_string().into_bytes()));
+        assert_eq!(soup.xattr(top, cid), Ok(found("").to_string().into_bytes()));
+
+        let fh = soup.open(song, true, false).expect("open");
+        assert_eq!(soup.xattr(song, cid), Err(Errno::ENODATA), "open to write");
+        assert_eq!(soup.xattr(top, cid), Err(Errno::ENODATA), "nor its directory meanwhile");
+        soup.write(fh, 0, b"lo").expect("write");
+        soup.release(fh);
+        assert_eq!(soup.xattr(song, cid), Err(Errno::ENODATA), "changed since");
+        commit();
+        assert_eq!(soup.xattr(song, cid), Ok(found("song").to_string().into_bytes()));
     }
 
     /// With folding off, as outside tests, what's committed stays in the
