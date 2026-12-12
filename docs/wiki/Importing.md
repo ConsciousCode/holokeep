@@ -73,6 +73,16 @@ Only `hk add` does this. Files written through the mount (with `cp`, `mv` or an 
 get no extension tag, nor did files added before 0.8.7 (nor `ext:.tar.gz` and the
 like before 0.8.8).
 
+`scripts/tag-backfill.py` tags what's already in the soup, once: it walks the mounted
+soup and gives each committed file the `ext:` tags of its name, and `mime:` tags of
+what `file` sniffs of its first 64 KiB: `mime:image/png` with `mime:image/*`, and
+`mime:text/plain` with `mime:text/*` too for anything `file` reads as text, such as
+JSON or SVG. A MIME type is a best guess for finding things by, not the one thing a
+file is. What `file` doesn't recognize (`application/octet-stream`) and empty files get
+none. Under `tags/` these show as `mime:image%2Fpng` (see [[Mount#Tags and queries]]).
+It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone
+and reads nothing.
+
 ## In place: `--nocopy`
 
 `hk add --nocopy` doesn't copy the contents of files, much like Kubo's

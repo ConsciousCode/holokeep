@@ -41,8 +41,15 @@ of its own).
 
 ## Tags and queries
 
-`tags/` lists each tag that something has, by name (or by CID, for one that isn't a
-plain name). Each tag is a directory of what has it.
+`tags/` lists each tag that something has, by name (or by CID, for one that has no
+name). Each tag is a directory of what has it.
+
+- **Tag names.** A tag's name can hold what a file's name can't, so under `tags/` a
+  `/` is written `%2F`, a `%` is `%25`, and a NUL is `%00`, as a URL writes them:
+  `mime:text/plain` is the directory `mime:text%2Fplain`. Looking one up reads any `%`
+  and two hex digits this way, in either case. No substitute character is used, since
+  a tag that happened to have that character in its name would then clash with it.
+  Tags keep their own names everywhere else (`hk tag find mime:text/plain`).
 
 - **Names.** Each block in it has the name that directories most often give it: a
   photo linked as `IMG_0042.jpg` is listed as that. When two blocks would get the same
@@ -188,6 +195,11 @@ Setting `user.xdg.tags` (`setfattr -n user.xdg.tags -v "music,old" <path>`, or D
 tag panel) tags and untags until the tags are exactly those given; removing it untags
 everything. That needs a writable mount. The `user.hk.*` attributes can only be read.
 A tag that has no name, made with `hk tag add --cid`, is shown by its CID.
+
+A file in an overlay's work directory, as everything written through the mount is,
+has a `user.hk.cid` once it's committed, and keeps it until it's opened to write
+again. A directory there has one once nothing of its anchor is waiting to be committed
+(before 0.8.27, neither had one).
 
 ## Writing: overlays
 

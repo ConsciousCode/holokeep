@@ -199,6 +199,24 @@ fn a_collection_is_a_folder_of_what_s_tagged_collections() {
 }
 
 #[test]
+fn a_tag_under_tags_is_named_as_a_url_writes_what_no_name_can_have() {
+    assert_eq!(shown("mime:text/plain").as_deref(), Some("mime:text%2Fplain"));
+    assert_eq!(shown("100%/a\0").as_deref(), Some("100%25%2Fa%00"));
+    assert_eq!(shown("ext:.tar.gz").as_deref(), Some("ext:.tar.gz"), "most are as they are");
+    for none in ["", ".", ".."] {
+        assert_eq!(shown(none), None, "{none:?}");
+    }
+    for tag in ["mime:text/plain", "100%/a\0", "%2F", "plain", "ünï/cödé"] {
+        assert_eq!(shown(tag).and_then(|name| unshown(&name)).as_deref(), Some(tag), "{tag}");
+    }
+    assert_eq!(unshown("a%2fb").as_deref(), Some("a/b"), "either case");
+    assert_eq!(unshown("%2C").as_deref(), Some(","));
+    for bad in ["%", "%2", "%zz", "%ff"] {
+        assert_eq!(unshown(bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps() {
     let ext = |name: &str| extensions(std::ffi::OsStr::new(name));
     assert_eq!(ext("IMG_0042.JPG"), ["ext:.jpg"]);

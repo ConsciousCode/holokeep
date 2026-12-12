@@ -979,9 +979,11 @@ impl Soup {
         Ok((self.versions_of(catalog, (anchor, of), (dir, name))?, None))
     }
 
-    /// A name of `tags/`, if it's there: a tag, or a query of them.
+    /// A name of `tags/`, if it's there: a tag, or a query of them, as
+    /// `crate::tags::shown` writes them.
     fn tag_named(catalog: &Catalog, name: &OsStr) -> Result<Inode, Errno> {
-        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        let name = name.to_str().and_then(crate::tags::unshown).ok_or(Errno::ENOENT)?;
+        let name = name.as_str();
         if !crate::tags::is_there(catalog, name).map_err(store_errno)? {
             return Err(Errno::ENOENT);
         }
@@ -1414,9 +1416,9 @@ impl Soup {
                 let tags = catalog.claims().map(crate::store::ClaimStore::all_tags).transpose().map_err(store_errno)?.unwrap_or_default();
                 tags.into_iter()
                     .map(|tag| {
-                        let name = crate::claim::tag_name(&tag).filter(|name| !name.is_empty() && *name != "." && *name != ".." && !name.contains(['/', '\0']));
-                        let name = name.map_or_else(|| tag.to_string(), str::to_owned);
-                        (name.clone().into_bytes(), Inode::Tag(name), Kind::Directory)
+                        // By its name, written as a file's can be, else its CID
+                        let (shown, name) = crate::claim::tag_name(&tag).and_then(|name| Some((crate::tags::shown(name)?, name.to_owned()))).unwrap_or_else(|| (tag.to_string(), tag.to_string()));
+                        (shown.into_bytes(), Inode::Tag(name), Kind::Directory)
                     })
                     .collect()
             },
@@ -2142,6 +2144,7 @@ mod tests {
         let hello: Block = Block::hash(crate::cid::Cidv1Spec::default(), b"hello world".as_slice().into());
         let hello = catalog.cid_of(hello.cid().multihash()).expect("cid").expect("cid");
         catalog.tag(&hello, &crate::claim::tag("greeting").expect("tag")).expect("tag");
+        catalog.tag(&hello, &crate::claim::tag("mime:text/plain").expect("tag")).expect("tag");
         // Its big file's whole CID, which is no block, said to be the same
         let big: Link = Importer { chunk_size: 100_000, ..Importer::default() }.add_file(vec![7u8; 300_000].as_slice(), &mut catalog).expect("add").cid.into();
         let whole: Link = AnyCid::V1(Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), vec![7u8; 300_000].into()).cid().clone());
@@ -2168,7 +2171,7 @@ mod tests {
         assert_ne!(ino(&soup, &format!("anchors/{anchor}")).expect("anchor").ino, ino(&soup, &by_cid).expect("cid").ino);
         assert_eq!(names(&soup, "anchors"), [anchor.to_string()]);
         assert_eq!(names(&soup, &format!("anchors/{anchor}/sub")), ["big"]);
-        assert_eq!(names(&soup, "tags"), ["greeting"]);
+        assert_eq!(names(&soup, "tags"), ["greeting", "mime:text%2Fplain"]);
         // Named as the directories naming it do, and found by CID too
         assert_eq!(names(&soup, "tags/greeting"), ["hello"]);
         assert_eq!(read(&soup, "tags/greeting/hello"), b"hello world");
@@ -2180,8 +2183,13 @@ mod tests {
         // A query's looked up, not listed: there, matching or not
         assert_eq!(names(&soup, "tags/greeting,-nothing"), ["hello"]);
         assert!(names(&soup, "tags/greeting,nothing").is_empty());
-        assert_eq!(names(&soup, "tags"), ["greeting"]);
+        assert_eq!(names(&soup, "tags"), ["greeting", "mime:text%2Fplain"]);
         assert_eq!(ino(&soup, "tags/-greeting").err(), Some(Errno::ENOENT), "a term's first factor isn't negated");
+        // A tag with what no file's name can have, as a URL writes it
+        assert_eq!(names(&soup, "tags/mime:text%2Fplain"), ["hello"]);
+        assert_eq!(names(&soup, "tags/mime:text%2fplain"), ["hello"], "in either case");
+        assert_eq!(names(&soup, "tags/greeting,mime:text%2Fplain"), ["hello"]);
+        assert_eq!(ino(&soup, "tags/mime:text%2").err(), Some(Errno::ENOENT), "cut short");
 
         // The empty identity CID is an empty file, but nothing else not here is anything
         assert_eq!(ino(&soup, "cid/bafkqaaa").expect("identity").size, 0);

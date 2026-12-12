@@ -87,6 +87,48 @@ fn extension_of(name: &str) -> Option<(&str, &str)> {
     (!extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some((stem, extension))
 }
 
+/// A tag's name as a name under `tags/`, as a URL writes it.
+///
+/// `%`, `/` and NUL, which no file's name can have or which would read as
+/// one of these, are written as `%` and their byte in hex
+/// (`mime:text%2Fplain`), so every tag is there by a name of its own. None
+/// for one that's no name at all (empty, `.` or `..`), which is there by
+/// its CID.
+pub fn shown(tag: &str) -> Option<String> {
+    if tag.is_empty() || tag == "." || tag == ".." {
+        return None;
+    }
+    let mut shown = String::with_capacity(tag.len());
+    for c in tag.chars() {
+        match c {
+            '%' => shown.push_str("%25"),
+            '/' => shown.push_str("%2F"),
+            '\0' => shown.push_str("%00"),
+            c => shown.push(c),
+        }
+    }
+    Some(shown)
+}
+
+/// What a name under `tags/` says: each `%` and two hex digits the byte
+/// they stand for, as [`shown`] writes them, or any other. None if a `%`
+/// isn't followed by two, or what's said isn't UTF-8.
+pub fn unshown(name: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(name.len());
+    let mut rest = name.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let hex = std::str::from_utf8(rest.get(..2)?).ok()?;
+        bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        rest = rest.get(2..)?;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Whether a name under `tags/` is there: a tag some block has, a tag's
 /// CID, or a query, whether or not anything matches it.
 pub fn is_there(catalog: &Catalog, name: &str) -> Result<bool> {
