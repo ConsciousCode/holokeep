@@ -21,10 +21,14 @@ says what it would do unless given `--apply`, which tags with `hk tag add`,
 a tag at a time.
 
 Sniffing reads the first 64 KiB of each file through the mount, fetching
-what this machine doesn't hold; `--no-mime` tags by name alone.
+what this machine doesn't hold, which takes a second or so each: `--jobs`
+files at once. `--no-mime` tags by name alone. With `--apply`, the `ext:`
+tags are given once the walk's done, and `mime:` tags as each batch is
+sniffed, so a run that's stopped keeps what it did, and the next skips it.
 """
 
 import argparse
+import concurrent.futures
 import errno
 import os
 import subprocess
@@ -40,7 +44,7 @@ VIEWS = {"cid", "anchors", "tags", "machines"}
 # As `WRAPPERS` in src/tags.rs: what wraps a file of another
 WRAPPERS = {"gz", "bz2", "xz", "zst", "lz4", "lz", "lzma", "z", "bak", "orig", "old"}
 SNIFFED = 64 * 1024
-BATCH = 256
+BATCH = 8
 
 
 def extension_of(name: str):
@@ -141,56 +145,79 @@ def sniff(paths: list[str]) -> list[str]:
     return said
 
 
+def report(counts: dict, wanted: dict) -> None:
+    for what, many in sorted(counts.items()):
+        print(f"{many}\t{what}")
+    for tag, cids in sorted(wanted.items(), key=lambda item: -len(item[1])):
+        print(f"{len(cids)}\t{tag}")
+
+
+def give(hk: str, wanted: dict) -> int:
+    """Tag each CID with its tags, a tag at a time; how many failed."""
+    failed = 0
+    for tag, cids in sorted(wanted.items()):
+        cids = sorted(cids)
+        for start in range(0, len(cids), 1000):
+            done = subprocess.run([hk, "tag", "add", tag, *cids[start:start + 1000]], stdout=subprocess.DEVNULL)
+            if done.returncode != 0:
+                print(f"tagging {tag} failed ({done.returncode})", file=sys.stderr)
+                failed += 1
+    return failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Tag what's already in the soup as `hk add` tags what it adds.")
     parser.add_argument("top", nargs="?", default=str(Path.home() / "soup"), help="where to start (the soup, mounted)")
     parser.add_argument("--apply", action="store_true", help="tag; otherwise say what would be")
     parser.add_argument("--no-mime", action="store_true", help="tag by name alone, reading nothing")
+    parser.add_argument("--jobs", type=int, default=16, help="files sniffed at once, each perhaps fetched (default 16)")
     parser.add_argument("--hk", default=str(Path.home() / ".cargo/bin/hk"))
     args = parser.parse_args()
 
     counts = defaultdict(int)
-    wanted = defaultdict(set)  # tag -> CIDs
+    by_name = defaultdict(set)  # tag -> CIDs
     sniffing = {}  # CID -> (a path of it, the tags it has)
     for path, cid, has in walk(os.path.realpath(args.top), counts):
         for tag in extensions(os.path.basename(path)):
             if tag not in has:
-                wanted[tag].add(cid)
+                by_name[tag].add(cid)
         if not args.no_mime and cid not in sniffing:
             sniffing[cid] = (path, has)
+    report(counts, by_name)
+    print(f"{sum(map(len, by_name.values()))} ext: tags for {len(by_name)} names", flush=True)
+    failed = give(args.hk, by_name) if args.apply else 0
 
-    sniffed = list(sniffing.items())
-    for start in range(0, len(sniffed), BATCH):
-        batch = sniffed[start:start + BATCH]
-        try:
-            said = sniff([path for _, (path, _) in batch])
-        except (subprocess.CalledProcessError, RuntimeError) as e:
-            print(f"sniffing {batch[0][1][0]} and on: {e}", file=sys.stderr)
-            counts["unsniffed"] += len(batch)
-            continue
-        for (cid, (_, has)), what in zip(batch, said):
-            for tag in mimes(what):
-                if tag not in has:
-                    wanted[tag].add(cid)
-        if start and start % (BATCH * 40) == 0:
-            print(f"{start} of {len(sniffed)} sniffed…", file=sys.stderr)
+    # Each batch is tagged as it's sniffed, so what's stopped keeps what's done
+    by_kind = defaultdict(set)
+    batches = [list(sniffing.items())[start:start + BATCH] for start in range(0, len(sniffing), BATCH)]
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        sniffs = {pool.submit(sniff, [path for _, (path, _) in batch]): batch for batch in batches}
+        for sniffed in concurrent.futures.as_completed(sniffs):
+            batch = sniffs[sniffed]
+            done += len(batch)
+            try:
+                said = sniffed.result()
+            except (subprocess.CalledProcessError, RuntimeError) as e:
+                print(f"sniffing {batch[0][1][0]} and on: {e}", file=sys.stderr)
+                counts["unsniffed"] += len(batch)
+                continue
+            found = defaultdict(set)
+            for (cid, (_, has)), what in zip(batch, said):
+                for tag in mimes(what):
+                    if tag not in has:
+                        found[tag].add(cid)
+            for tag, cids in found.items():
+                by_kind[tag] |= cids
+            if args.apply:
+                failed += give(args.hk, found)
+            print(f"{done} of {len(sniffing)} sniffed", file=sys.stderr, flush=True)
 
-    for what, many in sorted(counts.items()):
-        print(f"{many}\t{what}")
-    for tag, cids in sorted(wanted.items(), key=lambda item: -len(item[1])):
-        print(f"{len(cids)}\t{tag}")
+    if not args.no_mime:
+        report({}, by_kind)
+        print(f"{sum(map(len, by_kind.values()))} mime: tags for {len(by_kind)} kinds")
     if not args.apply:
-        print(f"{sum(map(len, wanted.values()))} tags for {len(wanted)} names to give; --apply to give them")
-        return 0
-
-    failed = 0
-    for tag, cids in sorted(wanted.items()):
-        cids = sorted(cids)
-        for start in range(0, len(cids), 1000):
-            done = subprocess.run([args.hk, "tag", "add", tag, *cids[start:start + 1000]], stdout=subprocess.DEVNULL)
-            if done.returncode != 0:
-                print(f"tagging {tag} failed ({done.returncode})", file=sys.stderr)
-                failed += 1
+        print("--apply to give them")
     return 1 if failed else 0
 
 

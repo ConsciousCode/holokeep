@@ -81,7 +81,10 @@ JSON or SVG. A MIME type is a best guess for finding things by, not the one thin
 file is. What `file` doesn't recognize (`application/octet-stream`) and empty files get
 none. Under `tags/` these show as `mime:image%2Fpng` (see [[Mount#Tags and queries]]).
 It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone
-and reads nothing.
+and reads nothing. Sniffing fetches whatever this machine doesn't hold, a second or more
+a file, so it reads `--jobs` files at once (16 by default). With `--apply` the `ext:`
+tags are given as soon as the walk is done, and `mime:` tags batch by batch, so a run
+that's stopped keeps what it did and the next one skips it.
 
 ## In place: `--nocopy`
 
