@@ -52,9 +52,13 @@ fn flat(what: &str) -> String {
     what.replace(['\t', '\n'], " ")
 }
 
-/// A task underway, until it's dropped.
+/// How long a task may take before it's logged, with how long it took,
+/// as what may be keeping what's waiting on it waiting.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A task underway, until it's dropped: its id, and when it started.
 #[must_use = "a task's underway only while this is held"]
-pub struct Doing(u64);
+pub struct Doing(u64, std::time::Instant);
 
 /// Say a task's underway, until what's returned is dropped.
 pub fn now(what: impl AsRef<str>) -> Doing {
@@ -65,14 +69,21 @@ pub fn now(what: impl AsRef<str>) -> Doing {
     said.doing.insert(id, (now_ms(), what));
     said.changed = true;
     drop(said);
-    Doing(id)
+    Doing(id, std::time::Instant::now())
 }
 
 impl Drop for Doing {
     fn drop(&mut self) {
         let mut said = said();
-        said.doing.remove(&self.0);
+        let done = said.doing.remove(&self.0);
         said.changed = true;
+        drop(said);
+        let took = self.1.elapsed();
+        if took >= SLOW
+            && let Some((_, what)) = done
+        {
+            eprintln!("{what} took {} ms", took.as_millis());
+        }
     }
 }
 

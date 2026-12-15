@@ -185,6 +185,9 @@ pub fn refuse(want: &Want) -> Blocks {
     Blocks { missing: want.want.clone(), ..Blocks::default() }
 }
 
+/// How long a member may take to answer a want before that's logged.
+const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// A block being wanted: its CID, and how many members have been asked.
 type Wanted = (Link, usize);
 
@@ -199,6 +202,8 @@ pub struct Fetch {
     wanted: Batch,
     /// Wants sent, and what each asked for.
     inflight: HashMap<OutboundRequestId, Batch>,
+    /// When each want was sent, to say which members are slow to answer.
+    sent_at: HashMap<OutboundRequestId, std::time::Instant>,
     seen: HashSet<Vec<u8>>,
     fetched: usize,
     missing: Vec<Link>,
@@ -222,7 +227,7 @@ impl Fetch {
     }
 
     fn of(queue: Vec<Link>, deep: bool) -> Self {
-        Self { queue, wanted: BTreeMap::new(), inflight: HashMap::new(), seen: HashSet::new(), fetched: 0, missing: Vec::new(), deep, roots: true }
+        Self { queue, wanted: BTreeMap::new(), inflight: HashMap::new(), sent_at: HashMap::new(), seen: HashSet::new(), fetched: 0, missing: Vec::new(), deep, roots: true }
     }
 
     /// Look at what's queued here, then say what to ask of whom: batches
@@ -287,6 +292,7 @@ impl Fetch {
 
     pub fn sent(&mut self, request: OutboundRequestId, batch: Batch) {
         self.inflight.insert(request, batch);
+        self.sent_at.insert(request, std::time::Instant::now());
     }
 
     pub fn asked(&self, request: OutboundRequestId) -> bool {
@@ -300,6 +306,11 @@ impl Fetch {
         let Some(mut asked) = self.inflight.remove(&request) else {
             return Ok(());
         };
+        if let Some(sent) = self.sent_at.remove(&request)
+            && sent.elapsed() >= SLOW_ANSWER
+        {
+            eprintln!("{peer} took {} ms to answer a want of {} blocks, {} found", sent.elapsed().as_millis(), asked.len(), answer.found.len());
+        }
         let mut copies = answer.copies.into_iter();
         let mut failed = None;
         let said = Self::keep_said(catalog, &asked, answer.said).unwrap_or_else(|e| {
@@ -394,6 +405,9 @@ impl Fetch {
 
     /// A want which got no answer: ask the next member.
     pub fn failed(&mut self, request: OutboundRequestId) {
+        if let Some(sent) = self.sent_at.remove(&request) {
+            eprintln!("a want went unanswered after {} ms", sent.elapsed().as_millis());
+        }
         for (key, (link, tried)) in self.inflight.remove(&request).unwrap_or_default() {
             self.wanted.insert(key, (link, tried.saturating_add(1)));
         }

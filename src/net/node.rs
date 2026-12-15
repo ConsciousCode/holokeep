@@ -519,6 +519,45 @@ pub struct Node {
     noticed: i64,
 }
 
+/// How long handling one event may hold the node, answering nothing else,
+/// before it's logged.
+const SLOW_EVENT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What an event is, to say what held the node: its protocol, and whether
+/// it was asked of this node or answered to it.
+fn event_kind(event: &SwarmEvent<BehaviourEvent>) -> String {
+    const fn way<Req, Resp>(event: &request_response::Event<Req, Resp>) -> &'static str {
+        match event {
+            request_response::Event::Message { message: request_response::Message::Request { .. }, .. } => "asked",
+            request_response::Event::Message { message: request_response::Message::Response { .. }, .. } => "answered",
+            _ => "failed or sent",
+        }
+    }
+    let SwarmEvent::Behaviour(event) = event else {
+        return "a connection's event".to_owned();
+    };
+    let (protocol, way) = match event {
+        BehaviourEvent::Members(event) => ("members", way(event)),
+        BehaviourEvent::Blocks(event) => ("blocks", way(event)),
+        BehaviourEvent::Adverts(event) => ("adverts", way(event)),
+        BehaviourEvent::Push(event) => ("push", way(event)),
+        BehaviourEvent::Notices(event) => ("notices", way(event)),
+        BehaviourEvent::Trim(event) => ("trim", way(event)),
+        BehaviourEvent::Dropped(event) => ("dropped", way(event)),
+        BehaviourEvent::Condemn(event) => ("condemn", way(event)),
+        BehaviourEvent::Hosts(event) => ("hosts", way(event)),
+        BehaviourEvent::Grants(event) => ("grants", way(event)),
+        BehaviourEvent::Asks(event) => ("asks", way(event)),
+        BehaviourEvent::Clock(event) => ("clock", way(event)),
+        BehaviourEvent::Serve(event) => ("serve", way(event)),
+        BehaviourEvent::Through(event) => ("through", way(event)),
+        BehaviourEvent::Kad(_) => ("kad", ""),
+        BehaviourEvent::Identify(_) => ("identify", ""),
+        _ => ("another behaviour", ""),
+    };
+    if way.is_empty() { format!("a {protocol} event") } else { format!("a {protocol} want {way}") }
+}
+
 impl Node {
     /// A node over TCP, finding members on the LAN by mDNS, and reaching
     /// them through relays where it can't otherwise; or a client's, with
@@ -2945,7 +2984,12 @@ impl Node {
             let Some(event) = event else {
                 return Err(Error::Invalid("the swarm stopped".into()));
             };
-            match self.handle(event) {
+            let (kind, started) = (event_kind(&event), std::time::Instant::now());
+            let handled = self.handle(event);
+            if started.elapsed() >= SLOW_EVENT {
+                eprintln!("{kind} held the node {} ms", started.elapsed().as_millis());
+            }
+            match handled {
                 Ok(Some(event)) => return Ok(event),
                 Ok(None) => {},
                 // What it was for is asked again, by this node on its next
