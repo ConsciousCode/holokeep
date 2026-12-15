@@ -228,7 +228,13 @@ fn a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps() {
     assert_eq!(ext("notes.gz"), ["ext:.gz"], "wrapping nothing said");
     assert_eq!(ext(".config.gz"), ["ext:.gz"], "a dot at the start is no extension");
     assert_eq!(ext("my file.tar-x.gz"), ["ext:.gz"]);
-    for none in ["README", ".bashrc", "trailing.", "notes.not an extension", "a.b-c", ""] {
+    // A version's numbers are passed over
+    assert_eq!(ext("libogg-3f4a1572.so.0.8.5"), ["ext:.so"]);
+    assert_eq!(ext("libfoo.so.1"), ["ext:.so"]);
+    assert_eq!(ext("archive.7z.001"), ["ext:.7z"]);
+    assert_eq!(ext("archive.tar.gz.1"), ["ext:.gz", "ext:.tar.gz"]);
+    assert_eq!(ext("syslog.1.gz"), ["ext:.gz", "ext:.1.gz"], "a wrapper's still a wrapper");
+    for none in ["README", ".bashrc", "trailing.", "notes.not an extension", "a.b-c", "", "backup.2024.12.01", "ls.1", "v1.2"] {
         assert!(ext(none).is_empty(), "{none}");
     }
 }

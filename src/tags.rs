@@ -56,13 +56,22 @@ pub fn members(catalog: &Catalog, name: &str) -> Result<Vec<Link>> {
 /// If that's one that wraps another, as a compressor's or a backup's
 /// does, the two together too, as `ext:.tar.gz` with `ext:.gz`.
 ///
+/// A version's numbers aren't an extension: they're passed over for the
+/// one before them, so `libogg.so.0.8.5` gets `ext:.so`.
+///
 /// None if the name has no extension: no `.` but at its start, or letters
-/// and digits not all that's after the last.
+/// and digits not all that's after the last, or only numbers.
 pub fn extensions(name: &std::ffi::OsStr) -> Vec<String> {
     let Some(name) = name.to_str() else {
         return Vec::new();
     };
-    let Some((stem, last)) = extension_of(name) else {
+    let mut found = extension_of(name);
+    while let Some((stem, last)) = found
+        && last.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        found = extension_of(stem);
+    }
+    let Some((stem, last)) = found else {
         return Vec::new();
     };
     let last = last.to_ascii_lowercase();

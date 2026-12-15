@@ -28,6 +28,7 @@ sniffed, so a run that's stopped keeps what it did, and the next skips it.
 """
 
 import argparse
+import re
 import concurrent.futures
 import errno
 import os
@@ -44,6 +45,8 @@ VIEWS = {"cid", "anchors", "tags", "machines"}
 # As `WRAPPERS` in src/tags.rs: what wraps a file of another
 WRAPPERS = {"gz", "bz2", "xz", "zst", "lz4", "lz", "lzma", "z", "bak", "orig", "old"}
 SNIFFED = 64 * 1024
+# What an older rule tagged a version's last number as
+VERSION = re.compile(r"ext:\.[0-9]+")
 BATCH = 8
 
 
@@ -61,6 +64,9 @@ def extension_of(name: str):
 def extensions(name: str) -> list[str]:
     """A name's `ext:` tags, as `holokeep::tags::extensions` gives them."""
     found = extension_of(name)
+    # A version's numbers aren't an extension: `libogg.so.0.8.5` is a `.so`
+    while found is not None and found[1].isdigit():
+        found = extension_of(found[0])
     if found is None:
         return []
     stem, last = found
@@ -152,15 +158,16 @@ def report(counts: dict, wanted: dict) -> None:
         print(f"{len(cids)}\t{tag}")
 
 
-def give(hk: str, wanted: dict) -> int:
-    """Tag each CID with its tags, a tag at a time; how many failed."""
+def give(hk: str, wanted: dict, how: str = "add") -> int:
+    """Tag each CID with its tags, a tag at a time, or untag (`rm`); how
+    many failed."""
     failed = 0
     for tag, cids in sorted(wanted.items()):
         cids = sorted(cids)
         for start in range(0, len(cids), 1000):
-            done = subprocess.run([hk, "tag", "add", tag, *cids[start:start + 1000]], stdout=subprocess.DEVNULL)
+            done = subprocess.run([hk, "tag", how, tag, *cids[start:start + 1000]], stdout=subprocess.DEVNULL)
             if done.returncode != 0:
-                print(f"tagging {tag} failed ({done.returncode})", file=sys.stderr)
+                print(f"{how} of {tag} failed ({done.returncode})", file=sys.stderr)
                 failed += 1
     return failed
 
@@ -170,22 +177,33 @@ def main() -> int:
     parser.add_argument("top", nargs="?", default=str(Path.home() / "soup"), help="where to start (the soup, mounted)")
     parser.add_argument("--apply", action="store_true", help="tag; otherwise say what would be")
     parser.add_argument("--no-mime", action="store_true", help="tag by name alone, reading nothing")
+    parser.add_argument("--fix-versions", action="store_true", help="untag what an older rule tagged by a version's last number, as `ext:.1` for `libfoo.so.1`")
     parser.add_argument("--jobs", type=int, default=16, help="files sniffed at once, each perhaps fetched (default 16)")
     parser.add_argument("--hk", default=str(Path.home() / ".cargo/bin/hk"))
     args = parser.parse_args()
 
     counts = defaultdict(int)
     by_name = defaultdict(set)  # tag -> CIDs
+    by_version = defaultdict(set)  # `ext:.<digits>` -> CIDs, to untag
     sniffing = {}  # CID -> (a path of it, the tags it has)
     for path, cid, has in walk(os.path.realpath(args.top), counts):
         for tag in extensions(os.path.basename(path)):
             if tag not in has:
                 by_name[tag].add(cid)
+        if args.fix_versions:
+            for tag in has:
+                if VERSION.fullmatch(tag):
+                    by_version[tag].add(cid)
         if not args.no_mime and cid not in sniffing:
             sniffing[cid] = (path, has)
     report(counts, by_name)
     print(f"{sum(map(len, by_name.values()))} ext: tags for {len(by_name)} names", flush=True)
     failed = give(args.hk, by_name) if args.apply else 0
+    if args.fix_versions:
+        report({}, by_version)
+        print(f"{sum(map(len, by_version.values()))} ext: tags of a version's number to take off", flush=True)
+        if args.apply:
+            failed += give(args.hk, by_version, "rm")
 
     # Each batch is tagged as it's sniffed, so what's stopped keeps what's done
     by_kind = defaultdict(set)

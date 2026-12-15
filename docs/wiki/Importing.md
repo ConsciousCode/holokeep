@@ -66,7 +66,11 @@ two together are a tag too: `backup.tar.gz` gets both `ext:.gz` and `ext:.tar.gz
 keeps a hint of what the bytes are, for queries like `tags/ext:.iso,-@played/` (see
 [[Mount#Tags and queries]]). A name with no extension, one whose only `.` is at its
 start (`.bashrc`), or one with anything but letters and digits after its last `.` gets
-no tag. Each file gets a claim of its own, as `hk tag add` makes, so `hk tag rm`
+no tag. A version's numbers aren't an extension, so they're passed over for the one
+before them: `libogg.so.0.8.5` and `libfoo.so.1` get `ext:.so`, `archive.7z.001` gets
+`ext:.7z`, and a name of nothing but numbers (`backup.2024.12.01`) gets none. A wrapper
+still counts as one: `syslog.1.gz` gets `ext:.gz` and `ext:.1.gz` (since 0.8.31; before,
+`libfoo.so.1` got `ext:.1`). Each file gets a claim of its own, as `hk tag add` makes, so `hk tag rm`
 removes one without touching the rest.
 
 Only `hk add` does this. Files written through the mount (with `cp`, `mv` or an editor)
@@ -81,7 +85,8 @@ JSON or SVG. A MIME type is a best guess for finding things by, not the one thin
 file is. What `file` doesn't recognize (`application/octet-stream`) and empty files get
 none. Under `tags/` these show as `mime:image%2Fpng` (see [[Mount#Tags and queries]]).
 It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone
-and reads nothing. Sniffing fetches whatever this machine doesn't hold, a second or more
+and reads nothing. `--fix-versions` also takes off the `ext:.1`-style tags the older
+rule gave a version's last number. Sniffing fetches whatever this machine doesn't hold, a second or more
 a file, so it reads `--jobs` files at once (16 by default). With `--apply` the `ext:`
 tags are given as soon as the walk is done, and `mime:` tags batch by batch, so a run
 that's stopped keeps what it did and the next one skips it.
