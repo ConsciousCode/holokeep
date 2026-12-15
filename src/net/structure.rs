@@ -15,7 +15,10 @@
 //!   new one hears of everything. A cursor moves on only once the member's
 //!   answered.
 //! - A block sent to a member, as a copy or fetched, takes the structure
-//!   linking to it along, noticed to that member.
+//!   linking to it along, noticed to that member, each with only what it
+//!   links to among what the member took and the rest of the notice: a
+//!   signature over a whole import's claims links to hundreds of
+//!   thousands, and the member would want it for any one.
 //!
 //! Either way it's one hop: structure linking to what a member holds, not
 //! what links to that in turn.
@@ -31,7 +34,7 @@ use crate::block::Block;
 use crate::cid::{BaseCid, Cid, CidRef};
 use crate::model::Link;
 use crate::multihash::Multihash;
-use crate::store::{BlockIndex, Catalog, Db, RefIndex};
+use crate::store::{BlockIndex, Catalog, Db, Key, RefIndex};
 
 use super::durability::Push;
 use super::mesh::Result;
@@ -143,33 +146,75 @@ pub fn notices(catalog: &Catalog, structure: &[Link]) -> Result<Vec<Notice>> {
     Ok(notices)
 }
 
+/// Notices of the structure `backrefs_via` found, in batches.
+///
+/// Each block goes with what it was found by as all it links to: a
+/// claim's backrefs are only to its targets, so for a signature that's
+/// what it signs. The blocks aren't read: a signature can sign hundreds
+/// of thousands of claims.
+pub fn notices_via(catalog: &Catalog, structure: &[Via]) -> Result<Vec<Notice>> {
+    let mut notices = Vec::new();
+    let mut notice = Notice::default();
+    for (cid, via) in structure {
+        let kind = match crate::claim::dissolved(cid) {
+            Some(claim) => Some(claim.kind().to_owned()),
+            None => catalog.claims().map(|claims| claims.kind(cid.multihash())).transpose()?.flatten(),
+        };
+        if via.is_empty() {
+            continue;
+        }
+        if kind.as_deref() == Some("public") {
+            notice.everyone.push(ByteBuf::from(cid.to_bytes()));
+        }
+        notice.blocks.push((ByteBuf::from(cid.to_bytes()), via.iter().map(|key| ByteBuf::from(key.to_bytes())).collect()));
+        if notice.blocks.len() >= BATCH {
+            notices.push(std::mem::take(&mut notice));
+        }
+    }
+    if !notice.is_empty() {
+        notices.push(notice);
+    }
+    Ok(notices)
+}
+
 /// The structure here linking to any of these blocks, with the claims
 /// about any claims among it, however deep.
 ///
 /// A claim goes with its signatures and its tombs, and theirs, since
 /// without them it's not what it says.
 pub fn backrefs<'a>(catalog: &Catalog, keys: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Link>> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut structure = Vec::new();
+    Ok(backrefs_via(catalog, keys)?.into_iter().map(|(cid, _)| cid).collect())
+}
+
+/// A block of structure, with the multihashes it was found by.
+pub type Via = (Link, Vec<Multihash<Vec<u8>>>);
+
+/// The structure `backrefs` finds, each with the multihashes among the
+/// keys and the rest of it that it was found by.
+pub fn backrefs_via<'a>(catalog: &Catalog, keys: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Via>> {
+    // Each source met, with where it is in `structure`, if it's there
+    let mut met: std::collections::BTreeMap<Vec<u8>, Option<usize>> = std::collections::BTreeMap::new();
+    let mut structure: Vec<Via> = Vec::new();
     let mut pending: Vec<Multihash<Vec<u8>>> = keys.into_iter().filter_map(|key| Multihash::decode(key).ok()).collect();
     let mut first = true;
     while !pending.is_empty() {
         let mut claims = Vec::new();
         for key in pending {
             for source in catalog.backrefs(key.as_ref())? {
-                if !seen.insert(source.to_bytes()) {
-                    continue;
-                }
-                if let Some(cid) = catalog.cid_of(source.as_ref())?
-                    && catalog.holds(&cid)?
-                    && catalog.visible(cid.multihash())?
-                {
-                    if is_claim(catalog, &cid)? {
-                        claims.push(Multihash::<Vec<u8>>::decode(&cid.multihash().to_bytes()).map_err(|e| super::mesh::Error::Invalid(format!("{e:?}")))?);
-                    } else if !first {
-                        continue;
-                    }
-                    structure.push(cid);
+                let bytes = source.to_bytes();
+                let at = if let Some(at) = met.get(&bytes) {
+                    *at
+                } else {
+                    let at = linking(catalog, source.as_ref(), first)?.map(|(cid, claim)| {
+                        claims.extend(claim);
+                        structure.push((cid, Vec::new()));
+                        structure.len().saturating_sub(1)
+                    });
+                    met.insert(bytes, at);
+                    at
+                };
+                if let Some((_, via)) = at.and_then(|at| structure.get_mut(at)) {
+                    via.push(key.clone());
                 }
             }
         }
@@ -177,6 +222,26 @@ pub fn backrefs<'a>(catalog: &Catalog, keys: impl IntoIterator<Item = &'a [u8]>)
         first = false;
     }
     Ok(structure)
+}
+
+/// A block of structure, with its multihash if it's a claim.
+type Linking = (Link, Option<Multihash<Vec<u8>>>);
+
+/// A block linking to what `backrefs` is walking from, if it's held here,
+/// to be seen, and structure the walk takes, with its multihash to walk
+/// from next if it's a claim: past the first step, only claims are.
+fn linking(catalog: &Catalog, source: Key<'_>, first: bool) -> Result<Option<Linking>> {
+    let Some(cid) = catalog.cid_of(source)? else {
+        return Ok(None);
+    };
+    if !catalog.holds(&cid)? || !catalog.visible(cid.multihash())? {
+        return Ok(None);
+    }
+    if !is_claim(catalog, &cid)? {
+        return Ok(first.then_some((cid, None)));
+    }
+    let key = Multihash::<Vec<u8>>::decode(&cid.multihash().to_bytes()).map_err(|e| super::mesh::Error::Invalid(format!("{e:?}")))?;
+    Ok(Some((cid, Some(key))))
 }
 
 /// Whether a block here is a claim.
@@ -384,5 +449,32 @@ mod tests {
         let noticed = notices(&ours, std::slice::from_ref(&committed)).expect("notices");
         let wanted: Vec<Vec<u8>> = noticed.iter().flat_map(|notice| answer(&theirs, notice).expect("answer").want).map(|cid| cid.to_vec()).collect();
         assert_eq!(wanted, vec![committed.to_bytes()]);
+    }
+
+    /// What links to what a member took is noticed with only that among
+    /// what it links to: a signature over many tags isn't read and sent
+    /// whole for one, yet the member still wants the tag and the
+    /// signature both.
+    #[test]
+    fn whats_noticed_of_what_was_taken_links_only_to_that() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut ours, theirs) = (Catalog::open_repo(&dir.path().join("ours")).expect("open"), Catalog::open_repo(&dir.path().join("theirs")).expect("open"));
+        ours.batch(|repo| repo.found_user(b"pass", crate::keys::Cost::NONE)).expect("found");
+        let blocks: Vec<Block> = [&b"taken"[..], b"not taken", b"a tag"].iter().map(|data| Block::hash(crate::cid::Cidv1Spec::default(), (*data).into())).collect();
+        for block in &blocks {
+            ours.put_block(block, crate::cid::CidVersion::V1).expect("put");
+        }
+        let [taken, other, tag] = [0, 1, 2].map(|i| crate::cid::AnyCid::V1(blocks.get(i).expect("block").cid().clone()));
+        theirs.put_block(blocks.first().expect("taken"), crate::cid::CidVersion::V1).expect("put");
+        let (tagged, also) = ours.batch(|repo| Ok::<_, crate::store::Error>((repo.tag(&taken, &tag)?, repo.tag(&other, &tag)?))).expect("tag");
+        let linking = backrefs_via(&ours, [taken.multihash().to_bytes().as_slice()]).expect("backrefs");
+        let found: Vec<&Link> = linking.iter().map(|(cid, _)| cid).collect();
+        assert!(found.contains(&&tagged) && !found.contains(&&also), "the tag on what was taken, not the other");
+        let noticed = notices_via(&ours, &linking).expect("notices");
+        let also = ByteBuf::from(also.multihash().to_bytes());
+        assert!(!noticed.iter().flat_map(|notice| &notice.blocks).flat_map(|(_, targets)| targets).any(|target| *target == also), "the signature, with only the tag it's found by");
+        let wanted: Vec<Vec<u8>> = noticed.iter().flat_map(|notice| answer(&theirs, notice).expect("answer").want).map(|cid| cid.to_vec()).collect();
+        assert_eq!(wanted.len(), 2, "the tag and its signature");
+        assert!(wanted.contains(&tagged.to_bytes()));
     }
 }

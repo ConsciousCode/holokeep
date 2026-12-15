@@ -4,8 +4,8 @@ description: "fetching a 2 KB file from a member on the LAN took 1-50 s: each bl
 kind: lesson
 date: 2026-12-14
 status: current
-guard: unit test whats_served_is_noticed_together_a_moment_after; the slow-event logs of 0.8.29
-modified: 2026-12-14
+guard: unit tests whats_served_is_noticed_together_a_moment_after and whats_noticed_of_what_was_taken_links_only_to_that; the slow-event logs of 0.8.29
+modified: 2026-12-15
 metadata:
   type: feedback
 ---
@@ -29,10 +29,24 @@ read wrong (it was blocks fetched before I looked, so they looked
 held), and theseus's disk writes (they were a mount committing for 3.5
 minutes after a restart, real but separate).
 
+Batching only halved it. A day on, with 0.8.31 out, theseus still took
+2.8 s (median) to answer a want and spent a third of its loop busy;
+each noticing batch cost 1.2 s even on ender's SSD. Timing each call
+again on the copy: checking whether a block was a claim took 17 ms
+(`ClaimStore::has` rebuilt the claim from its rows), and reading claims
+to notice them 39 ms, as they averaged 2.8 MB. Those were signatures:
+one signature signs everything a batch claimed, up to 231,744 claims
+for one import, so every file's tag led to it, and each notice read it
+whole and sent every claim it signs for the member to check. Now `has`
+asks for the row, and what's noticed of what a member took goes with
+only what it was found by as what it links to, unread (0.8.32): 0.6 ms
+a block, 450-byte notices.
+
 **Why:** work proportional to what links to a block, done per block in
 a single-threaded loop, multiplies by fan-in and stalls everything else.
 
 **How to apply:** anything the loop does per request should be O(the
 request). Work that only needs to happen eventually goes in a batch,
 deduplicated, off the answer's path. Check a block's state before
-fetching it to look, not after.
+fetching it to look, not after. And look at the sizes, not only the
+counts: one block in the walk was a hundred thousand links wide.

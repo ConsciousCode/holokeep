@@ -785,6 +785,37 @@ fn a_big_import_lets_others_write_as_it_goes() {
     assert_eq!(std::fs::read(out.join("big3")).expect("big"), vec![3u8; 2_000_000]);
 }
 
+/// A batch that breathes counts from when it has the lock, not from when
+/// it asked: one kept for once as it's added, waiting a second on the
+/// node's writing, would otherwise breathe at once, letting the block be
+/// seen, and copied as the mesh's copies say, before its keep.
+#[test]
+fn a_breathing_batch_counts_from_when_it_has_the_lock() {
+    let scratch = Scratch::new("breathing-waits");
+    let repo = scratch.path().join("repo");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let other = Catalog::open_repo(&repo).expect("other");
+    let (held, holding) = std::sync::mpsc::channel();
+    let db = repo.join("blocks.db");
+    let writer = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(db).expect("open");
+        conn.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        held.send(()).expect("send");
+        std::thread::sleep(std::time::Duration::from_millis(1300));
+        conn.execute_batch("COMMIT").expect("commit");
+    });
+    holding.recv().expect("held");
+    let kept = raw(b"kept once");
+    catalog.batch_breathing_every(std::time::Duration::from_secs(1), |catalog| {
+        BlockSink::put(catalog, kept.clone())?;
+        catalog.breathe()?;
+        assert!(!other.has(kept.cid().multihash())?, "not seen till what's with it is");
+        Ok::<_, Error>(())
+    }).expect("batch");
+    writer.join().expect("writer");
+    assert!(other.has(kept.cid().multihash()).expect("has"));
+}
+
 /// A failed import leaves what it's committed, every block of it readable.
 #[test]
 fn a_big_import_that_fails_leaves_only_what_can_be_read() {

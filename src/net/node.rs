@@ -1508,8 +1508,8 @@ impl Node {
         for ((peer, uid), keys) in std::mem::take(&mut self.to_notice).keys {
             let local = self.local(uid)?;
             let notices = self.catalog.viewing(local.uid, |catalog| {
-                let linking = structure::backrefs(catalog, keys.iter().map(Vec::as_slice))?;
-                structure::notices(catalog, &linking)
+                let linking = structure::backrefs_via(catalog, keys.iter().map(Vec::as_slice))?;
+                structure::notices_via(catalog, &linking)
             })??;
             for notice in notices {
                 let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));

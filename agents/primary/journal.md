@@ -401,3 +401,29 @@ what's missing is saying which volume suits what. Not designed yet.
 `lost` flaked once in seven runs: two makes good a report it hears of
 by announce, which can land before the scan's check. That's the
 scenario asserting what a unit test already says deterministically.
+
+## 2026-12-15, the signature behind every tag
+
+Batching the noticing only halved the wait, and I'd half expected that.
+I timed every call again on the copy, and the culprit showed itself in
+one run. "Is this a claim?" rebuilt the whole claim from its rows,
+17 ms each. Reading claims to notice them took 39 ms a block, at 2.8 MB
+apiece: those were signatures. One signature signs everything a batch
+claimed, 231,744 claims for one import. So every file's tag led there,
+and each notice sent all of it to a member to check. The lesson I keep
+relearning is to look at sizes as well as counts. Now it's 0.6 ms a
+block, and a notice is 450 bytes.
+
+`lost` flaked again, at two new steps. In one, three held a copy of a
+block kept once. In the other, one couldn't read what it had just
+fetched, maybe because its own trim let go of it as two held one. A
+scenario that only passes if the balance and make-good hold their
+breath is a test of luck. The old build passed 12 of 12 where mine
+had failed 3 of 17, so I didn't get to shrug. Reading `hk add` found
+it: a breathing import started its clock before it had the lock, so
+after waiting a second on the node it committed the block before the
+keep, and the audit copied it out. With the clock started at the lock,
+12 of 12. On the way I "fixed" a signature-chain notice that can't
+happen, since claims' backrefs are only their targets, and took it out
+again. The other flake, one not seeing what it just fetched, I couldn't
+pin; it's in the lesson as open.

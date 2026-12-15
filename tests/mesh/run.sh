@@ -458,7 +458,9 @@ scenario_lost() {
     sh_on one 'echo "changed too" > /tmp/too'
     wait_for "one to notice it changed too" sh_on one "! hk block get $too"
     # Asked as the node may yet be noticing, as a day's wait would never be
+    on_fail='for n in two three; do podman container exists "$run-$n" || continue; echo "--- $n holds $too?"; on $n hk block where "$too"; on $n hk lost ls; done; echo "--- one peers"; on one hk node peers | cut -c1-120; echo "--- one, lost"; on one hk lost ls; on one grep -E "lost|asking" /tmp/node.log | tail -20'
     wait_for "one's node to report it" sh_on one "hk node scan-lost; hk lost ls | grep -q $too"
+    on_fail=
 
     # Two hasn't got it, so wasn't told. The same bytes made there end it:
     # asked again, two says it holds them, so the report's taken back. That

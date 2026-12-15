@@ -1866,6 +1866,15 @@ impl ClaimStore {
     }
 
     /// A precipitated claim, by its multihash.
+    /// What kind of claim a precipitated one is (`Claim::kind`), from its
+    /// row, without rebuilding it.
+    pub fn kind(&self, key: Key<'_>) -> Result<Option<String>> {
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(None);
+        };
+        Ok(self.db.conn().prepare_cached("SELECT kind FROM claims WHERE claim = ?1")?.query_row([id], |r| r.get(0)).optional()?)
+    }
+
     fn load(&self, key: Key<'_>) -> Result<Option<Claim>> {
         let Some(id) = self.db.lookup(key)? else {
             return Ok(None);
@@ -2903,8 +2912,13 @@ impl ClaimStore {
 
 impl BlockIndex for ClaimStore {
     /// Precipitated claims; dissolved ones aren't blocks, but their CIDs.
+    /// Found by its row, not rebuilt: a tag given to a thousand files is
+    /// a thousand rows to put back together.
     fn has(&self, key: Key<'_>) -> Result<bool> {
-        Ok(self.load(key)?.is_some())
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(false);
+        };
+        Ok(self.db.conn().prepare_cached("SELECT 1 FROM claims WHERE claim = ?1")?.exists([id])?)
     }
 
     fn keys(&self) -> Result<Vec<Multihash>> {

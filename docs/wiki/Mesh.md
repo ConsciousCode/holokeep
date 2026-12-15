@@ -616,6 +616,17 @@ written to the catalog, whether by the daemon or by another process such as the
 mount. It detects such writes because the catalog's latest generation number
 changes (see [[Storage]]).
 
+A block sent to a member, fetched or pushed as a copy, takes the
+structure linking to it along: the folder it's in, the claims about it,
+and the claims about those, such as their signatures. What's served to
+each member is gathered for 250 ms, then noticed to it once, so a
+folder read one file at a time is noticed once, not once per file. Each
+block in these notices is sent with only the blocks it was reached
+from, the ones the member just took, as what it links to; the blocks
+aren't read. A signature can sign every claim one import made, hundreds
+of thousands of them, and sending all of those for one file would make
+the member check each one (since 0.8.32).
+
 A member then asks for what it lacks that links to something it holds, or to
 something else it wants from the same notice. These rules stop that from
 spreading everything everywhere:

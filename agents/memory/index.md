@@ -118,7 +118,8 @@ become. Add a line to the right index for each new note.
 - [a-busy-start-undid-its-mount](lessons/a-busy-start-undid-its-mount.md): the daemon exited on a busy database while opening its node, killing the mount mid-commit, so each restart undid the last; guard `a_node_starting_waits_out_another_writer`
 - [sixteen-statements](lessons/sixteen-statements.md): rusqlite's statement cache held 16 of hk's ~400 statements, so busy paths compiled them afresh; guard `a_connection_keeps_its_statements_prepared`
 - [a-one-chunk-file-swapped-for-its-layout](lessons/a-one-chunk-file-swapped-for-its-layout.md): small files on another member read as EIO: fetching swapped the one-chunk leaf for its layout here; guards `a_one_chunk_files_leaf_is_fetched_though_its_layout_is_here`, `a_one_chunk_files_leaf_no_member_has_is_said_missing`
-- [a-folder-noticed-for-each-file](lessons/a-folder-noticed-for-each-file.md): a LAN fetch took seconds: each block served walked its folder and claims in the node's one loop, per file; guard `whats_served_is_noticed_together_a_moment_after`
+- [a-folder-noticed-for-each-file](lessons/a-folder-noticed-for-each-file.md): a LAN fetch took seconds: each block served walked its folder and claims in the node's one loop, per file, and read a signature over a whole import; guards `whats_served_is_noticed_together_a_moment_after`, `whats_noticed_of_what_was_taken_links_only_to_that`
+- [a-breath-before-the-keep](lessons/a-breath-before-the-keep.md): a block added with --copies 1 got copied out: an import's breath clock ran while it waited for the lock, so it committed the block before its keep; guard `a_breathing_batch_counts_from_when_it_has_the_lock`
 
 ## Episodes
 

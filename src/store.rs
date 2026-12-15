@@ -3512,6 +3512,12 @@ impl Catalog {
         for db in &dbs {
             db.begin()?;
         }
+        // A breath's due a while after the lock's had, not after it was
+        // asked for: waited for long, the first would come at once, before
+        // a block's keep, so it's weighed by the mesh's copies alone
+        if let Some((every, _)) = self.breathing.get() {
+            self.breathing.set(Some((every, std::time::Instant::now())));
+        }
         self.batching = self.batching.saturating_add(1);
         let mut result = f(self);
         self.batching = self.batching.saturating_sub(1);
