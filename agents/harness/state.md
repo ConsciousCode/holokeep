@@ -62,6 +62,17 @@ git and in the watch.
   no bad checksums. Navi's flow offloading turned out to be off already;
   it calmed overnight and the user shelved it (2026-12-11), saying odd
   topologies shouldn't cause trouble if the design is right.
+- **Fetch latency and tags** (0.8.27 to 0.8.31, 2026-12-14): work-directory
+  files say their `user.hk.cid`; `tags/` percent-encodes `/` `%` NUL
+  ([[tag-names-percent-encoded]]); `scripts/tag-backfill.py` (ext and mime,
+  resumable, `--fix-versions`); slow events logged (0.8.29); served blocks
+  noticed together, not per block ([[a-folder-noticed-for-each-file]]),
+  0.8.30; version numbers skipped in `ext:` (0.8.31). Left: re-measure LAN
+  fetches once deployed (aim: NFS-like); theseus's repo is on two 5400 rpm
+  laptop drives, an SSD at /data is free (user's call); a mount commit took
+  3.5 min after restart holding the write lock; tiered volumes (idea);
+  push answering ~0.5-1 s on theseus not yet looked at; `--fix-versions`
+  not yet run on ender.
 - **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
   is a directory's own versions (the root's at the top); `..` is lexical
   in `hk fs`; file versions show their set time (ctime always); every
