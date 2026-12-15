@@ -490,6 +490,9 @@ pub struct Node {
     client_addrs: BTreeMap<PeerId, Vec<Multiaddr>>,
     /// Events which happened outside `next`, for it to return first.
     ready: VecDeque<Event>,
+    /// What members sent or said that waits till no want for blocks does
+    /// (see `Turn`), in the order it came.
+    waiting: InTurn<SwarmEvent<BehaviourEvent>>,
     /// How far members' clocks are from this machine's, and when each
     /// ask for the time unanswered was made, by this machine's clock.
     clocks: Clocks,
@@ -540,6 +543,72 @@ struct ToNotice {
 const NOTICE_WAIT: Duration = Duration::from_millis(250);
 
 const SLOW_EVENT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// When an event's handled. Wants for blocks, and their answers, go
+/// ahead of the rest, so fetching a file from a member waits on no push,
+/// advert or trim it's busy taking in, only on what it's handling at
+/// that moment. Wants only read, and what comes on different protocols
+/// comes in no promised order anyway; but what a connection says of
+/// itself, as that it's made, comes before anything on it, so it's
+/// handled after everything waiting, and anything after it still waits.
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    /// A want for blocks, or an answer to one: at once.
+    Now,
+    /// A connection's own event: after what's waiting, then at once.
+    After,
+    /// The rest: once nothing else is ready.
+    Waits,
+}
+
+impl Turn {
+    const fn of(event: &SwarmEvent<BehaviourEvent>) -> Self {
+        match event {
+            SwarmEvent::Behaviour(BehaviourEvent::Blocks(_)) => Self::Now,
+            SwarmEvent::Behaviour(_) => Self::Waits,
+            _ => Self::After,
+        }
+    }
+}
+
+/// Events waiting their turn (see `Turn`).
+struct InTurn<E> {
+    waiting: VecDeque<E>,
+}
+
+impl<E> Default for InTurn<E> {
+    fn default() -> Self {
+        Self { waiting: VecDeque::new() }
+    }
+}
+
+impl<E> InTurn<E> {
+    /// An event that's come, and what's to be handled now for it, in
+    /// order: it alone, what was waiting then it, or nothing yet.
+    fn came(&mut self, event: E, turn: &Turn) -> Vec<E> {
+        match turn {
+            Turn::Now => vec![event],
+            Turn::After => {
+                let mut now: Vec<E> = self.waiting.drain(..).collect();
+                now.push(event);
+                now
+            },
+            Turn::Waits => {
+                self.waiting.push_back(event);
+                Vec::new()
+            },
+        }
+    }
+
+    /// What's waited longest, once nothing else is ready.
+    fn next(&mut self) -> Option<E> {
+        self.waiting.pop_front()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+}
 
 /// What an event is, to say what held the node: its protocol, and whether
 /// it was asked of this node or answered to it.
@@ -691,7 +760,7 @@ impl Node {
             client_of,
             member_ports: HashMap::new(),
             client_addrs: BTreeMap::new(),
-            ready: VecDeque::new(),
+            ready: VecDeque::new(), waiting: InTurn::default(),
             clocks: Clocks::default(),
             clocking: HashMap::new(),
             sessions: super::serve::Sessions::new(heard_from),
@@ -3001,12 +3070,11 @@ impl Node {
             }
             let (swarm, heard, through) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers);
             let noticing = self.to_notice.at;
+            let waiting = !self.waiting.is_empty();
+            // What's come in first, so wants for blocks go ahead of what's
+            // waiting (see `Turn`)
             let event = tokio::select! {
-                () = async { match noticing { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
-                    let _doing = crate::doing::now("noticing members of structure linking to what they took");
-                    unless_busy(self.notice_pending(), "noticing members of what they took")?;
-                    continue;
-                },
+                biased;
                 event = swarm.next() => event,
                 Some((peer, session, message)) = heard.recv() => {
                     self.on_heard(peer, session, message);
@@ -3017,24 +3085,45 @@ impl Node {
                     let _ = self.swarm.behaviour_mut().through.send_response(channel, answered);
                     continue;
                 },
+                () = async { match noticing { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                    let _doing = crate::doing::now("noticing members of structure linking to what they took");
+                    unless_busy(self.notice_pending(), "noticing members of what they took")?;
+                    continue;
+                },
+                () = std::future::ready(()), if waiting => {
+                    if let Some(event) = self.waiting.next() {
+                        self.handle_in_turn(event)?;
+                    }
+                    continue;
+                },
             };
             let Some(event) = event else {
                 return Err(Error::Invalid("the swarm stopped".into()));
             };
-            let (kind, started) = (event_kind(&event), std::time::Instant::now());
-            let handled = self.handle(event);
-            if started.elapsed() >= SLOW_EVENT {
-                eprintln!("{kind} held the node {} ms", started.elapsed().as_millis());
-            }
-            match handled {
-                Ok(Some(event)) => return Ok(event),
-                Ok(None) => {},
-                // What it was for is asked again, by this node on its next
-                // `redrive`, or by whoever asked it
-                Err(e) if e.is_busy() => unless_busy(Err(e), "what a member sent or said")?,
-                Err(e) => return Err(e),
+            let turn = Turn::of(&event);
+            for event in self.waiting.came(event, &turn) {
+                self.handle_in_turn(event)?;
             }
         }
+    }
+
+    /// Handle an event from the swarm, for `next` to return what it comes
+    /// to, if anything; saying so if it held the node long.
+    fn handle_in_turn(&mut self, event: SwarmEvent<BehaviourEvent>) -> Result<()> {
+        let (kind, started) = (event_kind(&event), std::time::Instant::now());
+        let handled = self.handle(event);
+        if started.elapsed() >= SLOW_EVENT {
+            eprintln!("{kind} held the node {} ms", started.elapsed().as_millis());
+        }
+        match handled {
+            Ok(Some(event)) => self.ready.push_back(event),
+            Ok(None) => {},
+            // What it was for is asked again, by this node on its next
+            // `redrive`, or by whoever asked it
+            Err(e) if e.is_busy() => unless_busy(Err(e), "what a member sent or said")?,
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 
     /// Go on with every fetch, audit and trim that's no longer waiting on

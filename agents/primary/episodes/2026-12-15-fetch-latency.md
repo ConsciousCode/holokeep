@@ -1,0 +1,75 @@
+# 2026-12-11 to 12-15, tags, and why a LAN fetch took seconds (0.8.27 to 0.8.33)
+
+Session b6ebcb71-b473-4354-9509-33398b151b0d, after
+[[2026-12-10-miny-cpu]] (same session, past several compactions).
+
+**Done**
+- 0.8.27: files and folders in a mount's work directory say their
+  `user.hk.cid`; the 0.8.25 xattrs never had for anything written through
+  the mount.
+- 0.8.28: tag names under `tags/` percent-encode `/`, `%` and NUL, the
+  user's call ([[tag-names-percent-encoded]]). `scripts/tag-backfill.py`
+  tags the soup with `ext:` and `mime:`; reworked to be parallel,
+  resumable and to say how far it's got.
+- 0.8.29: what's slow says so: tasks over 1 s, events holding the node
+  over 250 ms, members over 1 s to answer.
+- 0.8.30: what's served is noticed together 250 ms later, not walked per
+  block in the node's loop. The racy `lost` assertion went to its unit
+  test.
+- 0.8.31: version numbers aren't extensions (`libfoo.so.1` is `ext:.so`);
+  `tag-backfill --fix-versions`.
+- 0.8.32: with 0.8.31 out, theseus still took 2.8 s (median) to answer a
+  want. Timing each call on a copy of ender's database: `ClaimStore::has`
+  rebuilt the claim (17 ms), and noticing read signatures that sign a
+  whole import's claims, up to 231,744 of them and 2.8 MB on average
+  (39 ms), sending every claim to the member to check. Now what's
+  noticed goes with only what it was reached from, unread: 0.6 ms a
+  block, 450-byte notices. Guard
+  `whats_noticed_of_what_was_taken_links_only_to_that`.
+- Also 0.8.32: `lost` failed 3 runs in 17 in suite order against 0 in 12
+  for 0.8.31. The cause: a breathing import's clock started before it
+  had the write lock, so after a second's wait it committed a block
+  before its keep and an audit copied it out. Guard
+  `a_breathing_batch_counts_from_when_it_has_the_lock`; 12 of 12 after
+  ([[a-breath-before-the-keep]]).
+- 0.8.33: `blocks` wants and answers are handled as they come; other
+  traffic waits in order; a connection's events go after what waited.
+  Guard `a_want_for_blocks_goes_ahead_of_what_waits`.
+- Checks for each: clippy ×3 and `cargo test --all-features` (703 at the
+  end); the full mesh suite passed for 0.8.32 once and 0.8.33 twice.
+  Committed, pushed and installed on ender.
+
+**Surprised**
+- About 55% of ender's soup is only on other machines.
+- theseus's repo sits on two 5400 rpm laptop drives (8 GB of cache for a
+  13 GB database), with a free SSD at /data.
+- One signature can sign a quarter of a million claims, and every tag
+  led to it.
+- A one-second timer started before a lock was taken caused a mesh
+  flake two scenarios away from it.
+- I "fixed" signature chains being noticed, then found claims' backrefs
+  are only their targets, so it couldn't happen, and took it out.
+
+**Left open**
+- The user deploys with `~/bin/hk-update`, then LAN fetches get
+  re-measured (aim: NFS-like).
+- Moving theseus's repo to the SSD (the user plans to, in the morning).
+- Pushes (0.9 s) and adverts (2.2 s) are still long on theseus, likely
+  the disks; the room measure sums every holding each minute (0.57 s on
+  ender).
+- A second `lost` flake: one not seeing a block it had just fetched as
+  two made good the report. Unexplained.
+- A mount commit took 3.5 minutes after a restart, holding the write
+  lock. Tiered volumes are an idea, not a design.
+- `--fix-versions` hasn't been run on ender.
+- bubby was never measured (Ezra's machine; ssh there was blocked).
+
+**User decisions**
+- "maybe urlencode? `mime:text%2fplain` isn't pretty, but it's
+  consistent"
+- "I don't think tagging .7z.001 separately actually gets us anything
+  because it doesn't make sense in isolation anyway"
+- "Go ahead and write that versioning heuristic and the fix-up pass,
+  maybe under a flag"
+- "You can do 1 and 2" (the query fix and taking work off the node's
+  loop); the SSD move is theirs.

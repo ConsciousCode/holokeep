@@ -2962,3 +2962,18 @@ async fn whats_served_is_noticed_together_a_moment_after() {
     // Then the root over both is noticed, and b takes it
     assert!(until(&mut [&mut a, &mut b], |n| holds(n[1], &root)).await, "the root, noticed");
 }
+
+/// A want for blocks is handled as it comes, ahead of pushes and adverts
+/// waiting; a connection's own event after everything waiting, as what
+/// came on it came after it; and what waits, in the order it came.
+#[test]
+fn a_want_for_blocks_goes_ahead_of_what_waits() {
+    let mut turns = InTurn::default();
+    assert!(turns.came("push", &Turn::Waits).is_empty());
+    assert!(turns.came("advert", &Turn::Waits).is_empty());
+    assert_eq!(turns.came("want", &Turn::Now), ["want"], "ahead of both");
+    assert!(turns.came("notice", &Turn::Waits).is_empty());
+    assert_eq!(turns.next(), Some("push"), "then what waited longest");
+    assert_eq!(turns.came("closed", &Turn::After), ["advert", "notice", "closed"]);
+    assert!(turns.is_empty());
+}

@@ -62,17 +62,25 @@ git and in the watch.
   no bad checksums. Navi's flow offloading turned out to be off already;
   it calmed overnight and the user shelved it (2026-12-11), saying odd
   topologies shouldn't cause trouble if the design is right.
-- **Fetch latency and tags** (0.8.27 to 0.8.31, 2026-12-14): work-directory
+- **Fetch latency and tags** (0.8.27 to 0.8.33, 2026-12-14/15): work-directory
   files say their `user.hk.cid`; `tags/` percent-encodes `/` `%` NUL
   ([[tag-names-percent-encoded]]); `scripts/tag-backfill.py` (ext and mime,
   resumable, `--fix-versions`); slow events logged (0.8.29); served blocks
-  noticed together, not per block ([[a-folder-noticed-for-each-file]]),
-  0.8.30; version numbers skipped in `ext:` (0.8.31). Left: re-measure LAN
-  fetches once deployed (aim: NFS-like); theseus's repo is on two 5400 rpm
-  laptop drives, an SSD at /data is free (user's call); a mount commit took
-  3.5 min after restart holding the write lock; tiered volumes (idea);
-  push answering ~0.5-1 s on theseus not yet looked at; `--fix-versions`
-  not yet run on ender.
+  noticed together, not per block, 0.8.30; version numbers skipped in
+  `ext:` (0.8.31). With 0.8.31 out, theseus still took 2.8 s (median) to
+  answer: noticing read signatures over whole imports, 8 MB each, and
+  `ClaimStore::has` rebuilt claims ([[a-folder-noticed-for-each-file]]),
+  fixed in 0.8.32 (0.6 ms a block); `lost`'s flake was a breathing import
+  committing before its keep ([[a-breath-before-the-keep]]), 0.8.32;
+  `blocks` wants handled ahead of other traffic, 0.8.33. Left: re-measure
+  LAN fetches once deployed (aim: NFS-like); theseus's repo is on two 5400
+  rpm laptop drives with 8 GB cache for a 13 GB database, an SSD at /data
+  is free (user to move it); pushes (0.9 s) and adverts (2.2 s) still
+  long on theseus, likely the disks; the room measure sums every
+  holding each minute (0.57 s on ender); a second `lost` flake (one not
+  seeing what it just fetched) unexplained; a mount commit took 3.5 min
+  after restart holding the write lock; tiered volumes (idea);
+  `--fix-versions` not yet run on ender.
 - **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
   is a directory's own versions (the root's at the top); `..` is lexical
   in `hk fs`; file versions show their set time (ctime always); every

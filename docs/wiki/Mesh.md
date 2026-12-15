@@ -602,6 +602,16 @@ is stored as a cached copy. A fetch can also request only specific named blocks
 rather than their DAGs, which is how `hk mount` reads only what is actually
 read.
 
+A node handles what comes in one thing at a time, and `blocks` requests and
+their answers go first: pushes, adverts, notices, trims and the rest wait in
+the order they came, and are handled when nothing for `blocks` is waiting. So
+fetching a file from a member waits only on what that member is handling at the
+moment, not on a queue of copies it's taking in. A connection's own events (it
+opening or closing) are handled only after everything that was already waiting,
+since whatever came over the connection came after it opened. Requests on
+different protocols come in no promised order anyway, and a `blocks` request
+only reads (since 0.8.33).
+
 ### Backrefs (`notices`)
 
 Members tell each other which blocks link to which, using the `notices`
