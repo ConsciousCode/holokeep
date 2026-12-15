@@ -34,7 +34,7 @@
 //!   See `clients`.
 
 use std::path::PathBuf;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -412,6 +412,12 @@ pub struct Node {
     /// Notices sent: to whom, for which account, and for one from a
     /// cursor, where it moves to once answered.
     notices: HashMap<request_response::OutboundRequestId, (PeerId, u32, Option<i64>)>,
+    /// What's been served to or kept by each member, for each account,
+    /// whose structure's to be noticed to it: all at once, when
+    /// `noticing_at` comes, so a directory linking to many of them is
+    /// walked and noticed once, not once for each, and wants are answered
+    /// meanwhile.
+    to_notice: ToNotice,
     /// Members with a notice from their cursor unanswered, for each
     /// account.
     noticing: HashSet<(PeerId, u32)>,
@@ -521,6 +527,18 @@ pub struct Node {
 
 /// How long handling one event may hold the node, answering nothing else,
 /// before it's logged.
+/// What's to be noticed to members, by member and account (see
+/// `Node::to_notice`), and when.
+#[derive(Default)]
+struct ToNotice {
+    keys: BTreeMap<(PeerId, u32), BTreeSet<Vec<u8>>>,
+    at: Option<tokio::time::Instant>,
+}
+
+/// How long after serving a member something its structure's noticed to
+/// it, with whatever else is served meanwhile.
+const NOTICE_WAIT: Duration = Duration::from_millis(250);
+
 const SLOW_EVENT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// What an event is, to say what held the node: its protocol, and whether
@@ -663,7 +681,7 @@ impl Node {
             condemning: HashMap::new(),
             granted: None, offered: None,
             guests_noticed: HashMap::new(),
-            guest_notices: HashMap::new(),
+            guest_notices: HashMap::new(), to_notice: ToNotice::default(),
             guest_pushes: HashSet::new(),
             ports,
             client_listeners: HashSet::new(),
@@ -1476,14 +1494,27 @@ impl Node {
 
     /// Notice a member of the structure here linking to blocks of an
     /// account's it's been sent.
-    fn notice_backrefs(&mut self, peer: PeerId, keys: &[Vec<u8>], local: &Local) -> Result<()> {
-        let notices = self.catalog.viewing(local.uid, |catalog| {
-            let linking = structure::backrefs(catalog, keys.iter().map(Vec::as_slice))?;
-            structure::notices(catalog, &linking)
-        })??;
-        for notice in notices {
-            let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
-            self.notices.insert(request, (peer, local.uid, None));
+    fn notice_backrefs(&mut self, peer: PeerId, keys: &[Vec<u8>], local: &Local) {
+        if keys.is_empty() {
+            return;
+        }
+        self.to_notice.keys.entry((peer, local.uid)).or_default().extend(keys.iter().cloned());
+        self.to_notice.at.get_or_insert_with(|| tokio::time::Instant::now().checked_add(NOTICE_WAIT).unwrap_or_else(tokio::time::Instant::now));
+    }
+
+    /// Notice each member of the structure linking to what it's been
+    /// served or has kept since this was last done (see `to_notice`).
+    fn notice_pending(&mut self) -> Result<()> {
+        for ((peer, uid), keys) in std::mem::take(&mut self.to_notice).keys {
+            let local = self.local(uid)?;
+            let notices = self.catalog.viewing(local.uid, |catalog| {
+                let linking = structure::backrefs(catalog, keys.iter().map(Vec::as_slice))?;
+                structure::notices(catalog, &linking)
+            })??;
+            for notice in notices {
+                let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
+                self.notices.insert(request, (peer, local.uid, None));
+            }
         }
         Ok(())
     }
@@ -2443,7 +2474,7 @@ impl Node {
                 }
                 if let Some(uid) = uid {
                     let local = self.local(uid)?;
-                    self.notice_backrefs(peer, &kept, &local)?;
+                    self.notice_backrefs(peer, &kept, &local);
                 }
                 if let Some(id) = handed {
                     self.drive_trim(id)?;
@@ -2969,7 +3000,13 @@ impl Node {
                 return Ok(event);
             }
             let (swarm, heard, through) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers);
+            let noticing = self.to_notice.at;
             let event = tokio::select! {
+                () = async { match noticing { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                    let _doing = crate::doing::now("noticing members of structure linking to what they took");
+                    unless_busy(self.notice_pending(), "noticing members of what they took")?;
+                    continue;
+                },
                 event = swarm.next() => event,
                 Some((peer, session, message)) = heard.recv() => {
                     self.on_heard(peer, session, message);
@@ -3100,7 +3137,7 @@ impl Node {
                 let missing = if self.is_client(&peer) { answer.missing() } else { Vec::new() };
                 // The asker may be gone already
                 let _ = self.swarm.behaviour_mut().blocks.send_response(channel, answer);
-                self.notice_backrefs(peer, &served, &local)?;
+                self.notice_backrefs(peer, &served, &local);
                 if !missing.is_empty() {
                     self.fetch_blocks_for(local.uid, missing)?;
                 }

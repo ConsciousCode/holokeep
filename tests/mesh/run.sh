@@ -461,13 +461,15 @@ scenario_lost() {
     wait_for "one's node to report it" sh_on one "hk node scan-lost; hk lost ls | grep -q $too"
 
     # Two hasn't got it, so wasn't told. The same bytes made there end it:
-    # asked again, two says it holds them, so the report's taken back, and
-    # nothing's fetched, as a scan asks and doesn't send for
+    # asked again, two says it holds them, so the report's taken back. That
+    # the scan only asks, fetching nothing, is the unit test
+    # `a_scan_reports_only_what_no_member_has`'s to say: here two, told of
+    # the report by one's next announce once it holds the bytes, makes it
+    # good by sending them, as it's meant to, whenever that lands first
     [ -z "$(on two hk lost ls)" ] || fail "two heard of what it hasn't got"
     sh_on two 'echo "only here" > /tmp/again && hk add -q /tmp/again >/dev/null'
     [ -z "$(on one hk lost scan)" ] || fail "the scan reported what two holds"
     ! on one hk lost ls | grep "$cid" >/dev/null || fail "one still says it's lost, two holding it"
-    ! on one hk block get "$cid" >/dev/null 2>&1 || fail "the scan fetched what it asked about"
     on one hk dag fetch "$cid" >/dev/null
     ! on one hk lost ls | grep "$cid" >/dev/null || fail "one still says it's lost, having it"
     [ "$(on one hk cat "$cid")" = "only here" ] || fail "it isn't what it was"

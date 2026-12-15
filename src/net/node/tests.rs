@@ -2941,3 +2941,24 @@ async fn a_one_chunk_files_leaf_no_member_has_is_said_missing() {
     let id = b.fetch_blocks(vec![link(&leaf)]).expect("fetch");
     assert_eq!(fetched(&mut a, &mut b, id).await, (0, vec![link(&leaf)]));
 }
+
+/// Structure linking to what's served is noticed once, a moment after,
+/// for all that's served meanwhile: a want's answered without walking it,
+/// and a directory over many blocks wanted one by one, as a mount reads
+/// them, is noticed once, not once for each.
+#[tokio::test]
+async fn whats_served_is_noticed_together_a_moment_after() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    let (root, branch, leaf) = (link(&blocks[0]), link(&blocks[1]), link(&blocks[2]));
+    for wanted in [&leaf, &branch] {
+        let id = b.fetch_blocks(vec![wanted.clone()]).expect("fetch");
+        assert_eq!(fetched(&mut a, &mut b, id).await, (1, vec![]));
+    }
+    let pending: Vec<&BTreeSet<Vec<u8>>> = a.to_notice.keys.values().collect();
+    assert_eq!(pending.len(), 1, "one member, one account");
+    assert!(pending.iter().all(|keys| keys.contains(&leaf.multihash().to_bytes()) && keys.contains(&branch.multihash().to_bytes())), "both, together");
+    assert!(a.notices.is_empty(), "nothing noticed while answering");
+    // Then the root over both is noticed, and b takes it
+    assert!(until(&mut [&mut a, &mut b], |n| holds(n[1], &root)).await, "the root, noticed");
+}

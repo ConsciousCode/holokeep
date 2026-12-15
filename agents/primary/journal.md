@@ -381,3 +381,23 @@ through the mount, since committed files stay in the work directory, the
 whole wiki included. The unit test only used imported files. The user's
 urlencode answer was better than any of my four options: a substitute
 character is a collision waiting to happen, and escaping `%` too closes it.
+
+## 2026-12-14, the folder noticed for each file
+
+The "hang" was the mesh being slow, and the slowness was mine to find. I
+went wrong first: I ran `block where` after the mount had fetched the
+blocks, so they looked held, and I spent a while sure shards were read
+wrong. Then the disk writes on theseus looked like the answer, and they
+were real, but they were a mount committing for 3.5 minutes after
+hk-update, not the steady cost. Logging plus timing each call on a copy
+of the database gave it away in two runs: noticing backrefs, per block,
+in the one loop. I like how plain it is once seen.
+
+The user wants tiered storage across volumes, from theseus: a fast
+volume for the database and small blocks, slow disks for kept files.
+Volumes, capacities and moving copies between them all exist already;
+what's missing is saying which volume suits what. Not designed yet.
+
+`lost` flaked once in seven runs: two makes good a report it hears of
+by announce, which can land before the scan's check. That's the
+scenario asserting what a unit test already says deterministically.
