@@ -18,6 +18,9 @@ slowly; miny holds nothing that only it has.
 
 **How to apply:** read and diagnose freely on miny. Changing its config,
 restarting it or installing on it is still a change to a machine, so say
-what you'll do first. Theseus and bubby aren't covered: ask there. It
+what you'll do first. Theseus isn't covered: ask there. Bubby is, to look at
+(2026-12-16): it's the user's machine, though Ezra has root and runs it:
+"ssh should work and should be fine until he complains". `ssh ezra@bubby`,
+its hk in `~/.local/bin`. It
 has no `sqlite3` and one core; `perf` works for the user's own processes.
 See [[state]].

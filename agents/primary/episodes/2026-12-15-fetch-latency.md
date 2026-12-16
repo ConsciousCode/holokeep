@@ -149,6 +149,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   still stalled, 2 min: 0.11.0 notes what it read. Members dropped miny once,
   its lost scan having held it 45 s: 0.11.1 ([[a-scan-held-miny-45-s]]).
 - 0.11.1 live: theseus's second start 5 s, from 114; miny's scan dropped no
-  one. It also showed ten blocks really lost and 1,221 reported so wrongly:
-  see `state.md`.
+  one. It also showed 1,223 reported lost wrongly, two of them held
+  by bubby, which denied it, and eight really gone: see `state.md`.
 - **Left open:** those two; a day of QUIC without drops.

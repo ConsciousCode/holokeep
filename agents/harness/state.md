@@ -331,15 +331,24 @@ git and in the watch.
 
 ## Open since 2026-12-16, found checking 0.11.1 live
 
-- **Ten blocks are gone from ender, theseus and miny**, tails of two images
-  under `coding/kink/image` among them. ender's scan on 12-15 at 23:58
-  reported none of them; miny's on 12-16 at 12:17 did. miny had held all ten,
-  ender and theseus some. Not known: who let the last copy go (bubby isn't
-  ours to look at), or whether trims on two machines can each count on the
-  other's copy.
-- **miny reported 1,221 blocks lost in the seconds its members reconnected**,
-  which its next scan took back. Likely, not shown: just connected, they
-  answered as to a stranger ([[grants-arrive-late]]).
+- **A node denies holding what it can't tell is kept.** Two images' last
+  leaves were on bubby alone, since 12-08, without the dag-pb blocks that
+  link to them, so nothing there said they were kept; a week on, `visible`
+  stopped counting them as just arrived, `answer_advert` said nothing of
+  them, and ender, miny and theseus reported them lost. The user opening the
+  images on bubby (12-16 14:02:21 and :25) fetched those blocks, and it
+  answered rightly from then. 22 more like it on bubby past a week, 93 not
+  yet; 2 and 42 on miny. Copies denied aren't counted, either, by trims or
+  audits. To fix: a leaf's structure should come with it, or be fetched when
+  it's missing; not by answering for what isn't known to be the user's,
+  which would tell one account of another's ([[what-is-public]]).
+- **Eight blocks (3 B to 24 KB) are on no machine**, bubby included; miny had
+  all eight once. `hk lost ls` names no file for them. Why isn't known.
+- **A lost scan counts members as asked that weren't.** `scan_lost` looks at
+  who's connected (`members_away`), but a check asks only `machines_for`,
+  which leaves out members that haven't yet answered who they host. miny's
+  scan, in the second ender and theseus reconnected, reported 1,221 lost;
+  the next took them back. To fix: everyone is who's asked.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by
