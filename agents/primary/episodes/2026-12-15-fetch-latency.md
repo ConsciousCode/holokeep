@@ -144,4 +144,9 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   said 79, adding up wrong. Their 21 networks too.
 - `lost` failed in 0.10.2's second whole run: the test's fault, not hk's
   ([[space-all-but-free-buys-a-second-copy]]).
-- **Left open:** QUIC seen live through Navi; theseus's start with 0.10.2.
+- 0.10.2 live: ender and miny connect over QUIC; 183 MiB went from home to
+  miny through Navi in 79 s, no disconnect, no decrypt error. theseus's start
+  still stalled, 2 min: 0.11.0 notes what it read. Members dropped miny once,
+  its lost scan having held it 45 s: 0.11.1 ([[a-scan-held-miny-45-s]]).
+- **Left open:** theseus's second start with 0.11; a day of QUIC without
+  drops.

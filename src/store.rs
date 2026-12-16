@@ -4592,15 +4592,31 @@ impl Catalog {
     /// file imported in place changed, say, or a volume's copy gone. Whether
     /// it's lost is then for whoever else might have it to say.
     pub fn lost_candidates(&self) -> Result<Vec<Link>> {
-        let rows: Vec<Vec<u8>> = self.db.conn()
+        let (mut all, mut after) = (Vec::new(), Some(0));
+        while let Some(from) = after {
+            let (found, next) = self.lost_candidates_after(from, 4096)?;
+            all.extend(found);
+            after = next;
+        }
+        all.sort_by_key(|cid| cid.multihash().to_bytes());
+        Ok(all)
+    }
+
+    /// Those of `lost_candidates` among the next `limit` blocks once held
+    /// here and now not, after the one `after` names, from 0; and what to
+    /// go on after, unless those were the last. There may be as many as the
+    /// mesh holds elsewhere, so a node looks a page at a time.
+    pub fn lost_candidates_after(&self, after: Id, limit: usize) -> Result<(Vec<Link>, Option<Id>)> {
+        let rows: Vec<(Id, Vec<u8>)> = self.db.conn()
             .prepare_cached(
-                "SELECT DISTINCT m.multihash FROM holdings h JOIN multihashes m ON m.id = h.block
-                 WHERE h.block NOT IN (SELECT block FROM blocks) ORDER BY m.multihash",
+                "SELECT DISTINCT h.block, (SELECT multihash FROM multihashes WHERE id = h.block) FROM holdings h
+                 WHERE h.block > ?1 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.block = h.block) ORDER BY h.block LIMIT ?2",
             )?
-            .query_map([], |row| row.get(0))?
+            .query_map(params![after, i64::try_from(limit).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let next = rows.last().map(|(id, _)| *id);
         let mut found = Vec::new();
-        for bytes in rows {
+        for (_, bytes) in rows {
             let key = decode_key("router", &bytes)?;
             if self.has(key.as_ref())? || self.backrefs(key.as_ref())?.is_empty() {
                 continue;
@@ -4611,7 +4627,7 @@ impl Catalog {
                 found.push(cid);
             }
         }
-        Ok(found)
+        Ok((found, next))
     }
 
     /// What's to look for among members: what may be lost

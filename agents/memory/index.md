@@ -126,6 +126,7 @@ become. Add a line to the right index for each new note.
 - [miny-ran-only-while-logged-in](lessons/miny-ran-only-while-logged-in.md): the relay's node stopped at each logout, lingering being off; look at when a service started before blaming the network
 - [a-repeated-block-read-32-gb-again](lessons/a-repeated-block-read-32-gb-again.md): each restart read 17.7 GB of disc images again, shutting the node out of the database for 3.5 min; a stall always 1.00 s long is a wait for the lock; guard `a_file_with_a_block_again_is_known_as_unchanged`
 - [space-all-but-free-buys-a-second-copy](lessons/space-all-but-free-buys-a-second-copy.md): `lost` flaked as a nearly empty member rightly took a second copy: node loss is measured, whatever `--copy-loss` says; its members run at 10M now
+- [a-scan-held-miny-45-s](lessons/a-scan-held-miny-45-s.md): the lost scan looked up every block in one go, 45 s on miny with no ping answered, so members dropped it; a page at a time now, guard `a_scan_looks_up_a_batch_at_a_time`
 
 ## Episodes
 

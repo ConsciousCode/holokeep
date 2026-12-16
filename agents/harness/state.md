@@ -74,9 +74,11 @@ git and in the watch.
 - **QUIC between members** (0.10.1, 2026-12-16, [[quic-proves-the-swarm-key]]):
   beside TCP on 4011. miny's firewall has UDP 4011 open (the user), and
   UDP gets there. 0.10.1 stayed on TCP: libp2p dials 8 addresses at once and
-  miny's QUIC one was the 11th, so all are since 0.10.2. Not yet seen live:
-  whether ender and miny connect over it through Navi, and
-  whether punching through works between NATs. miny's node ran only while
+  miny's QUIC one was the 11th, so all are since 0.10.2. Seen live with
+  0.10.2: ender and miny connect over it through Navi, and 183 MiB went up
+  with no drop. Members dropped miny once, its lost scan having held it 45 s
+  ([[a-scan-held-miny-45-s]], 0.11.1). Not yet seen: whether punching through
+  works between NATs. miny's node ran only while
   someone was logged in till 12-16 ([[miny-ran-only-while-logged-in]]).
   theseus since 0.10.0: its trims no longer hold it, and what did was the
   3.5 min after each start, its mount committing 17.7 GB of disc images again

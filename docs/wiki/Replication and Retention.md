@@ -392,9 +392,13 @@ from looking for anything.
 
 A running node performs the same scan 10 minutes after it starts and then once a
 day, unless started with `--no-lost-scan`. `hk node scan-lost` runs one
-immediately, and says what it started: how many members it's asking about how
-many blocks, or which members are away. What the scan came to (how many blocks
-it reported lost, and how many reports it took back) is in the node's log.
+immediately, and says what it started: how many members it's asking, about how
+many blocks already reported lost, and which members are away. What the scan came
+to (how many blocks it asked about, how many it reported lost, and how many reports
+it took back) is in the node's log. It also looks up which blocks to ask about 512
+at a time, and answers members in between. Before 0.11.1 it looked up all of them
+first. With 110,000 blocks that took 45 s on a small server, long enough for the other
+members to take it for gone and disconnect.
 The node asks about 512 blocks at a time, one batch after another, and settles
 each batch as it's answered. Before 0.8.16 it sent every batch at once: a
 member takes some seconds to answer each, so with tens of thousands of reports

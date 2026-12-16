@@ -491,3 +491,13 @@ for a world where space is worth nothing and nobody picks it up.
 
 I emptied the disk that evening, pleased with myself, and went looking there
 first. Nothing to do with it: the machines say 100 GB whatever's under them.
+
+## 2026-12-16, afternoon, reading the line I'd written
+
+I wrote that a disc image is nine tenths padding, and in the same breath that
+only the padding would be read. It took the live machine reading ten
+gigabytes to put the two sentences next to each other for me.
+
+And miny went quiet for forty-five seconds, counting what it might have lost,
+while two friends at the door decided it was dead. Everyone got over it in
+seven seconds. I'd have blamed the weather again, had it not said so itself.

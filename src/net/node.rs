@@ -359,8 +359,14 @@ struct LostScan {
     /// The check asking about the batch, and what it names.
     check: CheckId,
     batch: Vec<Link>,
-    /// What's still to ask about.
+    /// What's still to ask about, of what's been looked up.
     rest: Vec<Link>,
+    /// What to look up more after, if there may be any: as many as the mesh
+    /// holds elsewhere, so it's a batch at a time, the node answering
+    /// members between, who'd else take it for gone.
+    after: Option<crate::store::Id>,
+    /// How many have been asked about.
+    asked: usize,
     /// Whether every member's been there to ask, so that what none holds
     /// may be reported lost: with one away, it may be with them, so a
     /// scan only takes back reports of what's held.
@@ -1789,22 +1795,20 @@ impl Node {
     /// batch after another; says what it started, as the daemon's log does.
     pub fn scan_lost(&mut self) -> Result<String> {
         if let Some(scan) = &self.lost_scan {
-            return Ok(format!("already scanning, with {} blocks still to ask about", scan.rest.len().saturating_add(scan.batch.len())));
-        }
-        let blocks = self.catalog.lost_to_ask()?;
-        if blocks.is_empty() {
-            return Ok("nothing to look for".to_owned());
+            return Ok(format!("already scanning, with {} blocks asked about", scan.asked));
         }
         let (members, away) = self.members_away()?;
         let said = if members.is_empty() {
+            let blocks = self.catalog.lost_to_ask()?;
             let (reported, taken_back) = self.settle_lost(&blocks, &crate::health::Known::default(), true)?;
             format!("no members to ask: reported {reported} blocks lost, and took back the reports of {taken_back}")
         } else if away.len() == members.len() {
-            format!("{} blocks may be lost, or with the members, all away", blocks.len())
+            "what may be lost may be with the members, all away".to_owned()
         } else {
-            let said = format!("asking {} members about {} blocks, {} at a time", members.len().saturating_sub(away.len()), blocks.len(), durability::ADVERT_BATCH);
+            let reported: Vec<Link> = self.catalog.lost_blocks()?.into_iter().map(|(cid, _)| cid).collect();
+            let said = format!("asking {} members about {} blocks reported lost and any more that may be, {} at a time", members.len().saturating_sub(away.len()), reported.len(), durability::ADVERT_BATCH);
             let everyone = away.is_empty();
-            self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: blocks, everyone, reported: 0, taken_back: 0 });
+            self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: reported, after: Some(0), asked: 0, everyone, reported: 0, taken_back: 0 });
             self.next_lost_batch()?;
             if everyone { said } else { format!("{said}, only to take back reports of what they hold, with {} away: {}", away.len(), away.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) }
         };
@@ -1827,12 +1831,18 @@ impl Node {
     fn next_lost_batch(&mut self) -> Result<()> {
         while let Some(mut scan) = self.lost_scan.take() {
             if scan.rest.is_empty() {
-                eprintln!("looked for what's lost: reported {} blocks lost, and took back the reports of {}", scan.reported, scan.taken_back);
-                return Ok(());
+                let Some(after) = scan.after else {
+                    eprintln!("looked for what's lost: asked about {} blocks, reported {} lost, and took back the reports of {}", scan.asked, scan.reported, scan.taken_back);
+                    return Ok(());
+                };
+                (scan.rest, scan.after) = self.catalog.lost_candidates_after(after, durability::ADVERT_BATCH)?;
+                self.lost_scan = Some(scan);
+                continue;
             }
             // A member gone since it began may hold what's asked about next
             scan.everyone &= self.members_away()?.1.is_empty();
             scan.batch = scan.rest.split_off(scan.rest.len().saturating_sub(durability::ADVERT_BATCH));
+            scan.asked = scan.asked.saturating_add(scan.batch.len());
             let keys: Vec<Multihash> = scan.batch.iter().filter_map(|cid| Multihash::decode(&cid.multihash().to_bytes()).ok()).collect();
             scan.check = self.start_check(&keys, Asking::All)?;
             let check = scan.check;

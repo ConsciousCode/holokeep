@@ -525,7 +525,7 @@ async fn a_scan_asks_a_batch_at_a_time() {
         b.catalog().report_lost(&link(block)).expect("report").expect("a claim");
     }
     let said = b.scan_lost().expect("scan");
-    assert!(said.contains(&format!("about {many} blocks")), "says what it's asking: {said}");
+    assert!(said.contains(&format!("about {many} blocks reported lost")), "says what it's asking: {said}");
     let mut most = 0;
     let done = within(Duration::from_secs(30), &mut [&mut a, &mut b], |n| {
         most = most.max(n[1].adverts_waiting());
@@ -533,6 +533,29 @@ async fn a_scan_asks_a_batch_at_a_time() {
     }).await;
     assert!(done, "not every report taken back");
     assert!(most <= 1, "{most} adverts waiting on one member at once");
+}
+
+/// What may be lost is looked up a batch at a time too, between which the
+/// node answers members: looked up all at once, miny's 110,986 held it for
+/// 45 s, and members took it for gone.
+#[tokio::test]
+async fn a_scan_looks_up_a_batch_at_a_time() {
+    let (mut a, mut b, _) = Box::pin(holding()).await;
+    let many = durability::ADVERT_BATCH.saturating_mul(2).saturating_add(1);
+    let leaves: Vec<Block> = (0..many).map(|n| raw(format!("gone {n}").as_bytes())).collect();
+    for leaf in &leaves {
+        b.catalog().put_block(leaf, CidVersion::V1).expect("put");
+        // Referred to, or it's not missed
+        b.catalog().tag(&link(leaf), &link(leaves.first().expect("leaf"))).expect("tag");
+    }
+    for leaf in &leaves {
+        assert_eq!(b.catalog().lose(leaf.cid().multihash()).expect("lose"), 1);
+    }
+    b.scan_lost().expect("scan");
+    let looked_up = b.lost_scan.as_ref().map(|scan| scan.batch.len() + scan.rest.len()).expect("scanning");
+    assert!(looked_up <= durability::ADVERT_BATCH, "{looked_up} looked up at once");
+    let all = |n: &[&mut Node]| n[1].catalog().lost_blocks().is_ok_and(|lost| leaves.iter().all(|leaf| lost.iter().any(|(cid, _)| *cid == link(leaf))));
+    assert!(within(Duration::from_mins(1), &mut [&mut a, &mut b], all).await, "not all reported");
 }
 
 #[tokio::test]
