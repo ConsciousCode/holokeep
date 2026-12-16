@@ -85,6 +85,31 @@ volumes.
    two characters before the last one).
 7. **Raw** (table `raw_blocks`): everything else, stored as bytes.
 
+### Letting go of part of a file
+
+A kept file's leaves are ranges of it, and [[Replication and Retention|trimming]]
+lets go of leaves one at a time. When some of a file's leaves go and others
+stay, the file becomes a **part**: the same file, with a hole punched where each
+of those leaves was. A hole takes no space on disk, and nothing else in the file
+is read or written, so letting go of one leaf takes a few milliseconds however
+big the file is.
+
+A part's bytes no longer match the whole file's multihash, so it can't keep that
+name. It's moved to `shards/.parts`, sharded as the rest are, and named by the
+same digest under a private multihash code (`0x307061`). Nothing that reads
+flatfs looks there, and a part is never offered as a block. If the leaves that
+went come back, the node puts the file back together as one whole file (see
+[[#Moving files back to the shards]]) and the part is deleted.
+
+The database's record of the change is on the disk before the hole is made, so
+losing power in between can't leave it pointing at a hole.
+
+Some filesystems can't punch holes or give a file a second name; exFAT can do
+neither. There, the leaves that stay are copied out to be blocks of their own, and
+the kept file is deleted. Every version before 0.10.0 did this everywhere: on one
+machine, letting go of 1 MB of a 600 MB file took 5 seconds and wrote the other
+599 MB again.
+
 **Specialized stores must reproduce a block's exact bytes.** A store that
 keeps a block as rows must be able to regenerate it byte for byte. So these
 stores accept only [[Blocks and CIDs#Codecs|canonical]] blocks. A block

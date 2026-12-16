@@ -66,11 +66,23 @@ git and in the watch.
   out. sshd on miny logged 52 "message authentication code incorrect" from
   home that month; uploads of 50 MB to Cloudflare broke with "bad record
   mac" 8 times in 12 from ender, 5 in 6 from theseus; miny downloaded 12
-  of 12 whole, and ender to theseus was whole over 800 MB. So it's Navi's
-  routing, the link from Navi to Comcast's box, or that box (both do NAT),
-  or past it; which, isn't known. A failed decrypt over TCP has to end the
-  connection. QUIC would drop the packet and have it sent again, but
+  of 12 whole, and ender to theseus was whole over 800 MB. The user joined
+  ender straight to Comcast's box and 0 of 6 broke that way, where 5 of 8
+  did through Navi right after: so it's Navi, or its link to that box. A
+  failed decrypt over TCP has to end the connection. QUIC would drop the packet and have it sent again, but
   `pnet` (the swarm key) doesn't work over QUIC: the user's to decide.
+- **0.10.0** (schema 23, 2026-12-15): letting go of one leaf of a kept file
+  punches a hole where it was, rather than writing the rest out
+  ([[a-leaf-let-go-wrote-its-file-again]]), which held theseus up to 35 s;
+  sightings noted together; expiring spaced out; `hk lost ls` gives each
+  block's paths (`Catalog::names_of`, climbing from anchor to anchor, the
+  user's design). To deploy with `hk-update`, then measure theseus's loop.
+- **Lost files** (2026-12-15): 97 blocks stand as lost on ender, not ~2,000,
+  the scan after 0.9.0 having taken the rest back. 13 files in the soup now
+  need one: the 8 under `Unsorted/occult`, and 5 in the soup's `Downloads`.
+  One of those, the film Vivarium, is whole on theseus outside the soup, in
+  `/data/Videos/movies` (the missing piece checked by hash): adding it there
+  brings it back. The rest are older versions, or of files gone since.
 - **0.9.0 live** (2026-12-15, 18:06 to 18:38): ender's loop was held over
   250 ms 3 times, where it had been hundreds in an afternoon. theseus's
   still is, 0.5 to 1.3 s at a time, by answers to `adverts`, and by
@@ -95,14 +107,10 @@ git and in the watch.
   it, so it can be moved. The MIME backfill is done but for ~1,060 files;
   a rerun skips what's tagged. Left: deploy 0.9.0 and measure LAN fetches
   again (aim: NFS-like); bubby answers slowest, unmeasured inside; the
-  room measure sums every holding each minute (0.57 s on ender); letting
-  go of part of a kept file writes the rest out as blocks (10 ms a block,
-  up to 0.4 s); a second `lost` flake (one not seeing what it just
+  room measure sums every holding each minute (0.57 s on ender); a second `lost` flake (one not seeing what it just
   fetched) unexplained; a mount commit took 3.5 min after restart holding
   the write lock; tiered volumes (idea); `--fix-versions` not yet run on
-  ender; ~2,000 blocks stand as lost, 8 of them whole files under
-  `Unsorted/occult` (also in `Documents`), reported 11-28 to 12-04 and on
-  none of ender, theseus (its old copy too) or miny; 174,000 tombs of old
+  ender; 174,000 tombs of old
   lost reports and the reports themselves still aren't collected.
 - **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
   is a directory's own versions (the root's at the top); `..` is lexical

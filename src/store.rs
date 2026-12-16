@@ -39,6 +39,7 @@ mod delta;
 mod git;
 mod ipld;
 pub mod merge;
+pub mod names;
 mod offset;
 pub mod rehome;
 mod room;
@@ -259,7 +260,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 22;
+pub const SCHEMA: i64 = 23;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -449,6 +450,21 @@ impl Db {
                 Err(e)
             },
         }
+    }
+
+    /// Run `f` as `atomically` does, with what it did on the disk for good
+    /// once this returns, for what can't be undone to be done after. Other
+    /// commits may be forgotten if the power goes, though never in part.
+    /// In a transaction already, it's as sure as that is.
+    pub fn durably<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let conn = self.conn();
+        if !conn.is_autocommit() {
+            return self.atomically(f);
+        }
+        conn.execute_batch("PRAGMA synchronous = FULL")?;
+        let done = self.atomically(f);
+        conn.execute_batch("PRAGMA synchronous = NORMAL")?;
+        done
     }
 
     /// A multihash's id, if the database knows of it.
@@ -2932,10 +2948,11 @@ impl Catalog {
     /// these leaves can all be let go of. Copies on other volumes stay.
     /// Whether the mesh can spare them is for the caller to know.
     ///
-    /// A kept file exists for the file it was imported as, which a leaf
-    /// going means is gone: so the kept file goes, and what's left of it,
-    /// which other DAGs share, becomes blocks of their own first. Leaves
-    /// let go of together cost nothing to move.
+    /// What's left of a kept file its leaves go from stays where it is,
+    /// with holes where they were (see `shards`), so letting one go costs
+    /// no more the bigger the file. Where files can't have holes, or in a
+    /// transaction, which might yet be undone, what's left becomes blocks
+    /// of their own first, and the kept file goes.
     pub fn drop_all(&self, keys: &[Multihash]) -> Result<Dropping> {
         let own = self.droppable_volumes()?;
         self.let_go(keys, |catalog, key| catalog.droppable(key, &own))
@@ -3112,7 +3129,11 @@ impl Catalog {
                 going.insert(key.to_bytes(), (key, placed));
             }
         }
-        self.db.atomically(|| {
+        let holes = self.db.conn().is_autocommit() && self.shards.as_ref().is_some_and(|shards| shards.makes_holes());
+        let mut parts: Vec<(Multihash, Multihash)> = Vec::new();
+        // On the disk before any hole's made: were it forgotten, ranges
+        // would be said to be where there's nothing
+        let dropping = self.db.durably(|| {
             let mut freed = 0u64;
             let mut kept: std::collections::BTreeMap<Vec<u8>, Multihash> = std::collections::BTreeMap::new();
             for &(key, ref placed) in going.values() {
@@ -3140,11 +3161,17 @@ impl Catalog {
             }
             if let Some(offsets) = &self.offsets {
                 for blob in kept.values() {
+                    let (goes, stays): (Vec<_>, Vec<_>) = offsets.ranges_of(blob.as_ref())?.into_iter().partition(|(block, elsewhere)| *elsewhere || going.contains_key(&block.to_bytes()));
+                    if holes && !stays.is_empty() {
+                        let goes: Vec<Multihash> = goes.into_iter().map(|(block, _)| block).collect();
+                        let (part, gone) = offsets.keep_part(blob.as_ref(), &goes)?;
+                        freed = freed.saturating_add(gone);
+                        parts.push((blob.clone(), part));
+                        continue;
+                    }
                     let mut moved = 0u64;
-                    for (block, elsewhere) in offsets.ranges_of(blob.as_ref())? {
-                        if !elsewhere && !going.contains_key(&block.to_bytes()) {
-                            moved = moved.saturating_add(self.move_out(block.as_ref(), Provenance::Unknown)?);
-                        }
+                    for (block, _) in stays {
+                        moved = moved.saturating_add(self.move_out(block.as_ref(), Provenance::Unknown)?);
                     }
                     freed = freed.saturating_add(offsets.unkeep(blob.as_ref())?.saturating_sub(moved));
                 }
@@ -3158,7 +3185,17 @@ impl Catalog {
                 }
             }
             Ok(Dropping { dropped: going.values().map(|&(key, _)| key.clone()).collect(), freed })
-        })
+        })?;
+        // Only now it's sure: what's let go of is let go of whether or not
+        // its space can be had
+        for (blob, part) in parts {
+            if let Some(offsets) = &self.offsets
+                && let Err(e) = offsets.make_holes(blob.as_ref(), part.as_ref())
+            {
+                eprintln!("the space of what was let go of from a kept file isn't freed: {e}");
+            }
+        }
+        Ok(dropping)
     }
 
     /// Files imported in place, a random sample of them or all.

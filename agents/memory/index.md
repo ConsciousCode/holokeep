@@ -121,6 +121,7 @@ become. Add a line to the right index for each new note.
 - [a-folder-noticed-for-each-file](lessons/a-folder-noticed-for-each-file.md): a LAN fetch took seconds: each block served walked its folder and claims in the node's one loop, per file, and read a signature over a whole import; guards `whats_served_is_noticed_together_a_moment_after`, `whats_noticed_of_what_was_taken_links_only_to_that`
 - [a-breath-before-the-keep](lessons/a-breath-before-the-keep.md): a block added with --copies 1 got copied out: an import's breath clock ran while it waited for the lock, so it committed the block before its keep; guard `a_breathing_batch_counts_from_when_it_has_the_lock`
 - [every-tomb-read-to-connect](lessons/every-tomb-read-to-connect.md): members connecting and the node's own trims held it for seconds: queries about one key read whole tables, and signatures were read whole to list CIDs; guards `what_connecting_and_trimming_ask_reads_no_whole_table`, `whether_a_volume_is_shared_is_looked_up`, `a_tomb_follows_what_its_gone_claim_was_about`
+- [a-leaf-let-go-wrote-its-file-again](lessons/a-leaf-let-go-wrote-its-file-again.md): a trim letting go of one leaf of a kept file wrote all the rest of it out, up to 35 s in the event loop; holes are punched now; guard `a_leaf_going_leaves_a_hole_in_its_kept_file`
 
 ## Episodes
 

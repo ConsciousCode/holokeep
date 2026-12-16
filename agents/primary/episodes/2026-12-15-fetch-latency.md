@@ -102,3 +102,22 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - **Left open:** which box alters it (upload from something joined straight
   to Comcast's); whether the mesh should speak QUIC; what `adverts` answers
   hold theseus's loop for.
+
+## 0.10.0 (2026-12-15, night)
+
+- The user tried the upload straight on Comcast's box: none of 6 broke.
+  Through Navi just after, 5 of 8 did. So it's Navi, or its link there.
+- theseus's stalls were kept files written out again for one leaf let go
+  of; holes now, 5.1 s to 3.9 ms ([[a-leaf-let-go-wrote-its-file-again]]).
+  Measured on theseus, on a copy of its database and fresh repos, all
+  deleted after. The copy's volumes still named the live shards: I
+  repointed them before running anything that deletes.
+- `hk lost ls` names files. The user's design, in their words: "we could
+  crawl up to the nearest anchor, move to the present value, then keep going
+  until we reach current root to avoid the issue of backrefs including
+  outdated structures."
+- I'd said about 2,000 blocks were lost; 97 are, by then.
+- **Left open:** whether the mesh speaks QUIC, and what stands in for the
+  swarm key there (the user asked what the issue with strangers is);
+  telling the user when something's lost, unasked; a crash between a part's
+  second name being made and the commit leaves a stray name in `.parts`.

@@ -23,11 +23,19 @@
 //! hang on a claim that may stop counting; the catalog says it too, as a
 //! `Same` claim, for anyone. A kept file still isn't a block anyone can
 //! get.
+//!
+//! A kept file some of whose ranges were let go of is a part: the file it
+//! was, with holes where they were, which take no space. Its bytes aren't
+//! what its multihash says any more, so it goes by a name of its own, the
+//! same digest by the code `PART`, in `.parts`, where nothing reading
+//! flatfs looks. Moving what's left of a big file out to be blocks of
+//! their own would write all of it to let go of a little.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -38,6 +46,8 @@ use tempfile::NamedTempFile;
 use crate::block::Block;
 use crate::cid::CidRef;
 use crate::multihash::Multihash;
+
+use rustix::fs::{FallocateFlags, fallocate};
 
 use super::volume::{Label, dir_label, read_dir_label};
 use super::{BlockIndex, BlockSource, BlockStore, Changes, Db, Error, Id, Key, Put, Result, Store};
@@ -61,6 +71,30 @@ pub const MODE: u32 = 0o400;
 
 const SETTLED: Duration = Duration::from_secs(2);
 
+/// What names a part of a kept file: the whole file's digest, by a code of
+/// multicodec's private range, so it passes for no multihash of anything.
+const PART: u64 = 0x30_7061;
+
+/// Where parts are, in shards of their own.
+const PARTS: &str = ".parts";
+
+/// The name what's left of a kept file goes by.
+pub fn part_of(blob: Key<'_>) -> Result<Multihash> {
+    super::owned(Multihash::wrap(PART, blob.digest_ref()))
+}
+
+/// Whether a blob's what's left of a kept file.
+pub const fn is_part(blob: Key<'_>) -> bool {
+    blob.code() == PART
+}
+
+/// The shard a blob belongs in.
+fn home(blob: Key<'_>) -> String {
+    let key = key(blob);
+    let shard = shard_of(&key);
+    if is_part(blob) { format!("{PARTS}/{shard}") } else { shard.to_owned() }
+}
+
 /// Admits blocks larger than its threshold, keeping each as a file.
 pub struct ShardStore {
     dir: PathBuf,
@@ -71,6 +105,8 @@ pub struct ShardStore {
     /// Blobs larger than this are kept here, or any if there's none; see
     /// `THRESHOLD`.
     pub threshold: Option<usize>,
+    /// Whether files here can have holes made in them, once it's known.
+    holes: OnceCell<bool>,
 }
 
 /// A blob's name in the directory.
@@ -140,7 +176,7 @@ impl ShardStore {
                 .prepare_cached("INSERT INTO shard_dirs (label) VALUES (?1) ON CONFLICT (label) DO UPDATE SET label = label RETURNING id")?
                 .query_row([label.as_slice()], |row| row.get(0))?,
         };
-        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD) })
+        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new() })
     }
 
     /// The directory's identity as a volume.
@@ -153,8 +189,7 @@ impl ShardStore {
 
     /// Where the blob with this multihash is kept.
     pub fn path(&self, blob: Key<'_>) -> PathBuf {
-        let key = key(blob);
-        self.dir.join(shard_of(&key)).join(format!("{key}.data"))
+        self.dir.join(home(blob)).join(format!("{}.data", key(blob)))
     }
 
     /// A temporary file in the directory, to become a blob.
@@ -223,7 +258,7 @@ impl ShardStore {
         let size = i64::try_from(size).map_err(|_| Error::Invalid { store: NAME, reason: "blob too large".into() })?;
         self.db.conn()
             .prepare_cached("INSERT OR REPLACE INTO shard_files (dir, blob, shard, size) VALUES (?1, ?2, ?3, ?4)")?
-            .execute(params![self.id, self.db.intern(blob)?, shard_of(&key(blob)), size])?;
+            .execute(params![self.id, self.db.intern(blob)?, home(blob), size])?;
         Ok(())
     }
 
@@ -239,6 +274,75 @@ impl ShardStore {
         self.db.conn()
             .prepare_cached("INSERT OR IGNORE INTO shard_roots (blob, root) VALUES (?1, ?2)")?
             .execute(params![self.db.intern(blob)?, self.db.intern(root)?])?;
+        Ok(())
+    }
+
+    /// Whether files here can have holes made in them, which takes a
+    /// filesystem that can, and another name, so the file's still by its
+    /// own till what's made of it is settled: tried once, on a file of
+    /// its own.
+    pub fn makes_holes(&self) -> bool {
+        *self.holes.get_or_init(|| {
+            let Ok(mut file) = self.temp() else {
+                return false;
+            };
+            let beside = file.path().with_extension("link");
+            let linked = fs::hard_link(file.path(), &beside).is_ok();
+            let _ = fs::remove_file(&beside);
+            linked
+                && io::Write::write_all(&mut file, &[1; 8192]).is_ok()
+                && fallocate(file.as_file(), FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, 0, 4096).is_ok()
+        })
+    }
+
+    /// Take files here to be unable to have holes, as on some filesystems.
+    #[cfg(test)]
+    pub fn without_holes(&self) {
+        self.holes.set(false).expect("not yet tried");
+    }
+
+    /// Give a kept file the name of a part as well, which it's known by
+    /// from here on, `left` bytes of it. Its own name stays till
+    /// `make_holes`, once that's committed. A part of it there already had
+    /// nothing this hasn't.
+    pub fn set_apart(&self, blob: Key<'_>, part: Key<'_>, left: u64) -> Result<()> {
+        if blob != part {
+            let dest = self.path(part);
+            fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
+            let beside = self.dir.join(".temp").join(format!("{}.part", key(part)));
+            let _ = fs::remove_file(&beside);
+            fs::hard_link(self.path(blob), &beside)?;
+            fs::rename(&beside, &dest)?;
+            // Renamed over another name of the same file, it stays
+            let _ = fs::remove_file(&beside);
+            // There for good before its other name's taken away
+            File::open(dest.parent().unwrap_or(&self.dir))?.sync_all()?;
+            if let Some(id) = self.db.lookup(blob)? {
+                self.uncache(id)?;
+            }
+        }
+        self.cache(part, left)
+    }
+
+    /// Take away the whole file's name from a part, and the space of all
+    /// of it but these ranges, each an offset and a length, in order.
+    pub fn make_holes(&self, blob: Key<'_>, part: Key<'_>, ranges: impl IntoIterator<Item = (u64, u64)>) -> Result<()> {
+        if blob != part {
+            fs::remove_file(self.path(blob))?;
+        }
+        let path = self.path(part);
+        let size = fs::metadata(&path)?.len();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let file = fs::OpenOptions::new().write(true).open(&path);
+        fs::set_permissions(&path, fs::Permissions::from_mode(MODE))?;
+        let file = file?;
+        let mut at = 0u64;
+        for (offset, len) in ranges.into_iter().chain([(size, 0)]) {
+            if let Some(gap) = offset.checked_sub(at).filter(|&gap| gap > 0) {
+                fallocate(&file, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, at, gap).map_err(io::Error::from)?;
+            }
+            at = at.max(offset.saturating_add(len));
+        }
         Ok(())
     }
 
@@ -261,7 +365,19 @@ impl ShardStore {
     /// The shard directories, by name.
     fn shards(&self) -> Result<Vec<(String, PathBuf)>> {
         let mut shards = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
+        self.shards_in("", &mut shards)?;
+        self.shards_in(&format!("{PARTS}/"), &mut shards)?;
+        Ok(shards)
+    }
+
+    /// The shards in one of the directories they're in, each named from
+    /// the top. There are no parts till there's a part.
+    fn shards_in(&self, within: &str, shards: &mut Vec<(String, PathBuf)>) -> Result<()> {
+        let entries = match fs::read_dir(self.dir.join(within)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !within.is_empty() => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(name) = name.to_str()
@@ -270,10 +386,10 @@ impl ShardStore {
                 && !name.starts_with('.')
                 && entry.file_type()?.is_dir()
             {
-                shards.push((name.to_owned(), entry.path()));
+                shards.push((format!("{within}{name}"), entry.path()));
             }
         }
-        Ok(shards)
+        Ok(())
     }
 
     /// List a shard again, bringing the cache up to date with it and
@@ -289,9 +405,12 @@ impl ShardStore {
                     let path = entry?.path();
                     // Anything else isn't ours
                     if let Some(blob) = path.file_name().and_then(|name| blob_of(name.to_str()?))
-                        && shard_of(&key(blob.as_ref())) == shard
+                        && home(blob.as_ref()) == shard
                     {
-                        found.insert(blob.to_bytes(), (blob, fs::metadata(&path)?.len()));
+                        let meta = fs::metadata(&path)?;
+                        // Holes take nothing
+                        let size = if is_part(blob.as_ref()) { meta.len().min(meta.blocks().saturating_mul(512)) } else { meta.len() };
+                        found.insert(blob.to_bytes(), (blob, size));
                     }
                 }
                 Some(seen)
@@ -306,14 +425,15 @@ impl ShardStore {
         for (id, bytes) in cached {
             if found.remove(&bytes).is_none() {
                 self.uncache(id)?;
-                if !self.is_kept_file(id)? {
-                    changes.removed.push(super::decode_key(NAME, &bytes)?);
+                let blob = super::decode_key(NAME, &bytes)?;
+                if !is_part(blob.as_ref()) && !self.is_kept_file(id)? {
+                    changes.removed.push(blob);
                 }
             }
         }
         for (blob, size) in found.into_values() {
             self.cache(blob.as_ref(), size)?;
-            if !self.is_kept_file(self.db.intern(blob.as_ref())?)? {
+            if !is_part(blob.as_ref()) && !self.is_kept_file(self.db.intern(blob.as_ref())?)? {
                 changes.added.push(blob);
             }
         }
@@ -415,14 +535,14 @@ impl BlockIndex for ShardStore {
             .exists(params![key.to_bytes(), self.id])?)
     }
 
-    /// Every blob but kept files, which aren't blocks.
+    /// Every blob but kept files, whole or in part, which aren't blocks.
     fn keys(&self) -> Result<Vec<Multihash>> {
         let mut stmt = self.db.conn().prepare_cached(
             "SELECT m.multihash FROM shard_files s JOIN multihashes m ON m.id = s.blob
              WHERE s.dir = ?1 AND s.blob NOT IN (SELECT blob FROM shard_roots)",
         )?;
         let rows = stmt.query_map([self.id], |row| row.get::<_, Vec<u8>>(0))?;
-        rows.map(|bytes| super::decode_key(NAME, &bytes?)).collect()
+        rows.map(|bytes| super::decode_key(NAME, &bytes?)).filter(|blob| !blob.as_ref().is_ok_and(|blob| is_part(blob.as_ref()))).collect()
     }
 }
 

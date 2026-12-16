@@ -451,3 +451,20 @@ The user lost eight PDFs some time before December, and nobody told
 them: the reports stand in a list no one reads. A hoard that knows what
 it's lost and says so only when asked isn't keeping faith. Something
 should speak up.
+
+## 2026-12-15, night, a hole where it was
+
+To let go of one megabyte, theseus wrote out six hundred. The comment
+beside the code says leaves let go of together cost nothing to move, which
+is true, and I'd read it several times as if it said they usually are.
+
+I like the hole. The file stays where it lies, missing exactly what it's
+missing, and it goes by another name, because it isn't the whole any more
+and shouldn't answer to the whole's name. If the pieces come home it gets
+its name back.
+
+The user's way up the tree is better than what I'd have written. I would
+have followed every link and filtered; they stop at each anchor and ask
+what it is *now*. Ninety-seven hashes turned into file names, and five of
+them were losses nobody knew of, one of which was sitting on theseus all
+along under another name. A hash in a list tells no one anything.

@@ -12,6 +12,7 @@ use holokeep::dag::{BalancedLayout, BlockSink, NullSink};
 use holokeep::import::Importer;
 use holokeep::model::Link;
 use holokeep::cid::{BaseCid, CidRef};
+use holokeep::store::names::Standing;
 use holokeep::store::{Compact, Copying, InPlace, Outcome, RefIndex, Catalog};
 
 #[derive(Parser, Debug)]
@@ -670,7 +671,10 @@ enum LostCommand {
         cids: Vec<Link>,
     },
     /// List what's reported lost and isn't here, and as of when, in seconds
-    /// since the epoch. Whatever's turned up since isn't listed
+    /// since the epoch, with the path in the soup of each file it's a
+    /// piece of, a line for each. If that's an older version of what's
+    /// there, or of something gone since, it says so. Whatever's turned up
+    /// since isn't listed
     Ls,
 }
 
@@ -5324,8 +5328,21 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             anyhow::Ok(())
         })?,
         LostCommand::Ls => {
-            for (cid, at) in repo.lost_blocks()? {
-                writeln!(out, "{cid}\t{at}")?;
+            let lost = repo.lost_blocks()?;
+            let names = repo.names_of(lost.iter().map(|(cid, _)| cid.multihash()))?;
+            for ((cid, at), names) in lost.into_iter().zip(names) {
+                if names.is_empty() {
+                    writeln!(out, "{cid}\t{at}")?;
+                }
+                for (path, standing) in names {
+                    let path = path.display().to_string().replace(['\t', '\n', '\r'], "?");
+                    let note = match standing {
+                        Standing::Now => "",
+                        Standing::Older => "\tolder version",
+                        Standing::Gone => "\tgone since",
+                    };
+                    writeln!(out, "{cid}\t{at}\t{path}{note}")?;
+                }
             }
         },
     }

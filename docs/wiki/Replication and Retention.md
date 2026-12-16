@@ -409,6 +409,33 @@ reports blocks by hand, regardless of what's known, `hk lost rm` retracts
 (tombs) reports, and `hk lost ls` lists blocks that are reported lost and aren't
 here.
 
+### Which files are affected
+
+`hk lost ls` prints a line for each path in the soup that a lost block belongs to:
+the block's CID, when it was reported, the path, and a note if the path isn't
+what it was.
+
+| Note | Meaning |
+|---|---|
+| (none) | The block is part of what's at that path now, so that file can't be read whole. |
+| `older version` | Something else is at that path now. Only an older version needs the block. |
+| `gone since` | Nothing is at that path any more. |
+
+Only the best of these is shown for each block: if the file is anywhere now, its
+old paths are left out. A block with no path isn't part of anything that an
+anchor has named.
+
+The paths are found from the bottom up. Every version of a directory that ever
+held the file links to it, so following every link up to the root would go
+through every version of every directory above it. Instead, the search stops at
+the nearest [[Anchors and Names|anchor]], because all the versions of a directory
+share one name there. It then goes on from wherever that anchor is mounted, up to
+the next anchor, and so on to the root. Each path found this way is then looked up
+from the top, using what each anchor is now.
+
+Adding a lost file again, from a backup or from anywhere else, is enough to get it
+back: `hk add` with the same file gives the same blocks.
+
 ## Garbage collection
 
 **Collection** deletes blocks that nothing needs. A block is **condemned**

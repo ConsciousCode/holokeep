@@ -36,6 +36,7 @@ use crate::cid::{BaseCid, CidRef, RAW_CODEC};
 use crate::dag::Provenance;
 use crate::multihash::Multihash;
 
+use super::shards::{is_part, part_of};
 use super::{BlockIndex, BlockSource, BlockStore, Db, Error, Key, Put, Result, ShardStore, Store, query_keys};
 
 const NAME: &str = "offset";
@@ -546,10 +547,10 @@ impl OffsetStore {
     }
 }
 
-/// Letting go of kept files, which exist for the files they were imported
-/// as: once any of one's leaves goes, so has its file, and what's left of
-/// it is blocks other DAGs share, which the catalog moves out to be
-/// blocks of their own before the kept file goes.
+/// Letting go of kept files' leaves. What's left of a file one goes from
+/// is a part, holes where its ranges were (see `shards`); or where the
+/// filesystem makes none, the catalog moves what's left out to be blocks
+/// of their own, and the kept file goes.
 impl OffsetStore {
     /// Whether a block is only ranges of files the repo keeps, which it
     /// can let go of, rather than of files the user's imported in place.
@@ -632,6 +633,45 @@ impl OffsetStore {
             .exists([key.to_bytes()])?)
     }
 
+    /// Keep only a part of a kept file: all but these of its ranges.
+    /// Returns the part's name, and the bytes let go of, whose space is
+    /// `make_holes`'s to take once this is committed.
+    pub fn keep_part(&self, blob: Key<'_>, going: &[Multihash]) -> Result<(Multihash, u64)> {
+        let (Some(shards), Some(id)) = (&self.shards, self.db.lookup(blob)?) else {
+            return Err(Error::UnknownStore("flatfs".into()));
+        };
+        let conn = self.db.conn();
+        let was = shards.size_of(blob)?.unwrap_or_default();
+        let mut forget = conn.prepare_cached("DELETE FROM offset_ranges WHERE block = (SELECT id FROM multihashes WHERE multihash = ?1) AND blob = ?2")?;
+        for block in going {
+            forget.execute(params![block.to_bytes(), id])?;
+        }
+        let part = part_of(blob)?;
+        let to = self.db.intern(part.as_ref())?;
+        if to != id {
+            conn.prepare_cached("UPDATE OR REPLACE offset_ranges SET blob = ?2 WHERE blob = ?1")?.execute([id, to])?;
+            conn.prepare_cached("DELETE FROM shard_roots WHERE blob = ?1")?.execute([id])?;
+        }
+        let left: i64 = conn.prepare_cached("SELECT coalesce(sum(len), 0) FROM offset_ranges WHERE blob = ?1")?.query_row([to], |row| row.get(0))?;
+        let left = u64::try_from(left).unwrap_or_default();
+        shards.set_apart(blob, part.as_ref(), left)?;
+        Ok((part, was.saturating_sub(left)))
+    }
+
+    /// Take the space of what was let go of from a part of a kept file.
+    pub fn make_holes(&self, blob: Key<'_>, part: Key<'_>) -> Result<()> {
+        let ranges = self.ranges_in_order(part)?;
+        self.shards.as_ref().map_or(Ok(()), |shards| shards.make_holes(blob, part, ranges.into_iter().map(|(_, offset, len)| (offset, len))))
+    }
+
+    /// The parts of kept files a block's a range of, if that's all it is.
+    pub fn only_parts(&self, key: Key<'_>) -> Result<Option<Vec<Multihash>>> {
+        if !self.only_kept(key)? {
+            return Ok(None);
+        }
+        Ok(Some(self.kept_blobs(key)?).filter(|blobs| blobs.iter().all(|blob| is_part(blob.as_ref()))))
+    }
+
     /// Forget a kept file: its ranges, the roots it was imported as, and
     /// the file. Returns its size.
     pub fn unkeep(&self, blob: Key<'_>) -> Result<u64> {
@@ -681,12 +721,19 @@ impl BlockSource for OffsetStore {
     /// the first can't be read if none are.
     fn get(&self, key: Key<'_>) -> Result<Option<Vec<u8>>> {
         let mut first = None;
-        for (blob, kept, offset, len) in self.ranges(key)? {
-            for place in self.places(blob.as_ref(), kept)? {
-                match place.read(offset, len)? {
-                    Ok(data) => return Ok(Some(data)),
-                    Err(e) => { first.get_or_insert(e); },
+        // Looked up again if it wasn't there, as another process may have
+        // made a part of its file between finding it and opening it
+        for _ in 0..2 {
+            for (blob, kept, offset, len) in self.ranges(key)? {
+                for place in self.places(blob.as_ref(), kept)? {
+                    match place.read(offset, len)? {
+                        Ok(data) => return Ok(Some(data)),
+                        Err(e) => { first.get_or_insert(e); },
+                    }
                 }
+            }
+            if first.is_none() {
+                break;
             }
         }
         first.map_or(Ok(None), Err)

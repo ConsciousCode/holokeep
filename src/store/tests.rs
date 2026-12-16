@@ -1534,11 +1534,19 @@ fn import_copying(router: &mut Catalog, path: &std::path::Path) -> crate::dag::D
 fn kept_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(scratch.path().join("shards")).expect("shards")
         .map(|entry| entry.expect("entry").path())
-        .filter(|dir| dir.is_dir() && dir.file_name() != Some(".temp".as_ref()))
+        .filter(|dir| dir.is_dir() && ![Some(".temp".as_ref()), Some(".parts".as_ref())].contains(&dir.file_name()))
         .flat_map(|dir| std::fs::read_dir(dir).expect("shard").map(|entry| entry.expect("entry").path()))
         .collect();
     files.sort();
     files
+}
+
+/// Every part of a kept file in the shards.
+fn part_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
+    let Ok(shards) = std::fs::read_dir(scratch.path().join("shards/.parts")) else {
+        return Vec::new();
+    };
+    shards.flat_map(|dir| std::fs::read_dir(dir.expect("entry").path()).expect("shard").map(|entry| entry.expect("entry").path())).collect()
 }
 
 /// Where flatfs would keep a blob: base32upper, next-to-last/2.
@@ -1838,12 +1846,86 @@ fn kept_files_go_whole_when_their_leaves_all_do() {
     assert_eq!(forms(&router), [("claims".to_owned(), 1), ("unixfs".to_owned(), 1)]);
 }
 
+/// A leaf going from a kept file takes its own space and nothing else's:
+/// the rest is read from where it was, the file being what it was but for
+/// a hole, under a name that isn't the whole file's.
+#[test]
+fn a_leaf_going_leaves_a_hole_in_its_kept_file() {
+    use std::os::unix::fs::MetadataExt as _;
+    const LEAF: usize = 64 * 1024;
+    const SIZE: u64 = 64 * 1024;
+    let scratch = Scratch::new("shards-holes");
+    let mut router = sharded(&scratch);
+    // Each leaf its own bytes, so none's another's
+    let data: Vec<u8> = (0..16u8).flat_map(|leaf| content(LEAF, leaf)).collect();
+    let file = scratch.path().join("file");
+    std::fs::write(&file, &data).expect("write");
+    let importer = Importer { chunk_size: LEAF, ..Importer::default() };
+    let root: Link = importer.add_path(&file, &mut Copying::new(&mut router), &mut |_, _| {}).expect("import").expect("root").cid.into();
+    let leaves = kept_leaves(&router, &data);
+    assert_eq!(leaves.len(), 16);
+    let whole = std::fs::metadata(&kept_files(&scratch)[0]).expect("metadata");
+
+    assert_eq!(router.drop_copies(leaves[3].as_ref()).expect("drop"), Some(SIZE));
+    assert_eq!(kept_files(&scratch), Vec::<std::path::PathBuf>::new(), "it isn't the whole file any more, to pass for it");
+    let parts = part_files(&scratch);
+    let part = std::fs::metadata(&parts[0]).expect("metadata");
+    assert_eq!((parts.len(), part.ino()), (1, whole.ino()), "the same file, nothing written again");
+    assert!((whole.blocks() - part.blocks()) * 512 >= SIZE, "{} blocks of {}", part.blocks(), whole.blocks());
+    assert_eq!(part.mode() & 0o777, 0o400);
+
+    let reads = |router: &Catalog, gone: &[usize]| {
+        for (at, leaf) in leaves.iter().enumerate() {
+            assert_eq!(router.has(leaf.as_ref()).expect("has"), !gone.contains(&at), "leaf {at}");
+            if !gone.contains(&at) {
+                let cid = router.cid_of(leaf.as_ref()).expect("cid").expect("known");
+                let block = router.get_block(&cid).expect("get").expect("here");
+                assert_eq!(block.data(), &data[at * LEAF..(at + 1) * LEAF], "leaf {at}");
+            }
+        }
+    };
+    reads(&router, &[3]);
+    // No block's made of the part, by a rescan either, and what it takes is known
+    let name = crate::store::shards::part_of(owned(raw(&data).cid().multihash()).expect("key").as_ref()).expect("part");
+    router.reindex().expect("reindex");
+    reads(&router, &[3]);
+    assert!(!router.keys().expect("keys").contains(&name));
+    assert_eq!(count(&router.db, "shard_files"), 1);
+
+    // More go from the part, together, first and last too
+    let more: Vec<Multihash> = [0, 4, 15].iter().map(|&at| leaves[at].clone()).collect();
+    assert_eq!(router.drop_all(&more).expect("drop").freed, 3 * SIZE);
+    reads(&router, &[0, 3, 4, 15]);
+    let left = std::fs::metadata(&parts[0]).expect("metadata");
+    assert!((whole.blocks() - left.blocks()) * 512 >= 4 * SIZE);
+
+    // Once those that went are back, it's kept whole again, the part gone
+    for at in [0, 3, 4, 15] {
+        router.put_block(&raw(&data[at * LEAF..(at + 1) * LEAF]), crate::cid::CidVersion::V1).expect("put");
+    }
+    assert_eq!(router.rehome(u64::MAX).expect("rehome").files, 1);
+    assert!(part_files(&scratch).is_empty());
+    assert_eq!(kept_files(&scratch), [shard_path(&scratch, &data)]);
+    reads(&router, &[]);
+    let mut out = Vec::new();
+    crate::export::cat(&router, &root, &mut out).expect("cat");
+    assert_eq!(out, data);
+
+    // And when the last leaves of a part go, so does it
+    router.drop_copies(leaves[1].as_ref()).expect("drop");
+    router.drop_all(&leaves).expect("drop");
+    assert!(part_files(&scratch).is_empty() && kept_files(&scratch).is_empty());
+    assert_eq!((count(&router.db, "offset_ranges"), count(&router.db, "shard_files")), (0, 0));
+}
+
+/// Where files can't have holes, what's left is moved out.
 #[test]
 fn a_leaf_going_splits_its_kept_file() {
     let scratch = Scratch::new("shards-split");
     let file = scratch.path().join("file");
     std::fs::write(&file, content(1000, 0)).expect("write");
     let mut router = sharded(&scratch);
+    router.shards.as_ref().expect("shards").without_holes();
     import_copying(&mut router, &file);
     let leaves = kept_leaves(&router, &content(1000, 0));
     let (gone, rest) = leaves.split_first().expect("leaves");

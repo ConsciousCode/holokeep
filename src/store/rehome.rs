@@ -12,9 +12,11 @@
 //! moves such a file into the shards, as `hk add` keeps big files, its
 //! leaves becoming ranges of it, wherever nothing's a delta on them and
 //! the database doesn't hold them much smaller compressed, and says it's
-//! the same as its root. What it frees in the database `Catalog::compact`
+//! the same as its root. So does a file that was kept, had some leaves let
+//! go of, and has them again. What it frees in the database `Catalog::compact`
 //! gives back.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 
 use rusqlite::{OptionalExtension, params};
@@ -155,6 +157,8 @@ impl Catalog {
         // What the delta store takes of the leaves it has, and which those are
         let mut stored = 0_i64;
         let mut in_delta = Vec::with_capacity(leaves.len());
+        // And the parts of kept files it has others in
+        let mut parts = BTreeMap::new();
         for (leaf, key) in &leaves {
             let whole: Option<(bool, i64)> = self.db.conn()
                 .prepare_cached(
@@ -168,7 +172,7 @@ impl Catalog {
                     stored = stored.saturating_add(len);
                     whole
                 },
-                None => self.placements(key.as_ref())?.iter().any(|(volume, form)| form == "flatfs" && own.contains(volume)),
+                None => self.loose(key, &own, &mut parts)?,
             };
             if !movable {
                 return Ok(false);
@@ -213,7 +217,8 @@ impl Catalog {
             return Ok(false);
         }
         shards.persist(temp, blob.as_ref())?;
-        let moved = self.db.atomically(|| {
+        // The leaves' own files go, so for good
+        let moved = self.db.durably(|| {
             offsets.add_ranges(blob.as_ref(), &ranges)?;
             for (key, ..) in &ranges {
                 let id = self.db.intern(key.as_ref())?;
@@ -237,7 +242,37 @@ impl Catalog {
             }
             return Err(e);
         }
+        self.forget_parts(&parts)?;
         Ok(true)
+    }
+
+    /// Whether a leaf not in the delta store is in this repo's shards to be
+    /// had from: a block of its own, or a range only of parts of kept
+    /// files, which are added to `parts`.
+    fn loose(&self, key: &Multihash, own: &[usize], parts: &mut BTreeMap<Vec<u8>, Multihash>) -> Result<bool> {
+        if let Some(offsets) = &self.offsets
+            && let Some(of) = offsets.only_parts(key.as_ref())?
+        {
+            parts.extend(of.into_iter().map(|part| (part.to_bytes(), part)));
+            return Ok(true);
+        }
+        Ok(self.placements(key.as_ref())?.iter().any(|(volume, form)| form == "flatfs" && own.contains(volume)))
+    }
+
+    /// Forget those of these parts of kept files with nothing that isn't
+    /// somewhere else, as once the file's whole again.
+    fn forget_parts(&self, parts: &BTreeMap<Vec<u8>, Multihash>) -> Result<()> {
+        let Some(offsets) = &self.offsets else {
+            return Ok(());
+        };
+        self.db.atomically(|| {
+            for part in parts.values() {
+                if offsets.ranges_of(part.as_ref())?.iter().all(|&(_, elsewhere)| elsewhere) {
+                    offsets.unkeep(part.as_ref())?;
+                }
+            }
+            Ok(())
+        })
     }
 }
 

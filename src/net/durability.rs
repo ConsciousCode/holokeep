@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::str::FromStr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libp2p::request_response::OutboundRequestId;
 use libp2p::{PeerId, StreamProtocol};
@@ -272,6 +272,8 @@ pub struct Sightings {
     /// Blocks held here newly sighted elsewhere, by multihash, so perhaps
     /// spare here now: for the trickle's next trim (`spare`).
     spare: std::cell::RefCell<std::collections::BTreeSet<Vec<u8>>>,
+    /// When `expire` last finished, and how long it took.
+    expired: std::cell::Cell<Option<(Instant, Duration)>>,
 }
 
 impl Sightings {
@@ -303,7 +305,7 @@ impl Sightings {
                  value INTEGER NOT NULL
              );",
         )?;
-        Ok(Self { db, ttl: TTL, live: std::cell::RefCell::default(), uncounted: std::cell::RefCell::default(), spare: std::cell::RefCell::default() })
+        Ok(Self { db, ttl: TTL, live: std::cell::RefCell::default(), uncounted: std::cell::RefCell::default(), spare: std::cell::RefCell::default(), expired: std::cell::Cell::default() })
     }
 
     /// Believe in sightings for this long instead.
@@ -354,17 +356,44 @@ impl Sightings {
         }
         let block = self.db.intern(key)?;
         let conn = self.db.conn();
+        let (peer, risks) = (peer.to_string(), replica.risks.join("\n"));
+        // Nearly always it's seen as it was, only later: then nothing but
+        // when is written, not its place in each index too
+        if conn
+            .prepare_cached("UPDATE sightings SET seen = ?5 WHERE block = ?1 AND label = ?2 AND peer = ?3 AND risks = ?4")?
+            .execute(params![block, replica.label, peer, risks, now()])? > 0
+        {
+            return Ok(());
+        }
         // A copy newly seen of a block held here may leave this one spare
         let new_here = conn
             .prepare_cached("SELECT NOT EXISTS (SELECT 1 FROM sightings WHERE block = ?1 AND label = ?2) AND EXISTS (SELECT 1 FROM blocks WHERE block = ?1)")?
             .query_row(params![block, replica.label], |row| row.get::<_, bool>(0))?;
         conn.prepare_cached("INSERT OR REPLACE INTO sightings (block, label, peer, risks, seen) VALUES (?1, ?2, ?3, ?4, ?5)")?
-            .execute(params![block, replica.label, peer.to_string(), replica.risks.join("\n"), now()])?;
+            .execute(params![block, replica.label, peer, risks, now()])?;
         let mut spare = self.spare.borrow_mut();
         if new_here && spare.len() < SPARE {
             spare.insert(key.to_bytes());
         }
         Ok(())
+    }
+
+    /// Note what a member says of each of these blocks: the copies it has,
+    /// or that it has none, where that's known. All are written as one,
+    /// as each by itself would wait its turn to write.
+    fn note<'a>(&self, peer: &PeerId, said: impl IntoIterator<Item = (&'a [u8], Option<&'a [Replica]>)>) -> Result<()> {
+        self.db.atomically(|| {
+            for (key, replicas) in said {
+                let Ok(multihash) = decode(key) else {
+                    continue;
+                };
+                match replicas {
+                    Some(replicas) => replicas.iter().try_for_each(|replica| self.see(multihash.as_ref(), peer, replica))?,
+                    None => self.unsee(multihash.as_ref(), peer)?,
+                }
+            }
+            Ok(())
+        })
     }
 
     /// How many blocks wait in the queue `spare` takes from.
@@ -540,11 +569,23 @@ impl Sightings {
         Ok(sighted)
     }
 
+    /// `expire`, if it's been a while for how long that takes, which grows
+    /// with what's sighted, so it's a small share of the time however much
+    /// that is. Nothing hangs on when: what's read is only what's believed
+    /// in still. None if it isn't due.
+    pub fn expire_in_turn(&self) -> Result<Option<usize>> {
+        if self.expired.get().is_some_and(|(at, took)| at.elapsed() < took.saturating_mul(EXPIRING)) {
+            return Ok(None);
+        }
+        self.expire().map(Some)
+    }
+
     /// Forget sightings no longer believed in, and those of blocks this
     /// node no longer holds. Returns how many. A block held here whose
     /// copy elsewhere is forgotten so is suspect: its holder's been away
     /// past the sighting's time.
     pub fn expire(&self) -> Result<usize> {
+        let started = Instant::now();
         let conn = self.db.conn();
         let mut forgotten = conn.prepare_cached("DELETE FROM sightings WHERE block NOT IN (SELECT block FROM blocks)")?.execute([])?;
         let cutoff = self.cutoff();
@@ -560,6 +601,7 @@ impl Sightings {
                 suspect.execute([block])?;
             }
         }
+        self.expired.set(Some((Instant::now(), started.elapsed())));
         Ok(forgotten)
     }
 }
@@ -631,7 +673,7 @@ pub fn choose<'a>(key: &[u8], now: Counts, offers: impl IntoIterator<Item = (&'a
 /// Answer an advert: the copies held here of what it names, noting the
 /// advertiser's copies of those, and where this node would keep a block.
 pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, advert: &Advert) -> Result<Haves> {
-    let mut held = Vec::new();
+    let (mut held, mut said) = (Vec::new(), Vec::new());
     for (key, theirs) in &advert.blocks {
         let Ok(multihash) = decode(key) else {
             continue;
@@ -639,11 +681,10 @@ pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, ad
         if multihash.code() == IDENTITY || !catalog.has(multihash.as_ref())? || !catalog.visible(multihash.as_ref())? {
             continue;
         }
-        for replica in theirs {
-            sightings.see(multihash.as_ref(), peer, replica)?;
-        }
+        said.push((key.as_slice(), Some(theirs.as_slice())));
         held.push((key.clone(), catalog.replicas(multihash.as_ref())?));
     }
+    sightings.note(peer, said)?;
     Ok(Haves { held, offer: Some(offered(catalog)?) })
 }
 
@@ -832,7 +873,7 @@ impl Audit {
         scales: Scales,
         keys: impl IntoIterator<Item = Multihash>,
     ) -> Result<(Self, Vec<Advert>)> {
-        sightings.expire()?;
+        sightings.expire_in_turn()?;
         let mut audit = Self {
             me,
             blocks: BTreeMap::new(),
@@ -913,32 +954,25 @@ impl Audit {
         if let Some(offer) = haves.offer {
             self.offers.insert(peer, offer);
         }
-        // What's seen is finished with whether or not it can be noted now:
-        // sightings are made again, and an audit must go on to its end
-        let mut noting = Ok(());
         let mut held: BTreeMap<Vec<u8>, Vec<Replica>> = haves.held.into_iter().map(|(key, replicas)| (key.into_vec(), replicas)).collect();
+        let mut said = Vec::new();
         for key in asked {
-            let Ok(multihash) = decode(&key) else {
+            if decode(&key).is_err() {
                 continue;
-            };
+            }
             let Some(holding) = self.blocks.get_mut(&key) else {
                 continue;
             };
-            if let Some(replicas) = held.remove(&key) {
-                for replica in &replicas {
-                    if noting.is_ok() {
-                        noting = sightings.see(multihash.as_ref(), &peer, replica);
-                    }
-                }
-                holding.holders.insert(peer, replicas);
-            } else {
-                if noting.is_ok() {
-                    noting = sightings.unsee(multihash.as_ref(), &peer);
-                }
-                holding.holders.remove(&peer);
-            }
+            let replicas = held.remove(&key);
+            match &replicas {
+                Some(replicas) => holding.holders.insert(peer, replicas.clone()),
+                None => holding.holders.remove(&peer),
+            };
+            said.push((key, replicas));
         }
-        noting
+        // What's seen is finished with whether or not it can be noted now:
+        // sightings are made again, and an audit must go on to its end
+        sightings.note(&peer, said.iter().map(|(key, replicas)| (key.as_slice(), replicas.as_deref())))
     }
 
     /// A member which didn't answer an advert: it offers nothing.
@@ -952,8 +986,7 @@ impl Audit {
         let Some((peer, keys)) = self.pushes.remove(&request) else {
             return Ok(());
         };
-        // As in `haves`
-        let mut noting = Ok(());
+        let mut said = Vec::new();
         let mut kept: BTreeMap<Vec<u8>, Vec<Replica>> = kept.kept.into_iter().map(|(key, replicas)| (key.into_vec(), replicas)).collect();
         for key in keys {
             let Some(holding) = self.blocks.get_mut(&key) else {
@@ -962,22 +995,17 @@ impl Audit {
             holding.pushing = false;
             match kept.remove(&key) {
                 Some(replicas) => {
-                    if let Ok(multihash) = decode(&key) {
-                        for replica in &replicas {
-                            if noting.is_ok() {
-                                noting = sightings.see(multihash.as_ref(), &peer, replica);
-                            }
-                        }
-                    }
-                    holding.holders.insert(peer, replicas);
+                    holding.holders.insert(peer, replicas.clone());
                     self.report.copied = self.report.copied.saturating_add(1);
+                    said.push((key, replicas));
                 },
                 None => {
                     holding.passed.insert(peer);
                 },
             }
         }
-        noting
+        // As in `haves`
+        sightings.note(&peer, said.iter().map(|(key, replicas)| (key.as_slice(), Some(replicas.as_slice()))))
     }
 
     /// A push which got no answer: pass its target over.
@@ -1074,6 +1102,10 @@ impl Audit {
         self.report.clone()
     }
 }
+
+/// How many times as long as `Sightings::expire` took it's left before it's
+/// done again.
+const EXPIRING: u32 = 100;
 
 /// The interval the trickle keeps when there's nothing to do.
 pub const CALM: Duration = Duration::from_mins(1);
@@ -1503,6 +1535,18 @@ mod tests {
         assert_eq!((rest.len(), more), (1, false));
         sightings.cleared(&rest).expect("cleared");
         assert_eq!(sightings.suspects(2).expect("suspects"), (Vec::new(), false));
+    }
+
+    #[test]
+    fn expiring_waits_for_as_long_as_it_takes() {
+        let (db, _catalog, _blocks) = catalog_of(1);
+        let sightings = Sightings::open(db).expect("open");
+        assert_eq!(sightings.expire_in_turn().expect("expire"), Some(0), "at first");
+        let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs)).expect("since boot");
+        sightings.expired.set(Some((ago(50), Duration::from_secs(1))));
+        assert_eq!(sightings.expire_in_turn().expect("expire"), None, "a second's work, 50 s ago");
+        sightings.expired.set(Some((ago(50), Duration::from_millis(1))));
+        assert_eq!(sightings.expire_in_turn().expect("expire"), Some(0), "a moment's");
     }
 
     #[test]

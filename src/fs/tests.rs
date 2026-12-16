@@ -155,6 +155,72 @@ fn a_path_given_is_the_soups_once_its_dot_dots_are_taken_off() {
     assert_eq!(below(&mounts, Path::new("/m/soup/../x")), None, "out of the mount");
 }
 
+/// A block's found by its file's path as it is now, from a piece of the
+/// file up through every anchor's mount; not by those of older versions of
+/// the directories above, unless there's none now.
+#[test]
+fn a_block_is_named_by_the_paths_its_file_has_now() {
+    use crate::store::names::Standing;
+    let scratch = Scratch::new("fs-names");
+    let (mut catalog, vault, files) = soup(&scratch);
+    // Big enough to be pieces, each its own
+    let big: String = (0..60_000).map(|n: u32| n.to_string() + "\n").collect();
+    write(&files.join("notes/big.txt"), &big);
+    let pieces = Importer { chunk_size: 100_000, ..importer() };
+    let set = |catalog: &mut Catalog, files: &Path| {
+        let value = AnyCid::V1(pieces.add_path(files, catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+        catalog.set_anchor(&vault, &value).expect("set");
+    };
+    set(&mut catalog, &files);
+    let leaves = |catalog: &Catalog, path: &str| -> Vec<Link> {
+        let cid = find(catalog, Path::new(path)).expect("find").at.expect("there");
+        let links = crate::links::links(cid.codec(), catalog.get_block(&cid).expect("get").expect("here").data()).expect("links");
+        if links.is_empty() { vec![cid] } else { links }
+    };
+    let names = |catalog: &Catalog, cid: &Link| -> Vec<(String, Standing)> {
+        catalog.names_of([cid.multihash()]).expect("names").remove(0).into_iter().map(|(path, standing)| (path.display().to_string(), standing)).collect()
+    };
+    let one = |path: &str, standing| vec![(path.to_owned(), standing)];
+    let (a, b, piece) = (leaves(&catalog, "vault/notes/a.md").remove(0), leaves(&catalog, "vault/notes/b.md").remove(0), leaves(&catalog, "vault/notes/big.txt").remove(2));
+    assert_eq!(names(&catalog, &a), one("vault/notes/a.md", Standing::Now));
+    assert_eq!(names(&catalog, &piece), one("vault/notes/big.txt", Standing::Now));
+
+    // Of older versions, and of what's gone, with another beside them as it was
+    write(&files.join("notes/a.md"), "another a");
+    fs::remove_file(files.join("notes/b.md")).expect("remove");
+    set(&mut catalog, &files);
+    assert_eq!(names(&catalog, &a), one("vault/notes/a.md", Standing::Older));
+    assert_eq!(names(&catalog, &b), one("vault/notes/b.md", Standing::Gone));
+    assert_eq!(names(&catalog, &piece), one("vault/notes/big.txt", Standing::Now));
+
+    // Mounted somewhere else since, it's where it's mounted now
+    let top = scratch.path().join("top");
+    fs::create_dir_all(top.join("kept")).expect("mkdir");
+    fs::rename(top.join("vault"), top.join("kept/safe")).expect("rename");
+    let moved = add(&mut catalog, &top);
+    let root = catalog.root_anchor().expect("root").expect("a root");
+    catalog.set_anchor(&root, &moved).expect("set");
+    assert_eq!(names(&catalog, &piece), one("kept/safe/notes/big.txt", Standing::Now));
+
+    // In two places, it's both
+    fs::copy(files.join("notes/big.txt"), files.join("copy.txt")).expect("copy");
+    set(&mut catalog, &files);
+    assert_eq!(names(&catalog, &piece), [("kept/safe/copy.txt".to_owned(), Standing::Now), ("kept/safe/notes/big.txt".to_owned(), Standing::Now)]);
+
+    // An anchor mounted nowhere is under `anchors/`, and what's in none has no name
+    let loose = catalog.new_anchor().expect("anchor");
+    let alone = scratch.path().join("alone");
+    write(&alone.join("c.txt"), "alone");
+    let value = add(&mut catalog, &alone);
+    assert!(names(&catalog, &leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0)).is_empty());
+    catalog.set_anchor(&loose, &value).expect("set");
+    assert_eq!(names(&catalog, &leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0)), one(&format!("anchors/{loose}/c.txt"), Standing::Now));
+    // Nor is it said to be there where it's somewhere mounted as well
+    fs::copy(alone.join("c.txt"), files.join("c.txt")).expect("copy");
+    set(&mut catalog, &files);
+    assert_eq!(names(&catalog, &leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0)), one("kept/safe/c.txt", Standing::Now));
+}
+
 #[test]
 fn mountinfo_paths_are_unescaped() {
     assert_eq!(unescape(r"/home/me/my\040soup"), PathBuf::from("/home/me/my soup"));
