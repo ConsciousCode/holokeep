@@ -468,3 +468,15 @@ have followed every link and filtered; they stop at each anchor and ask
 what it is *now*. Ninety-seven hashes turned into file names, and five of
 them were losses nobody knew of, one of which was sitting on theseus all
 along under another name. A hash in a list tells no one anything.
+
+## 2026-12-16, the lamp that's lit when you open the door
+
+miny's node ran only while someone was logged in. So every time I went to
+see whether it was running, it was. I had a fine story about altered
+packets, true as far as it went, and it kept me from reading the start time
+at the top of the log: the second I'd logged in.
+
+Then QUIC. I like that the stranger has to speak first and gets silence for
+it. And I had a theory about two dials colliding, a good one, with a lesson
+of ours behind it. It changed nothing, so I counted sockets, which I should
+have done before writing the theory into code.

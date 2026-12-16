@@ -76,6 +76,7 @@ become. Add a line to the right index for each new note.
 - [groups-beyond-the-mesh](decisions/groups-beyond-the-mesh.md): proposed, deferred: groups as histories of grants held by no one key, spanning meshes through sealed anchors whose readers they decide
 - [owner-device-split-opt-in](decisions/owner-device-split-opt-in.md): accepted: the owner's own device key, apart from node.key, opt-in for existing repos by a command with the passphrase
 - [a-split-machine-is-only-a-machine](decisions/a-split-machine-is-only-a-machine.md): accepted: after `hk device split`, node.key is only a machine, by its /mesh/machine grant; its certificate retracted, its claims re-signed (0.8.0)
+- [quic-proves-the-swarm-key](decisions/quic-proves-the-swarm-key.md): QUIC between members, each end proving the swarm key first; a stranger may learn a peer ID; TCP kept near by
 
 ## Lessons
 
@@ -122,6 +123,7 @@ become. Add a line to the right index for each new note.
 - [a-breath-before-the-keep](lessons/a-breath-before-the-keep.md): a block added with --copies 1 got copied out: an import's breath clock ran while it waited for the lock, so it committed the block before its keep; guard `a_breathing_batch_counts_from_when_it_has_the_lock`
 - [every-tomb-read-to-connect](lessons/every-tomb-read-to-connect.md): members connecting and the node's own trims held it for seconds: queries about one key read whole tables, and signatures were read whole to list CIDs; guards `what_connecting_and_trimming_ask_reads_no_whole_table`, `whether_a_volume_is_shared_is_looked_up`, `a_tomb_follows_what_its_gone_claim_was_about`
 - [a-leaf-let-go-wrote-its-file-again](lessons/a-leaf-let-go-wrote-its-file-again.md): a trim letting go of one leaf of a kept file wrote all the rest of it out, up to 35 s in the event loop; holes are punched now; guard `a_leaf_going_leaves_a_hole_in_its_kept_file`
+- [miny-ran-only-while-logged-in](lessons/miny-ran-only-while-logged-in.md): the relay's node stopped at each logout, lingering being off; look at when a service started before blaming the network
 
 ## Episodes
 

@@ -102,7 +102,7 @@ snapshot of the one in the soup) says how each piece works.
   command for all four. To update one by hand,
   copy `target/release/hk` over and restart the daemon: no need to pull
   and build there.
-- Ports: 4011 the mesh, 4015 Amino (TCP and UDP, for QUIC), 4014 the
+- Ports: 4011 the mesh (TCP and UDP, for QUIC), 4015 Amino (TCP and UDP, for QUIC), 4014 the
   gateway (local by default). 4001 is Kubo's, nothing of hk's.
 
 ## Shell safety

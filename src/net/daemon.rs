@@ -677,6 +677,7 @@ fn start(node: &mut Node, place: &Place, listen: &Listen, alone: bool) -> Result
         eprintln!("not naming this device: {e}");
     }
     node.listen(listen.members.clone())?;
+    node.listen_over_quic(&listen.members);
     if let Some(clients) = &listen.clients {
         node.listen_for_clients(clients.clone())?;
     }
@@ -1460,6 +1461,7 @@ fn peers(node: &Node) -> Result<String> {
     for (peer, addrs) in node.members().list()?.into_iter().filter(|(peer, _)| *peer != node.peer_id()) {
         let state = match connected.contains(&peer) {
             true if node.relayed_only(&peer) => "connected through a relay",
+            true if node.over_quic(&peer) => "connected over QUIC",
             true => "connected",
             false => "-",
         };

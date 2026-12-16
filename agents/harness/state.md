@@ -71,6 +71,13 @@ git and in the watch.
   did through Navi right after: so it's Navi, or its link to that box. A
   failed decrypt over TCP has to end the connection. QUIC would drop the packet and have it sent again, but
   `pnet` (the swarm key) doesn't work over QUIC: the user's to decide.
+- **QUIC between members** (0.10.1, 2026-12-16, [[quic-proves-the-swarm-key]]):
+  beside TCP on 4011. miny's firewall has UDP 4011 open (the user). Not yet
+  seen live: whether ender and miny connect over it through Navi, and
+  whether punching through works between NATs. miny's node ran only while
+  someone was logged in till 12-16 ([[miny-ran-only-while-logged-in]]).
+  theseus since 0.10.0: its trims no longer hold it; answers to `adverts`
+  still do, up to 2.7 s, 14 times in 11 min: next there.
 - **0.10.0** (schema 23, 2026-12-15): letting go of one leaf of a kept file
   punches a hole where it was, rather than writing the rest out
   ([[a-leaf-let-go-wrote-its-file-again]]), which held theseus up to 35 s;

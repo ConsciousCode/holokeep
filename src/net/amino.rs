@@ -403,18 +403,6 @@ pub fn transport(key: &Keypair) -> Result<(Boxed<(PeerId, StreamMuxerBox)>, rela
     Ok((libp2p::dns::tokio::Transport::system(either)?.boxed(), client))
 }
 
-/// Where QUIC listens beside TCP: the same address and port, over UDP.
-/// None if it isn't TCP over IP.
-pub fn quic_beside(addr: &Multiaddr) -> Option<Multiaddr> {
-    use libp2p::multiaddr::Protocol;
-    let mut protocols = addr.iter();
-    let ip = protocols.next().filter(|ip| matches!(ip, Protocol::Ip4(_) | Protocol::Ip6(_)))?;
-    let Some(Protocol::Tcp(port)) = protocols.next() else {
-        return None;
-    };
-    protocols.next().is_none().then(|| Multiaddr::empty().with(ip).with(Protocol::Udp(port)).with(Protocol::QuicV1))
-}
-
 /// What happens that whoever runs the swarm may care about.
 #[derive(Debug)]
 pub enum Event {
@@ -1517,7 +1505,7 @@ pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multi
                 amino.cooperate(crate::config::Config::load(&repo).ok().and_then(|config| config.node.cooperative).unwrap_or(crate::config::COOPERATIVE));
                 amino.route_by(routers);
                 amino.gateway_requests(gateway_requests);
-                if let Some(quic) = quic_beside(&addr) {
+                if let Some(quic) = super::quic::beside(&addr) {
                     amino.listen(quic)?;
                 }
                 amino.listen(addr)?;

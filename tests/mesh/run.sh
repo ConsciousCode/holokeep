@@ -1038,6 +1038,30 @@ scenario_relayed() {
     on_fail=
 }
 
+# Two machines listening over QUIC alone, so what's between them is over it
+scenario_quic() {
+    local peer note side
+    for side in packets parcels; do
+        machine "$side"
+        invite one "$side"
+        node_up "$side" --listen /ip4/0.0.0.0/udp/4011/quic-v1
+    done
+    peer=$(on parcels hk node id)
+    on_fail='for n in packets parcels; do echo "--- $n"; on $n hk node peers | cut -c1-200; on $n tail -n 20 /tmp/node.log; done'
+    wait_for "packets and parcels to connect over QUIC" sh_on packets "hk node peers | grep '^$peer' | grep -q 'connected over QUIC'"
+    # Those listening over TCP too are reached over that, on one network
+    peer=$(on two hk node id)
+    wait_for "one and two to be connected over TCP" sh_on one "hk node peers | grep '^$peer' | cut -f2 | grep -qx connected"
+    sh_on packets 'head -c 5000000 /dev/urandom > /tmp/big'
+    note=$(on packets hk add -q /tmp/big)
+    wait_for "parcels to fetch what packets added" on parcels hk dag fetch "$note"
+    [ "$(sh_on parcels "hk cat $note | sha256sum")" = "$(sh_on packets 'sha256sum < /tmp/big')" ] || fail "parcels read something else"
+    sh_on parcels "hk node peers | grep '^$(on packets hk node id)' | grep -q 'connected over QUIC'" || fail "parcels isn't connected over QUIC any more"
+    on_fail=
+    node_down packets
+    node_down parcels
+}
+
 # A thin client of one, in a sandbox: no repo, just a key and a ticket,
 # every command asking one, as ezra's user
 scenario_thin() {
@@ -1424,7 +1448,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

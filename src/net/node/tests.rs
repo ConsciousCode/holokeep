@@ -40,6 +40,50 @@ async fn relayed_node(swarm_key: PreSharedKey, relays: bool, listens: bool) -> N
     node
 }
 
+/// On a network of one's own, members connected over both TCP and QUIC
+/// come to TCP alone, whichever was first; and keep QUIC if it's all
+/// there is.
+#[tokio::test]
+async fn near_by_tcp_takes_over_from_quic() {
+    use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
+    let swarm_key = mesh::fresh_swarm_key().expect("key");
+    let both = async || {
+        let key = Keypair::generate_ed25519();
+        let members = Members::open(Db::memory().expect("db"), crate::net::mesh::MAIN).expect("members");
+        let ports = Ports::default();
+        let tcp = transport(tcp::tokio::Transport::new(tcp::Config::default()), &key, swarm_key, ports.clone()).expect("tcp");
+        let either = crate::net::quic::transport(&key, &swarm_key).expect("quic").or_transport(tcp).map(|either, _| either.into_inner()).boxed();
+        let catalog = Catalog::standard(Db::memory().expect("db")).expect("catalog");
+        let mut node = Node::new(either, &key, catalog, members, false, ports, Tunables::default()).expect("node");
+        for addr in ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"] {
+            node.listen(addr.parse().expect("addr")).expect("listen");
+            while !matches!(node.next().await.expect("event"), Event::Listening(_)) {}
+        }
+        node
+    };
+    let (mut a, mut b) = (both().await, both().await);
+    for (node, other) in [(&a, b.peer_id()), (&b, a.peer_id())] {
+        node.members().add(&other).expect("add");
+    }
+    a.reload().expect("reload");
+    b.reload().expect("reload");
+    let at = |node: &Node, over: &str| node.listeners().into_iter().find(|addr| addr.to_string().contains(over)).expect("an address");
+    let (quic, tcp, to) = (at(&b, "quic-v1"), at(&b, "/tcp/"), b.peer_id());
+    let dial = |node: &mut Node, addr: &Multiaddr| node.swarm.dial(DialOpts::peer_id(to).condition(PeerCondition::Always).addresses(vec![addr.clone()]).build()).expect("dial");
+    let over = |node: &Node| node.direct.values().map(|(_, over)| *over).collect::<Vec<_>>();
+    dial(&mut a, &quic);
+    assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| over(node) == [Over::QuicNear])).await, "not connected over QUIC");
+    assert!(a.over_quic(&to));
+    dial(&mut a, &tcp);
+    assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| over(node) == [Over::Tcp])).await, "{:?} {:?}", over(&a), over(&b));
+    assert!(!a.over_quic(&to));
+    // Dialled again after, it's dropped again: both have seen it come and go
+    dial(&mut a, &quic);
+    within(Duration::from_secs(3), &mut [&mut a, &mut b], |_| false).await;
+    assert_eq!((over(&a), over(&b)), (vec![Over::Tcp], vec![Over::Tcp]));
+    assert!(a.connected().contains(&to));
+}
+
 /// Invite one node to another's mesh, as `hk node invite` and `join` do.
 fn invite(inviter: &Node, joiner: &Node, swarm_key: PreSharedKey) {
     inviter.members().add(&joiner.peer_id()).expect("add");

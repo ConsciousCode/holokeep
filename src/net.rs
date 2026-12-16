@@ -20,6 +20,7 @@ pub mod local;
 pub mod mesh;
 pub mod node;
 pub mod presence;
+pub mod quic;
 pub mod serve;
 pub mod structure;
 pub mod thin;

@@ -121,3 +121,20 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   swarm key there (the user asked what the issue with strangers is);
   telling the user when something's lost, unasked; a crash between a part's
   second name being made and the commit leaves a stray name in `.parts`.
+
+## 0.10.1 (2026-12-16)
+
+- Vivarium's back, from theseus's copy. The user lets the rest go: "Occult
+  and Downloads luckily don't matter that much."
+- `target/debug/incremental` was 192 GB, which `cargo sweep` never touches.
+  Deleted, and incremental builds turned off: "Ideally we shouldn't let it
+  get over 10 GB, longer compile times are well worth it".
+- miny's node ran only while someone was logged in
+  ([[miny-ran-only-while-logged-in]]). The user turned lingering on.
+- QUIC between members ([[quic-proves-the-swarm-key]]). Two new nodes on one
+  network came out on QUIC where TCP was meant. I guessed at two dials at
+  once spoiling each other, and leaving QUIC out of the first changed
+  nothing (8 of 12, against 6 of 8). Counting sockets showed TCP had been
+  there all along, with Kademlia's own dial beside it.
+- **Left open:** QUIC seen live through Navi; theseus's `adverts` answers;
+  79 containers left from mesh runs that were stopped, all exited.

@@ -122,6 +122,14 @@ pub fn fresh_swarm_key() -> Result<PreSharedKey> {
     Ok(PreSharedKey::new(key))
 }
 
+/// A swarm key's own bytes, which it gives only in the form it's filed.
+pub fn swarm_key_bytes(key: &PreSharedKey) -> Result<[u8; 32]> {
+    let text = key.to_string();
+    let hex = text.lines().nth(2).unwrap_or_default();
+    let bytes: Option<Vec<u8>> = (0..64_usize).step_by(2).map(|at| hex.get(at..at.saturating_add(2)).and_then(|byte| u8::from_str_radix(byte, 16).ok())).collect();
+    bytes.and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| Error::Invalid("the swarm key isn't 32 bytes".into()))
+}
+
 /// Keep a swarm key, unless there's already a different one: a mesh has
 /// one.
 pub fn set_swarm_key(dir: &Path, key: PreSharedKey) -> Result<()> {

@@ -1,8 +1,10 @@
 //! A node in the mesh: a libp2p swarm over a private network, letting in
 //! only members.
 //!
-//! - `pnet` encrypts every connection with the swarm key before anything
-//!   else, so only the mesh can speak to it; it works over TCP, not QUIC.
+//! - Over TCP, `pnet` encrypts every connection with the swarm key before
+//!   anything else, so only the mesh can speak to it. Over QUIC, where it
+//!   can't, each end proves it has the key before anything's said; see
+//!   `quic`.
 //! - The allow list shuts out peers which have the key but aren't
 //!   members.
 //! - Members tell each other of the members they know, whenever they
@@ -62,6 +64,7 @@ use super::hosts::{self, Host, Hosts};
 use crate::multihash::Multihash;
 use crate::store::BlockIndex;
 use super::mesh::{Error, Members, Result, unless_busy};
+use super::quic::Over;
 use super::structure::{self, Cursors, Notice, Wants};
 use super::trim::{self, Ack, Dropped, Grant, Intent, Trim};
 use crate::cid::{Cid as _, CidRef};
@@ -523,6 +526,8 @@ pub struct Node {
     /// Where each peer this dialled was reached, directly.
     dialled_at: HashMap<PeerId, Multiaddr>,
     circuits: HashMap<libp2p::swarm::ConnectionId, PeerId>,
+    /// The direct connections open: whose, and what they're over.
+    direct: HashMap<libp2p::swarm::ConnectionId, (PeerId, Over)>,
     /// The catalog's generation when members were last noticed of what
     /// arrived.
     noticed: i64,
@@ -646,18 +651,22 @@ fn event_kind(event: &SwarmEvent<BehaviourEvent>) -> String {
 }
 
 impl Node {
-    /// A node over TCP, finding members on the LAN by mDNS, and reaching
+    /// A node over TCP and QUIC, finding members on the LAN by mDNS, and reaching
     /// them through relays where it can't otherwise; or a client's, with
-    /// no private network, finding its member where it was told.
+    /// no private network and TCP alone, finding its member where it was
+    /// told.
     pub fn tcp(key: &Keypair, swarm_key: PreSharedKey, catalog: Catalog, members: Members, tunables: Tunables) -> Result<Self> {
         // Addresses may name hosts, /dns4/relay.example.com/tcp/4011
-        let base = libp2p::dns::tokio::Transport::system(tcp::tokio::Transport::new(tcp::Config::default().nodelay(true)))?;
+        let named = |transport| libp2p::dns::tokio::Transport::system(transport).map(Transport::boxed);
+        let base = tcp::tokio::Transport::new(tcp::Config::default().nodelay(true));
         if members.client_of()?.is_some() {
-            return Self::new(super::clients::client_transport(base, key)?, key, catalog, members, false, Ports::default(), tunables);
+            return Self::new(named(super::clients::client_transport(base, key)?)?, key, catalog, members, false, Ports::default(), tunables);
         }
         let ports = Ports::default();
         let (relayed, client) = relay::client::new(key.public().to_peer_id());
-        Self::relayed(transport(relayed.or_transport(base), key, swarm_key, ports.clone())?, client, key, catalog, members, true, ports, tunables)
+        let quic = super::quic::transport(key, &swarm_key)?;
+        let either = quic.or_transport(transport(relayed.or_transport(base), key, swarm_key, ports.clone())?).map(|either, _| either.into_inner()).boxed();
+        Self::relayed(named(either)?, client, key, catalog, members, true, ports, tunables)
     }
 
     /// A node over a transport, with or without mDNS, its transport
@@ -773,7 +782,7 @@ impl Node {
             reusing: HashMap::new(),
             relays: HashMap::new(),
             dialled_at: HashMap::new(),
-            circuits: HashMap::new(),
+            circuits: HashMap::new(), direct: HashMap::new(),
             noticed: 0,
         };
         node.reload()?;
@@ -2899,6 +2908,17 @@ impl Node {
         self.swarm.listen_on(addr).map(drop).map_err(|e| Error::Invalid(format!("listen: {e}")))
     }
 
+    /// Listen for members over QUIC too, beside an address this listens on
+    /// over TCP, if it's one QUIC has a like for. Nothing depends on it,
+    /// so it's only said if it can't.
+    pub fn listen_over_quic(&mut self, addr: &Multiaddr) {
+        if let Some(quic) = super::quic::beside(addr)
+            && let Err(e) = self.listen(quic.clone())
+        {
+            eprintln!("not listening over QUIC at {quic}, only TCP: {e}");
+        }
+    }
+
     /// Listen for clients too, apart from members: see `clients`.
     pub fn listen_for_clients(&mut self, addr: Multiaddr) -> Result<()> {
         if self.client_of.is_some() {
@@ -2986,6 +3006,12 @@ impl Node {
     /// Whether this relays between members.
     pub fn relaying(&self) -> bool {
         self.swarm.behaviour().relay.is_enabled()
+    }
+
+    /// Whether a peer's connected over QUIC, and not TCP.
+    pub fn over_quic(&self, peer: &PeerId) -> bool {
+        let mut over = self.direct.values().filter(|(to, _)| to == peer).map(|(_, over)| *over).peekable();
+        over.peek().is_some() && over.all(|over| over != Over::Tcp)
     }
 
     /// Whether a peer's connected through relays and no other way.
@@ -3321,12 +3347,27 @@ impl Node {
             self.circuits.insert(connection, peer);
             return;
         }
+        self.direct.insert(connection, (peer, Over::of(endpoint.get_remote_address())));
+        self.drop_quic_near(&peer);
         if endpoint.is_dialer() {
             self.dialled_at.insert(peer, endpoint.get_remote_address().clone());
         }
         let circuits: Vec<_> = self.circuits.iter().filter(|(_, through)| **through == peer).map(|(circuit, _)| *circuit).collect();
         for circuit in circuits {
             self.swarm.close_connection(circuit);
+        }
+    }
+
+    /// Drop a peer's connections over QUIC on a network of one's own, if
+    /// it's connected over TCP too: Kademlia dials by itself, so there
+    /// may be both.
+    fn drop_quic_near(&mut self, peer: &PeerId) {
+        let over = |over: Over| self.direct.iter().filter(move |(_, (to, by))| to == peer && *by == over).map(|(connection, _)| *connection);
+        if over(Over::Tcp).next().is_none() {
+            return;
+        }
+        for connection in over(Over::QuicNear) {
+            self.swarm.close_connection(connection);
         }
     }
 
@@ -3396,6 +3437,7 @@ impl Node {
             },
             SwarmEvent::ConnectionClosed { peer_id, connection_id, num_established, endpoint, cause } => {
                 self.circuits.remove(&connection_id);
+                self.direct.remove(&connection_id);
                 if num_established > 0 {
                     return Ok(None);
                 }

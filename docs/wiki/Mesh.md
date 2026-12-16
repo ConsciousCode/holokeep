@@ -45,25 +45,68 @@ stuck:
 
 ## Transport
 
-Members communicate using libp2p (a peer-to-peer networking library) over
-TCP, in these layers:
+Members communicate using libp2p (a peer-to-peer networking library), over
+TCP or over [[#QUIC]]. Over TCP, it's in these layers:
 
 1. **pnet**: libp2p's private network layer. It uses a pre-shared key (in
    Kubo's `swarm.key` format), the *swarm key*, and applies it before
    anything else is said. A machine without the key can't communicate with
-   the mesh at all. (This also rules out the QUIC transport.)
+   the mesh at all.
 2. **noise**, which authenticates each side using the node's ed25519 key.
 3. **yamux**, which carries many streams over one connection (multiplexing).
 
 Members can also listen for [[#Clients|clients]] (devices that visit without
 being members) on a separate port. Connections there skip pnet, because
-clients don't have the key.
+clients don't have the key. They're over TCP only.
 
 The libp2p behaviours (protocol modules) in use are identify, ping, mDNS
 (discovery on the local network), Kademlia (a distributed hash table for
 finding peers) under the name `/holokeep/kad/1.0.0` (which keeps it separate
 from Amino's, the public IPFS network's), circuit relay v2 and DCUtR (both
 described below), and the request-response protocols listed below.
+
+### QUIC
+
+QUIC is a transport over UDP, with its own encryption and its own way of carrying
+many streams at once, so it replaces noise and yamux. A member listens for it at
+the same address and port number as TCP (UDP port 4011 by default). If it can't,
+it says so and uses TCP alone.
+
+QUIC drops a packet that was altered on the way, and sends it again. Over TCP, an
+altered packet that gets past TCP's own weak checksum can't be decrypted, and the
+whole connection has to end. Some routers alter packets, and a large upload
+through one may never finish over TCP.
+
+pnet encrypts a stream, so it can't be used under QUIC, which sends packets.
+Instead, each side proves that it holds the swarm key before the connection can be
+used for anything:
+
+1. The member that dialled opens the first stream and sends 32 random bytes and a
+   proof.
+2. The member that was dialled checks the proof. Only if it's right does it answer,
+   with a proof of its own over the same random bytes.
+3. The member that dialled checks that.
+
+A proof is an HMAC-SHA256 under the swarm key, covering which side it's from, the
+random bytes, and both peer IDs. QUIC's handshake has already proved the peer IDs,
+so a proof is of no use to anyone it's passed on to. If a proof is wrong, or takes
+longer than 20 seconds, the connection is closed.
+
+This protects less than pnet does in one way: a machine without the swarm key can
+complete QUIC's own handshake, and so learns the node's peer ID and that the node
+is running. It learns nothing else.
+
+Which of the two is used depends on where the other member is:
+
+- **On a private network**, such as at home, QUIC is dialled a second after TCP, so
+  it's only used if the member can't be reached over TCP by then. If both connect
+  anyway, the QUIC connection is dropped. While a node is busy, the operating system goes on receiving TCP for it, but
+  drops UDP packets once a small buffer is full.
+- **Anywhere else**, both are dialled at once and the first to connect is used.
+  That's usually QUIC, which takes fewer round trips to connect.
+
+`hk node peers` shows `connected over QUIC` for a member reached that way. Older
+builds, before 0.10.1, only use TCP, and still connect.
 
 ## Relays
 
@@ -104,8 +147,10 @@ Use a server with a public address.
 
 1. Run `hk node id` on the server, then `hk node invite <id>` on a member,
    then `hk node join <ticket>` back on the server.
-2. Set `relay = true` in the server's `config.toml`, open TCP port 4011, and
-   run `hk node run`.
+2. Set `relay = true` in the server's `config.toml`, open port 4011 for both TCP
+   and UDP, and run `hk node run`. On a server, also run `loginctl enable-linger`
+   as the user whose service it is: without it, systemd stops the node whenever
+   that user logs out.
 3. On any member, run
    `hk node reach <id> /ip4/<its address>/tcp/4011` (or
    `/dns4/<its name>/tcp/4011`). The relay can't dial members that are behind
@@ -117,9 +162,8 @@ A member that's offline when you do step 3 learns the address once it
 connects to a member that knows it. So either run the command while the
 members are connected to each other, or run it on each of them.
 
-Hole punching happens over TCP, because pnet rules out QUIC. This works with
-fewer kinds of NAT than QUIC would. Where it fails, the relay carries the
-traffic.
+Hole punching is tried over both TCP and QUIC. QUIC works with more kinds of NAT.
+Where both fail, the relay carries the traffic.
 
 ## Joining
 

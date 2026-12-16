@@ -340,7 +340,7 @@ async fn a_dag_is_had_of_a_gateway_a_router_finds_each_block_checked() {
 
 #[test]
 fn quic_listens_beside_tcp_on_the_same_port() {
-    let at = |addr: &str| quic_beside(&addr.parse().expect("multiaddr")).map(|quic| quic.to_string());
+    let at = |addr: &str| crate::net::quic::beside(&addr.parse().expect("multiaddr")).map(|quic| quic.to_string());
     assert_eq!(at("/ip4/0.0.0.0/tcp/4015").as_deref(), Some("/ip4/0.0.0.0/udp/4015/quic-v1"));
     assert_eq!(at("/ip6/::/tcp/4001").as_deref(), Some("/ip6/::/udp/4001/quic-v1"));
     assert_eq!(at("/ip4/0.0.0.0/udp/4015/quic-v1"), None);
