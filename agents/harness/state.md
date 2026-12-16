@@ -83,8 +83,8 @@ git and in the watch.
   theseus since 0.10.0: its trims no longer hold it, and what did was the
   3.5 min after each start, its mount committing 17.7 GB of disc images again
   ([[a-repeated-block-read-32-gb-again]]), 2 min with 0.10.2,
-  which still read the repeats, and noted since 0.11.0 so it isn't read: to
-  be seen live, from the second start on.
+  which still read the repeats, and noted since 0.11.0 so it isn't read: seen
+  live, 114 s to 5 s at the second start.
   Committed files stay in work directories (32 GB there), as folding is off
   till what dropped the six wiki pages is found (`FOLDS`).
 - **0.10.0** (schema 23, 2026-12-15): letting go of one leaf of a kept file
@@ -328,3 +328,19 @@ git and in the watch.
     protected yet. The "live keep" said of it before was an
     inference from `visible_to_others`'s cost, never checked.
   - Placement units ([[placement-units]]).
+
+## Open since 2026-12-16, found checking 0.11.1 live
+
+- **Ten blocks are gone from ender, theseus and miny**, tails of two images
+  under `coding/kink/image` among them. ender's scan on 12-15 at 23:58
+  reported none of them; miny's on 12-16 at 12:17 did. miny had held all ten,
+  ender and theseus some. Not known: who let the last copy go (bubby isn't
+  ours to look at), or whether trims on two machines can each count on the
+  other's copy.
+- **miny reported 1,221 blocks lost in the seconds its members reconnected**,
+  which its next scan took back. Likely, not shown: just connected, they
+  answered as to a stranger ([[grants-arrive-late]]).
+- `looking for what's lost` still holds miny 9 s before the first batch:
+  `walk_missed_holders` or `forget_gone_kept`.
+- A node stopped doesn't close its QUIC connections, so members find out by
+  ping, 40 s later, where TCP told them at once.
