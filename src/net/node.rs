@@ -1054,13 +1054,13 @@ impl Node {
     }
 
     /// Every grant of the mesh here, and what makes each count, as sent
-    /// to another member: by CID, with the bytes.
-    fn grant_evidence(&self) -> Result<Vec<(Link, Vec<u8>)>> {
+    /// to another member, by CID: read only as they're sent.
+    fn grant_evidence(&self) -> Result<Vec<Link>> {
         let Some((_, state)) = &self.granted else {
             return Ok(Vec::new());
         };
         let grants: Vec<Link> = state.grants().chain(state.waiting()).cloned().collect();
-        Ok(self.catalog.grant_blocks(&grants, &state.users())?)
+        Ok(self.catalog.grant_evidence(&grants, &state.users())?)
     }
 
     /// Work out the mesh's grants afresh, if it has them, and list as
@@ -1072,11 +1072,8 @@ impl Node {
         // may hold a grant before it's worked out, as what's about a key
         // whose certificate goes with them; the evidence as it was when last
         // worked out, as what's here now may have come since, unseen
-        let cids = |node: &Self| -> Result<(Vec<Link>, Vec<Link>)> {
-            let grants = node.granted.as_ref().map(|(_, state)| state.grants().chain(state.waiting()).cloned().collect()).unwrap_or_default();
-            Ok((grants, node.grant_evidence()?.into_iter().map(|(cid, _)| cid).collect()))
-        };
-        let before = (cids(self)?.0, std::mem::take(&mut self.evidence));
+        let grants = |node: &Self| -> Vec<Link> { node.granted.as_ref().map(|(_, state)| state.grants().chain(state.waiting()).cloned().collect()).unwrap_or_default() };
+        let before = (grants(self), std::mem::take(&mut self.evidence));
         // What a grant gave till a time that's passed, gone: news as much
         let lapsed = self.granted.as_ref().and_then(|(_, state)| state.next_expiry()).is_some_and(|until| until <= now_secs());
         self.granted = match self.members.genesis()? {
@@ -1089,7 +1086,7 @@ impl Node {
             },
             None => None,
         };
-        let after = cids(self)?;
+        let after = (grants(self), self.grant_evidence()?);
         let changed = before != after || lapsed;
         self.evidence = after.1;
         // Who may read and write whose views of anchors, for counting sets:
@@ -1129,7 +1126,7 @@ impl Node {
     fn ask_grants(&mut self, peer: PeerId) -> Result<()> {
         let evidence = self.grant_evidence()?;
         let have = match (&self.granted, self.members.genesis()?) {
-            (Some((genesis, _)), _) => Have::new(genesis, evidence.into_iter().map(|(cid, _)| cid)),
+            (Some((genesis, _)), _) => Have::new(genesis, evidence),
             // Its first grant known, as a ticket says, or a member named
             // it, but not yet here
             (None, Some(genesis)) => Have::new(&genesis, []),
@@ -1198,10 +1195,10 @@ impl Node {
                     Some((genesis, _)) if request.of(genesis) => {
                         let theirs: HashSet<Vec<u8>> = request.grants().iter().map(CidRef::to_bytes).collect();
                         let mine = self.grant_evidence()?;
-                        let ours: HashSet<Vec<u8>> = mine.iter().map(|(cid, _)| cid.to_bytes()).collect();
+                        let ours: HashSet<Vec<u8>> = mine.iter().map(Link::to_bytes).collect();
                         let behind = theirs.iter().any(|cid| !ours.contains(cid));
-                        let missing = mine.into_iter().filter(|(cid, _)| !theirs.contains(&cid.to_bytes())).collect();
-                        (Sent::new(missing), behind)
+                        let missing: Vec<Link> = mine.into_iter().filter(|cid| !theirs.contains(&cid.to_bytes())).collect();
+                        (Sent::new(self.catalog.claim_blocks(&missing)?), behind)
                     },
                     // Joined before the mesh had grants: ask for them
                     // under the first the member names, to see who founded it

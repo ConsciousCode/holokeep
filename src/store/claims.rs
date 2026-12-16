@@ -494,6 +494,9 @@ const SCHEMA: &str =
          -- as an index of every kind was for the lost, by the hundred
          -- thousand.
          CREATE INDEX IF NOT EXISTS claims_keep ON claims (id) WHERE kind = 'keep';
+         -- As few, and asked for with every member's connection
+         CREATE INDEX IF NOT EXISTS claims_grant ON claims (id) WHERE kind = 'grant';
+         CREATE INDEX IF NOT EXISTS claims_device ON claims (id) WHERE kind = 'device';
          -- Every claim's targets, which every type has.
          CREATE TABLE IF NOT EXISTS claim_targets (
              claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
@@ -502,6 +505,14 @@ const SCHEMA: &str =
              PRIMARY KEY (claim, target, prefix)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS claim_targets_target ON claim_targets (target);
+         -- What the dissolved claims a tomb retracts were about, as its
+         -- targets say: once they've gone, no row of theirs does.
+         CREATE TABLE IF NOT EXISTS tombs_about (
+             claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
+             target INTEGER NOT NULL REFERENCES multihashes (id),
+             PRIMARY KEY (claim, target)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS tombs_about_target ON tombs_about (target);
          -- What a set says its anchors are, and as of when.
          CREATE TABLE IF NOT EXISTS set_claims (
              id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
@@ -704,9 +715,38 @@ fn split(link: &Link) -> Result<(Vec<u8>, Multihash)> {
     Ok((prefix.to_vec(), super::decode_key(NAME, &multihash.to_bytes())?))
 }
 
+/// Every grant here: see `ClaimStore::grants`.
+pub(super) const GRANTS: &str = "SELECT c.id, m.multihash FROM claims c JOIN multihashes m ON m.id = c.claim WHERE c.kind = 'grant' ORDER BY c.id";
+
+/// Who a key can sign for: see `ClaimStore::users_of`.
+pub(super) const USERS_OF: &str = "WITH certified (who, by) AS (
+         SELECT rs.by, rs.by FROM multihashes m JOIN claim_targets t ON t.target = m.id
+         JOIN claims d ON d.id = t.claim JOIN claim_keys dk ON dk.claim = d.id
+         JOIN claim_targets rt ON rt.target = dk.key JOIN sign_claims rs ON rs.id = rt.claim
+         WHERE m.multihash = ?1 AND d.kind = 'device' AND NOT EXISTS (
+             SELECT 1 FROM claim_targets tt JOIN claims tb ON tb.id = tt.claim JOIN claim_keys tbk ON tbk.claim = tb.id
+             JOIN claim_targets rt2 ON rt2.target = tbk.key JOIN sign_claims rs2 ON rs2.id = rt2.claim
+             WHERE tt.target = dk.key AND tb.kind = 'tomb'
+                 AND (rs2.by = rs.by OR rs2.by IN (SELECT key FROM user_roots WHERE user IN (SELECT user FROM user_roots WHERE key = rs.by))))
+     )
+     SELECT DISTINCT u.multihash FROM (
+         SELECT who FROM certified
+         UNION SELECT r.user FROM certified c JOIN user_roots r ON r.key = c.by
+         UNION SELECT r.user FROM user_roots r JOIN multihashes k ON k.id = r.key WHERE k.multihash = ?1
+     ) w CROSS JOIN multihashes u ON u.id = w.who ORDER BY u.multihash";
+
+/// What a user's certified: see `ClaimStore::certified_by`.
+pub(super) const CERTIFIED_BY: &str = "SELECT DISTINCT t.prefix, m.multihash FROM claims d
+     JOIN claim_targets t ON t.claim = d.id JOIN multihashes m ON m.id = t.target JOIN claim_keys dk ON dk.claim = d.id
+     WHERE d.kind = 'device' AND EXISTS (
+         SELECT 1 FROM claim_targets rt JOIN sign_claims rs ON rs.id = rt.claim JOIN multihashes b ON b.id = rs.by
+         WHERE rt.target = dk.key AND (b.multihash = ?1 OR rs.by IN (
+             SELECT r.key FROM user_keys r JOIN multihashes u ON u.id = r.user WHERE u.multihash = ?1))
+     ) ORDER BY m.multihash";
+
 /// A claim's CID, by its multihash: a CIDv1 of dag-cbor, as every claim
 /// is, its multihash an identity one if it's dissolved.
-fn claim_link(multihash: &[u8]) -> Result<Link> {
+pub(super) fn claim_link(multihash: &[u8]) -> Result<Link> {
     link(&[0x01, 0x71], multihash)
 }
 
@@ -789,6 +829,7 @@ impl ClaimStore {
         widen_kinds(&db)?;
         let store = Self { db, acting, viewing, catalog: std::cell::Cell::new(false) };
         store.key_claims()?;
+        store.tomb_rows()?;
         store.event_rows()?;
         // Stale, as another build or a crash can leave it: whatever was
         // walked while it was so is walked again with it
@@ -818,6 +859,68 @@ impl ClaimStore {
             self.db.conn().prepare_cached("INSERT INTO claim_keys (claim, key) VALUES (?1, ?2)")?.execute([id, key])?;
         }
         Ok(())
+    }
+
+    /// Give every tomb its rows in `tombs_about`, for tombs put before
+    /// there was the table, or by an older build still running: those after
+    /// the last that has them.
+    fn tomb_rows(&self) -> Result<()> {
+        let after = |sql: &str| -> Result<Vec<Id>> {
+            Ok(self.db.conn()
+                .prepare_cached(sql)?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        // Most tombs that have none retract no dissolved claim
+        let missing = "SELECT c.id FROM claims c WHERE c.kind = 'tomb' AND c.id > (SELECT coalesce(max(claim), 0) FROM tombs_about)
+             AND EXISTS (SELECT 1 FROM claim_targets t JOIN multihashes m ON m.id = t.target WHERE t.claim = c.id AND substr(m.multihash, 1, 1) = x'00')";
+        if after(missing)?.is_empty() {
+            return Ok(());
+        }
+        self.db.atomically(|| {
+            for id in after(missing)? {
+                if let Claim::Tomb(tomb) = self.claim(id, "tomb")? {
+                    self.tomb_about(id, &tomb)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Note what the dissolved claims a tomb retracts were about.
+    fn tomb_about(&self, id: Id, tomb: &crate::claim::Tomb) -> Result<()> {
+        let mut stmt = self.db.conn().prepare_cached("INSERT OR IGNORE INTO tombs_about (claim, target) VALUES (?1, ?2)")?;
+        for claim in tomb.target().iter().filter_map(crate::claim::dissolved) {
+            for target in claim.target() {
+                stmt.execute([id, self.db.intern(target.multihash())?])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The tombs of dissolved claims that were about this, by the
+    /// multihashes they're known by, given its own's bytes.
+    pub fn tombs_once_about(&self, multihash: &[u8]) -> Result<Vec<Multihash>> {
+        let rows: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT km.multihash FROM multihashes m JOIN tombs_about t ON t.target = m.id JOIN claim_keys k ON k.claim = t.claim
+                 JOIN multihashes km ON km.id = k.key WHERE m.multihash = ?1",
+            )?
+            .query_map([multihash], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|bytes| decode_key(NAME, bytes)).collect()
+    }
+
+    /// The key that signed a claim, if it's a sign.
+    pub fn signer(&self, key: Key<'_>) -> Result<Option<Multihash>> {
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(None);
+        };
+        let by: Option<Vec<u8>> = self.db.conn()
+            .prepare_cached("SELECT m.multihash FROM claims c JOIN sign_claims s ON s.id = c.id JOIN multihashes m ON m.id = s.by WHERE c.claim = ?1")?
+            .query_row([id], |row| row.get(0))
+            .optional()?;
+        by.map(|bytes| decode_key(NAME, &bytes)).transpose()
     }
 
     /// Give every root event its row in `root_events`, for first events put
@@ -1211,15 +1314,7 @@ impl ClaimStore {
 
     /// Every key these users have certified, revoked or not.
     pub fn certified_by(&self, users: &[Link]) -> Result<Vec<Link>> {
-        let mut stmt = self.db.conn().prepare_cached(
-            "SELECT DISTINCT t.prefix, m.multihash FROM claims d
-             JOIN claim_targets t ON t.claim = d.id JOIN multihashes m ON m.id = t.target JOIN claim_keys dk ON dk.claim = d.id
-             WHERE d.kind = 'device' AND EXISTS (
-                 SELECT 1 FROM claim_targets rt JOIN sign_claims rs ON rs.id = rt.claim JOIN multihashes b ON b.id = rs.by
-                 WHERE rt.target = dk.key AND (b.multihash = ?1 OR rs.by IN (
-                     SELECT r.key FROM user_keys r JOIN multihashes u ON u.id = r.user WHERE u.multihash = ?1))
-             ) ORDER BY m.multihash",
-        )?;
+        let mut stmt = self.db.conn().prepare_cached(CERTIFIED_BY)?;
         let mut keys = Vec::new();
         for user in users {
             let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt.query_map([user.multihash().to_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -1985,19 +2080,10 @@ impl ClaimStore {
             .exists([key.to_bytes()])?)
     }
 
-    /// Every tomb here.
-    pub fn tombs(&self) -> Result<Vec<Claim>> {
-        let rows: Vec<Id> = self.db.conn()
-            .prepare_cached("SELECT id FROM claims WHERE kind = 'tomb' ORDER BY id")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        rows.into_iter().map(|id| self.claim(id, "tomb")).collect()
-    }
-
     /// Every grant here, by CID, and the keys that signed each.
     pub fn grants(&self) -> Result<Vec<(Link, crate::claim::Grant, Vec<Link>)>> {
         let rows: Vec<(Id, Vec<u8>)> = self.db.conn()
-            .prepare_cached("SELECT c.id, m.multihash FROM claims c JOIN multihashes m ON m.id = c.claim WHERE c.kind = 'grant' ORDER BY c.id")?
+            .prepare_cached(GRANTS)?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut grants = Vec::new();
@@ -2019,27 +2105,13 @@ impl ClaimStore {
     }
 
     /// The users whose root key is this key, or who've certified it as a
-    /// device and not revoked it: whoever it can sign for. A root's users
+    /// device and not revoked it: whoever it can sign for. (`CROSS JOIN`
+    /// has the few found looked up, not every multihash here read to find
+    /// them.) A root's users
     /// are the key itself and whoever's first event it speaks through.
     pub fn users_of(&self, key: &Link) -> Result<Vec<Link>> {
         let rows: Vec<Vec<u8>> = self.db.conn()
-            .prepare_cached(
-                "WITH certified (who, by) AS (
-                     SELECT rs.by, rs.by FROM multihashes m JOIN claim_targets t ON t.target = m.id
-                     JOIN claims d ON d.id = t.claim JOIN claim_keys dk ON dk.claim = d.id
-                     JOIN claim_targets rt ON rt.target = dk.key JOIN sign_claims rs ON rs.id = rt.claim
-                     WHERE m.multihash = ?1 AND d.kind = 'device' AND NOT EXISTS (
-                         SELECT 1 FROM claim_targets tt JOIN claims tb ON tb.id = tt.claim JOIN claim_keys tbk ON tbk.claim = tb.id
-                         JOIN claim_targets rt2 ON rt2.target = tbk.key JOIN sign_claims rs2 ON rs2.id = rt2.claim
-                         WHERE tt.target = dk.key AND tb.kind = 'tomb'
-                             AND (rs2.by = rs.by OR rs2.by IN (SELECT key FROM user_roots WHERE user IN (SELECT user FROM user_roots WHERE key = rs.by))))
-                 )
-                 SELECT DISTINCT u.multihash FROM (
-                     SELECT who FROM certified
-                     UNION SELECT r.user FROM certified c JOIN user_roots r ON r.key = c.by
-                     UNION SELECT r.user FROM user_roots r JOIN multihashes k ON k.id = r.key WHERE k.multihash = ?1
-                 ) w JOIN multihashes u ON u.id = w.who ORDER BY u.multihash",
-            )?
+            .prepare_cached(USERS_OF)?
             .query_map([key.multihash().to_bytes()], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let mut users = vec![key.clone()];
@@ -2102,6 +2174,9 @@ impl ClaimStore {
             for path in set.written() {
                 stmt.execute(params![row, path])?;
             }
+        }
+        if let Claim::Tomb(tomb) = claim {
+            self.tomb_about(row, tomb)?;
         }
         if let Claim::Grant(_) = claim {
             conn.prepare_cached("INSERT INTO grant_claims (id, data) VALUES (?1, ?2)")?.execute(params![row, claim.block().data()])?;

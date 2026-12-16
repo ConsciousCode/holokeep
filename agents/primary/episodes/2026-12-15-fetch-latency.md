@@ -1,4 +1,4 @@
-# 2026-12-11 to 12-15, tags, and why a LAN fetch took seconds (0.8.27 to 0.8.33)
+# 2026-12-11 to 12-15, tags, and why a LAN fetch took seconds (0.8.27 to 0.9.0)
 
 Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 [[2026-12-10-miny-cpu]] (same session, past several compactions).
@@ -39,7 +39,21 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   end); the full mesh suite passed for 0.8.32 once and 0.8.33 twice.
   Committed, pushed and installed on ender.
 
+- The user moved theseus's repo to its SSD (`/data/.holokeep`), and
+  ender was hard reset as its screen wouldn't wake. Its database and
+  shard files came through whole, and the MIME backfill had in effect
+  finished: 122,081 of 125,565 files tagged.
+- 0.9.0 (schema 22): what held ender's loop. Members connecting cost
+  3 s, 7 s and 3 s, working out the grants; its own trims 1 to 25 s.
+  All were whole tables read for one key, or claims read whole to list
+  their CIDs ([[every-tomb-read-to-connect]]). Also in it: paths in a
+  repo are recorded from it, as theseus's mount couldn't find 29 work
+  directories once its repo moved (guard
+  `a_moved_repo_finds_its_work_directories`), and `tag-backfill.py`
+  skips what an earlier run sniffed.
+
 **Surprised**
+- 174,000 tombs on ender, nearly all of lost reports taken back.
 - About 55% of ender's soup is only on other machines.
 - theseus's repo sits on two 5400 rpm laptop drives (8 GB of cache for a
   13 GB database), with a free SSD at /data.
@@ -51,11 +65,12 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   are only their targets, so it couldn't happen, and took it out.
 
 **Left open**
-- The user deploys with `~/bin/hk-update`, then LAN fetches get
+- The user deploys 0.9.0 with `~/bin/hk-update`, then LAN fetches get
   re-measured (aim: NFS-like).
-- Moving theseus's repo to the SSD (the user plans to, in the morning).
-- Pushes (0.9 s) and adverts (2.2 s) are still long on theseus, likely
-  the disks; the room measure sums every holding each minute (0.57 s on
+- Eight files under `Unsorted/occult` are lost, reported 11-28 to 12-04:
+  on none of ender, theseus or miny; bubby unchecked. About 2,000
+  blocks stand as lost in all, and nothing tells the user.
+- The room measure sums every holding each minute (0.57 s on
   ender).
 - A second `lost` flake: one not seeing a block it had just fetched as
   two made good the report. Unexplained.
@@ -72,4 +87,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - "Go ahead and write that versioning heuristic and the fix-up pass,
   maybe under a flag"
 - "You can do 1 and 2" (the query fix and taking work off the node's
-  loop); the SSD move is theirs.
+  loop); the SSD move is theirs, and they did it.
+- "Yes let's do those": the members and grants stalls, then work
+  directories recorded from the repo.

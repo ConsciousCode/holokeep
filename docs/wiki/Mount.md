@@ -208,7 +208,8 @@ work directory laid over the anchor's saved value, and later *committed* (saved 
 the soup).
 
 - **Opening a file for writing** creates it in the anchor's **work directory**
-  (`work/<anchor>/` in the repo). It has its full size from the start but is sparse
+  (`work/<anchor>/` in the repo, wherever the repo is: see
+  [[Storage#Moving a repo]]). It has its full size from the start but is sparse
   (takes no disk space where nothing is written). Its contents are **copied as they're
   used**: first the 1 MiB chunks that a read or write touches, and the rest in the
   background. A chunk is marked as copied before anything is written into it, so an

@@ -323,6 +323,9 @@ Grants are exchanged between machines over the protocol
    it has and the sender doesn't.
 3. If the sender has some that the member lacks, the member asks for them in turn.
 
+A claim is read only when it's sent. Listing CIDs reads none, because one signature
+can cover everything an import claimed, which makes it megabytes long.
+
 So a revocation, or a re-signing, spreads in the same way as a new grant. Only
 claims that arrive under their own correct CIDs are stored. A machine belonging to
 another mesh, or one without grants, answers with nothing. A machine that knows the

@@ -304,6 +304,7 @@ transaction, and recorded by name in the table `migrations (name, at)`:
 | Migration | Change |
 |---|---|
 | `mount points link to their anchors` | Record every UnixFS symlink to `/anchors/<anchor>` as a link (in `refs`) to the anchor. |
+| `paths in the repo are recorded from it` | Rewrite the path of every work directory, and of every file committed from one, to start from the repo (see [[#Moving a repo]]). |
 
 The set of tables and views in a database has a version number: `SCHEMA` in
 the code. It's stored in the database's `user_version`, and it's raised with
@@ -314,5 +315,24 @@ that's still using it. `hk --version` shows the number that a build uses, as
 in `holokeep 0.1.0 (schema 12)`. For each schema number, the directory
 `tests/fixtures/repos` contains a repo made by the build that introduced it,
 and every later build must still be able to open it.
+
+## Moving a repo
+
+A repo can be moved to another directory or disk. Stop its node and mount,
+move or copy the whole directory, and start them with `--repo` naming the new
+place (or leave a symlink at the old one).
+
+The database records some files by path: each anchor's
+[[Mount#Writing: overlays|work directory]], and each file read where it is
+rather than copied in. Since 0.9.0, a path inside the repo is recorded
+starting from the repo (`work/<anchor>/…`), so it's still right after a move.
+Earlier builds recorded the whole path, so a moved repo's mount couldn't find
+its work directories. The first time 0.9.0 opens a repo, it rewrites those
+paths, even if the repo was moved before that.
+
+Copying to another disk gives each file a new inode number, which is part of
+how the node tells that a file hasn't changed. So after such a copy, the node
+says that the files it was reading in work directories have changed, and the
+mount commits them again.
 
 Source: `src/store.rs`, `src/store/`.

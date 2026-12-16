@@ -289,6 +289,8 @@ impl Sightings {
              ) WITHOUT ROWID;
              -- What a member that's leaving held
              CREATE INDEX IF NOT EXISTS sightings_peer ON sightings (peer);
+             -- Whether another holds copies on a volume, asked by each trim
+             CREATE INDEX IF NOT EXISTS sightings_label ON sightings (label);
              -- Blocks held here that a copy elsewhere has stopped counting
              -- for, as a member let go of it, left, or has been away past
              -- its sightings' time: for the trickle to audit
@@ -1188,6 +1190,16 @@ mod tests {
 
     fn pick<'a>(key: &[u8], now: usize, offers: impl IntoIterator<Item = (&'a PeerId, &'a Offer)>, worth: Worth) -> Option<PeerId> {
         choose(key, each(now), offers, worth, 10, &BTreeMap::new())
+    }
+
+    /// Each trim asks whether another member holds copies on this node's
+    /// volumes: found by their labels, not by reading every sighting.
+    #[test]
+    fn whether_a_volume_is_shared_is_looked_up() {
+        let db = crate::store::Db::memory().expect("db");
+        let _sightings = Sightings::open(db.clone()).expect("sightings");
+        let plan: String = db.conn().query_row("EXPLAIN QUERY PLAN SELECT 1 FROM sightings WHERE label = ?1 LIMIT 1", [[0u8; 16]], |row| row.get(3)).expect("plan");
+        assert!(plan.starts_with("SEARCH"), "{plan}");
     }
 
     #[test]

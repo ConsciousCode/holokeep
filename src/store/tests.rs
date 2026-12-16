@@ -4994,6 +4994,101 @@ fn what_each_want_asks_reads_no_whole_table() {
     }
 }
 
+/// What's asked as a member connects, of the mesh's grants, and of each
+/// block a trim lets go of looks up what it's about: reading every
+/// multihash, claim or shard file for it once held the node seconds.
+#[test]
+fn what_connecting_and_trimming_ask_reads_no_whole_table() {
+    let scratch = Scratch::new("plans");
+    let router = Catalog::open_repo(scratch.path()).expect("catalog");
+    for sql in [claims::GRANTS, claims::USERS_OF, claims::CERTIFIED_BY, offset::HELD_ELSEWHERE] {
+        let mut explain = router.db.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
+        let nulls = vec![rusqlite::types::Null; explain.parameter_count()];
+        let plan: Vec<String> = explain.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).expect("plan")
+            .collect::<rusqlite::Result<_>>().expect("rows");
+        let few = |step: &str| ["claims_grant", "claims_device"].iter().any(|index| step.ends_with(index));
+        // A shard directory's files are all of them, found by it alone
+        let scans: Vec<&String> = plan.iter()
+            .filter(|step| ["SCAN c", "SCAN d", "SCAN m", "SCAN t", "SCAN u", "SCAN s"].iter().any(|scan| *step == scan || step.starts_with(&format!("{scan} "))) && !few(step)
+                || step.contains("shard_files") && step.ends_with("(dir=?)"))
+            .collect();
+        assert!(scans.is_empty(), "{scans:?} in {plan:#?}");
+    }
+}
+
+/// A dissolved claim retracted and collected leaves its tomb, which goes
+/// with the block it was about, though nothing here but the tomb says so:
+/// and so for a tomb put before there was a table of that.
+#[test]
+fn a_tomb_follows_what_its_gone_claim_was_about() {
+    let scratch = Scratch::new("tombs-about");
+    let mut catalog = Catalog::open_repo(scratch.path()).expect("catalog");
+    let (tagged, other) = (raw(b"tagged"), raw(b"never tagged"));
+    for leaf in [&tagged, &other] {
+        catalog.put_block(leaf, CidVersion::V1).expect("put");
+    }
+    let tag = crate::claim::tag("gone").expect("tag");
+    let target = link(&tagged);
+    let claim = catalog.tag(&target, &tag).expect("tag");
+    catalog.untag(&target, &tag).expect("untag");
+    catalog.claims().expect("claims").remove(claim.multihash()).expect("remove");
+    let tombs = |catalog: &Catalog, leaf: &Block| -> usize {
+        catalog.claims_on(&[owned(leaf.cid().multihash()).expect("key")]).expect("claims").iter()
+            .filter(|(_, data)| matches!(crate::claim::Claim::parse(data), Some(crate::claim::Claim::Tomb(_))))
+            .count()
+    };
+    assert_eq!((tombs(&catalog, &tagged), tombs(&catalog, &other)), (1, 0));
+    catalog.db.conn().execute_batch("DELETE FROM tombs_about").expect("as an older build left it");
+    assert_eq!(tombs(&catalog, &tagged), 0);
+    drop(catalog);
+    catalog = Catalog::open_repo(scratch.path()).expect("catalog");
+    assert_eq!((tombs(&catalog, &tagged), tombs(&catalog, &other)), (1, 0), "noted as it's opened");
+
+    // And one about a claim that's itself about the block
+    let standing = catalog.tag(&link(&other), &tag).expect("tag");
+    let about_it = catalog.tag(&standing, &tag).expect("tag");
+    catalog.untag(&standing, &tag).expect("untag");
+    catalog.claims().expect("claims").remove(about_it.multihash()).expect("remove");
+    assert_eq!(tombs(&catalog, &other), 1, "found as the claim it was about is");
+}
+
+/// A repo moved elsewhere has its work directories, and what's committed
+/// from them read where it is, in it still: they're recorded from it. One
+/// an older build recorded whole, and moved since, is found too.
+#[test]
+fn a_moved_repo_finds_its_work_directories() {
+    let scratch = Scratch::new("moved-repo");
+    let (first, second, third) = (scratch.path().join("first"), scratch.path().join("second"), scratch.path().join("third"));
+    let mut catalog = Catalog::open_repo(&first).expect("catalog");
+    let anchor = catalog.new_anchor().expect("anchor");
+    let path = first.join("work").join(anchor.to_string());
+    std::fs::create_dir_all(&path).expect("work");
+    std::fs::write(path.join("page"), "written").expect("write");
+    let mount = Mount { anchor: anchor.clone(), path, chunk_size: crate::import::CHUNK_SIZE, width: crate::dag::FILE_WIDTH, hidden: true, overlay: true };
+    catalog.mount(&mount).expect("mount");
+    catalog.import_overlay(&mount).expect("commit");
+    let check = |catalog: &Catalog, dir: &Path| {
+        assert_eq!(catalog.mounts().expect("mounts").first().expect("one").path, dir.join("work").join(anchor.to_string()));
+        let files = catalog.external_files(None).expect("files");
+        assert_eq!(files.len(), 1);
+        assert!(files.iter().all(|file| file.path.starts_with(dir.join("work")) && !file.changed()), "{files:?}");
+        let value = catalog.anchor_value(&anchor).expect("value").expect("set");
+        let page = crate::export::list(catalog, &value).expect("list").into_iter().next().expect("page");
+        assert_eq!(crate::export::read_at(catalog, &page.cid, 0, 100).expect("read"), b"written");
+    };
+    check(&catalog, &first);
+    drop(catalog);
+    std::fs::rename(&first, &second).expect("move");
+    let catalog = Catalog::open_repo(&second).expect("catalog");
+    check(&catalog, &second);
+
+    let whole = |table: &str| format!("UPDATE {table} SET path = CAST('{}/' || CAST(path AS TEXT) AS BLOB)", second.display());
+    catalog.db.conn().execute_batch(&format!("{}; {}; DELETE FROM migrations WHERE name = '{PATHS_INSIDE}'", whole("mounts"), whole("external_files"))).expect("as an older build");
+    drop(catalog);
+    std::fs::rename(&second, &third).expect("move");
+    check(&Catalog::open_repo(&third).expect("catalog"), &third);
+}
+
 /// A connection keeps every statement hk prepares, not rusqlite's 16: a
 /// daemon goes round dozens in turn, and past 16 each pushed out one it
 /// would want again, to be made afresh.

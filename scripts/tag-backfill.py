@@ -91,6 +91,15 @@ def mimes(said: str) -> list[str]:
     return tags
 
 
+def sniffed(has: set) -> bool:
+    """Whether a file has the `mime:` tags it's to have, from an earlier run:
+    `give` gives each `type/*` before its types, so one stopped between them
+    has a `type/*` with no type."""
+    kinds = {tag for tag in has if tag.startswith("mime:")}
+    majors = {tag for tag in kinds if tag.endswith("/*")}
+    return bool(majors) and all(any(tag.startswith(major[:-1]) for tag in kinds - majors) for major in majors)
+
+
 def xattr(path: str, name: str) -> str | None:
     try:
         return os.getxattr(path, name, follow_symlinks=False).decode()
@@ -186,6 +195,7 @@ def main() -> int:
     by_name = defaultdict(set)  # tag -> CIDs
     by_version = defaultdict(set)  # `ext:.<digits>` -> CIDs, to untag
     sniffing = {}  # CID -> (a path of it, the tags it has)
+    already = set()  # CIDs an earlier run sniffed
     for path, cid, has in walk(os.path.realpath(args.top), counts):
         for tag in extensions(os.path.basename(path)):
             if tag not in has:
@@ -195,7 +205,10 @@ def main() -> int:
                 if VERSION.fullmatch(tag):
                     by_version[tag].add(cid)
         if not args.no_mime and cid not in sniffing:
-            sniffing[cid] = (path, has)
+            if sniffed(has):
+                already.add(cid)
+            else:
+                sniffing[cid] = (path, has)
     report(counts, by_name)
     print(f"{sum(map(len, by_name.values()))} ext: tags for {len(by_name)} names", flush=True)
     failed = give(args.hk, by_name) if args.apply else 0
@@ -207,6 +220,8 @@ def main() -> int:
 
     # Each batch is tagged as it's sniffed, so what's stopped keeps what's done
     by_kind = defaultdict(set)
+    if not args.no_mime:
+        print(f"{len(already)} have mime: tags already, {len(sniffing)} to sniff", file=sys.stderr, flush=True)
     batches = [list(sniffing.items())[start:start + BATCH] for start in range(0, len(sniffing), BATCH)]
     done = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:

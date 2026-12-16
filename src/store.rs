@@ -259,7 +259,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 21;
+pub const SCHEMA: i64 = 22;
 
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -291,7 +291,14 @@ const FOUND_CLAIM_MAX: u64 = 64 * 1024;
 /// A shared `SQLite` connection, so stores in the same file can share a
 /// transaction.
 #[derive(Clone)]
-pub struct Db(Rc<Connection>);
+pub struct Db(Rc<Opened>);
+
+/// A connection, and the directory its file's in, as it was opened by and
+/// as it is with no links followed to it: none for one in memory.
+struct Opened {
+    conn: Connection,
+    dirs: Vec<PathBuf>,
+}
 
 /// How many prepared statements a connection keeps, by their SQL, for
 /// `prepare_cached`: room for every one hk has (some 400 places, a few
@@ -319,17 +326,20 @@ fn configure() {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         configure();
-        Self::init(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        let given = path.parent().map(Path::to_path_buf);
+        let real = std::fs::canonicalize(path).ok().and_then(|path| path.parent().map(Path::to_path_buf));
+        Self::init(conn, given.into_iter().chain(real).collect())
     }
 
     /// A private in-memory database, for tests.
     #[cfg(test)]
     pub fn memory() -> Result<Self> {
         configure();
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Vec::new())
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, dirs: Vec<PathBuf>) -> Result<Self> {
         // Plans that don't hang on what's bound: else a statement whose plan
         // might is compiled again each time it's taken from the cache, which
         // clears its bindings, and the claims' are big
@@ -359,11 +369,27 @@ impl Db {
         if schema < SCHEMA {
             conn.pragma_update(None, "user_version", SCHEMA)?;
         }
-        Ok(Self(Rc::new(conn)))
+        Ok(Self(Rc::new(Opened { conn, dirs })))
     }
 
     pub fn conn(&self) -> &Connection {
-        &self.0
+        &self.0.conn
+    }
+
+    /// A path as it's recorded: one in the database's own directory, such
+    /// as a file in the repo's `work/`, from there, so it's still right
+    /// once the repo's been moved; any other as it is.
+    pub(crate) fn path_to<'a>(&self, path: &'a Path) -> &'a [u8] {
+        path_bytes(self.0.dirs.iter().find_map(|dir| path.strip_prefix(dir).ok()).unwrap_or(path))
+    }
+
+    /// Where a path that `path_to` recorded is now.
+    pub(crate) fn path_at(&self, recorded: &[u8]) -> PathBuf {
+        let path = path_from(recorded);
+        match self.0.dirs.first() {
+            Some(dir) if path.is_relative() => dir.join(path),
+            _ => path,
+        }
     }
 
     /// Start a transaction, waiting for the write lock. Writing in one
@@ -786,6 +812,7 @@ const KEPT_ROOTS: &str = "kept files are the same as their roots";
 const PUBLIC_UNITS: &str = "what's public is kept by unit";
 
 /// The migration walking what each keep and anchor holds, once.
+const PATHS_INSIDE: &str = "paths in the repo are recorded from it";
 const KEPT_REACH: &str = "what's kept is kept by holder";
 
 /// The migration walking it all again, once, for repos where anchors
@@ -820,6 +847,7 @@ impl Catalog {
         let config = crate::config::Config::load(dir).unwrap_or_default();
         catalog.uses = std::cell::RefCell::new(uses::Uses::new(config.node.ttl.unwrap_or(crate::config::TTL)));
         catalog.locate(0, &path)?;
+        catalog.migrate(PATHS_INSIDE, Self::record_paths_inside)?;
         catalog.attach_known()?;
         // Leaves go where the config says there's room, as the main mesh's
         // node weighs it; a node of another mesh, or told otherwise, loads
@@ -1685,12 +1713,29 @@ impl Catalog {
         Ok(claim.cid())
     }
 
-    /// Every grant here, with what makes each count elsewhere: the signs
-    /// of it, and the certificates and revocations of the keys that
-    /// signed them, and of every key `users` certified, so what they sign
-    /// can be told to be theirs, as (CID, bytes), for another machine of
-    /// the mesh.
+    /// Every grant here, with what makes each count elsewhere (see
+    /// `grant_evidence`), as (CID, bytes), for another machine of the mesh.
     pub fn grant_blocks(&self, grants: &[Link], users: &[Link]) -> Result<Vec<(Link, Vec<u8>)>> {
+        self.claim_blocks(&self.grant_evidence(grants, users)?)
+    }
+
+    /// These claims, whichever are here, as (CID, bytes).
+    pub fn claim_blocks(&self, cids: &[Link]) -> Result<Vec<(Link, Vec<u8>)>> {
+        let mut blocks = Vec::new();
+        for cid in cids {
+            if let Some(claim) = self.claim_at(cid.multihash())? {
+                blocks.push((claim.cid(), claim.block().data().to_vec()));
+            }
+        }
+        Ok(blocks)
+    }
+
+    /// The CIDs of these grants and of what makes each count elsewhere: the
+    /// signs of it, and the certificates and revocations of the keys that
+    /// signed them, and of every key `users` certified, so what they sign
+    /// can be told to be theirs. None are read, as a sign among them may be
+    /// megabytes, signing all an import claimed too.
+    pub fn grant_evidence(&self, grants: &[Link], users: &[Link]) -> Result<Vec<Link>> {
         let mut pending = grants.iter().map(|cid| owned(cid.multihash())).collect::<Result<Vec<_>>>()?;
         if let Some(claims) = &self.claims {
             for key in claims.certified_by(users)? {
@@ -1699,14 +1744,14 @@ impl Catalog {
         }
         let mut seen = std::collections::HashSet::new();
         let (precipitated, dissolved) = self.claims_following(&mut seen, pending, true)?;
-        let mut blocks: Vec<(Link, Vec<u8>)> = dissolved.iter().map(|claim| (claim.cid(), claim.block().data().to_vec())).collect();
+        let mut cids: Vec<Link> = dissolved.iter().map(Claim::cid).collect();
         for key in precipitated {
-            if let Some(claim) = self.claim_at(key.as_ref())? {
-                blocks.push((claim.cid(), claim.block().data().to_vec()));
+            if self.is_claim(key.as_ref())? {
+                cids.push(claims::claim_link(&key.to_bytes())?);
             }
         }
-        blocks.sort_by_key(|(cid, _)| cid.to_bytes());
-        Ok(blocks)
+        cids.sort_by_key(Link::to_bytes);
+        Ok(cids)
     }
 
     /// Revoke a device with the user's root key: a tomb of its certificate,
@@ -3401,36 +3446,33 @@ impl Catalog {
     /// before each, which would draw in all a device has ever said.
     fn claims_following(&self, seen: &mut std::collections::HashSet<Vec<u8>>, mut pending: Vec<Multihash>, keys: bool) -> Result<(Vec<Multihash>, Vec<Claim>)> {
         let (mut precipitated, mut dissolved) = (Vec::new(), Vec::new());
-        let tombs = self.claims.as_ref().map_or_else(|| Ok(Vec::new()), |claims| claims.tombs())?;
-        let mut taken = std::collections::HashSet::new();
-        loop {
-            while let Some(key) = pending.pop() {
-                if !seen.insert(key.to_bytes()) {
-                    continue;
-                }
-                pending.extend(self.claims_about(key.as_ref())?);
-                if key.code() == IDENTITY {
-                    let claim = crate::claim::dissolved_cid(key.digest_ref()).as_ref().and_then(crate::claim::dissolved);
-                    dissolved.extend(claim);
-                    continue;
-                }
-                if keys
-                    && let Some(Claim::Sign(sign)) = self.claim_at(key.as_ref())?
-                {
-                    pending.push(owned(sign.by().multihash())?);
-                }
-                precipitated.push(key);
-            }
-            for tomb in &tombs {
-                let about = |claim: &Claim| claim.target().iter().any(|target| seen.contains(&target.multihash().to_bytes()));
-                if tomb.target().iter().filter_map(crate::claim::dissolved).any(|claim| about(&claim)) && taken.insert(tomb.cid().to_bytes()) {
-                    pending.push(owned(tomb.cid().multihash())?);
-                }
-            }
-            if pending.is_empty() {
-                return Ok((precipitated, dissolved));
-            }
+        let Some(claims) = &self.claims else {
+            return Ok((precipitated, dissolved));
+        };
+        for key in &*seen {
+            pending.extend(claims.tombs_once_about(key)?);
         }
+        while let Some(key) = pending.pop() {
+            let bytes = key.to_bytes();
+            if seen.contains(&bytes) {
+                continue;
+            }
+            pending.extend(self.claims_about(key.as_ref())?);
+            pending.extend(claims.tombs_once_about(&bytes)?);
+            seen.insert(bytes);
+            if key.code() == IDENTITY {
+                let claim = crate::claim::dissolved_cid(key.digest_ref()).as_ref().and_then(crate::claim::dissolved);
+                dissolved.extend(claim);
+                continue;
+            }
+            // Asked of its row: a sign may sign hundreds of thousands of
+            // claims, all read to make it whole
+            if keys {
+                pending.extend(claims.signer(key.as_ref())?);
+            }
+            precipitated.push(key);
+        }
+        Ok((precipitated, dissolved))
     }
 
     /// The claim a multihash names, dissolved or here.
@@ -3913,7 +3955,7 @@ impl Catalog {
             let (anchor, path, chunk_size, width, hidden, overlay) = row?;
             Ok(Mount {
                 anchor: Link::decode(&anchor).map_err(|e| Error::Invalid { store: "router", reason: format!("anchor: {e:?}") })?,
-                path: path_from(&path),
+                path: self.db.path_at(&path),
                 chunk_size: usize::try_from(chunk_size).unwrap_or_default(),
                 width: usize::try_from(width).unwrap_or_default(),
                 hidden,
@@ -3973,7 +4015,7 @@ impl Catalog {
         let Some(watch) = self.watches()?.into_iter().find(|watch| Some(watch.path.as_path()) == path || Some(&watch.anchor) == anchor) else {
             return Ok(None);
         };
-        self.db.conn().prepare_cached("DELETE FROM mounts WHERE path = ?1 AND NOT overlay")?.execute([path_bytes(&watch.path)])?;
+        self.db.conn().prepare_cached("DELETE FROM mounts WHERE path = ?1 AND NOT overlay")?.execute([self.db.path_to(&watch.path)])?;
         Ok(Some(watch))
     }
 
@@ -4002,7 +4044,7 @@ impl Catalog {
             .prepare_cached("INSERT OR REPLACE INTO mounts (anchor, path, chunk_size, width, hidden, overlay) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
             .execute(params![
                 mount.anchor.to_bytes(),
-                path_bytes(&mount.path),
+                self.db.path_to(&mount.path),
                 i64::try_from(mount.chunk_size).unwrap_or(i64::MAX),
                 i64::try_from(mount.width).unwrap_or(i64::MAX),
                 mount.hidden,
@@ -4803,6 +4845,35 @@ impl Catalog {
                 .execute(params![name, i64::try_from(now()).unwrap_or(i64::MAX)])?;
             Ok(())
         })
+    }
+
+    /// Record the paths in the repo from its directory (see `Db::path_to`),
+    /// where they were whole, wherever the repo was when they were
+    /// recorded: a work directory is `work/` and its anchor there.
+    fn record_paths_inside(&self) -> Result<()> {
+        let conn = self.db.conn();
+        let overlays: Vec<(Vec<u8>, Vec<u8>)> = conn
+            .prepare_cached("SELECT anchor, path FROM mounts WHERE overlay")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut repos: std::collections::BTreeSet<PathBuf> = self.db.0.dirs.iter().cloned().collect();
+        for (anchor, path) in overlays {
+            let (Ok(cid), path) = (Link::decode(&anchor), path_from(&path)) else {
+                continue;
+            };
+            let inside = Path::new("work").join(cid.to_string());
+            if path.is_absolute() && path.ends_with(&inside) {
+                repos.extend(path.ancestors().nth(2).map(Path::to_path_buf));
+                conn.prepare_cached("UPDATE mounts SET path = ?1 WHERE anchor = ?2")?.execute(params![path_bytes(&inside), anchor])?;
+            }
+        }
+        for repo in repos {
+            let work = path_bytes(&repo.join("work/")).to_vec();
+            let from = path_bytes(&repo).len().saturating_add(2);
+            conn.prepare_cached("UPDATE OR REPLACE external_files SET path = substr(path, ?1) WHERE substr(path, 1, ?2) = ?3")?
+                .execute(params![i64::try_from(from).unwrap_or(i64::MAX), i64::try_from(work.len()).unwrap_or(i64::MAX), work])?;
+        }
+        Ok(())
     }
 
     /// Note a mount point's link to the anchor it mounts, as a link: what

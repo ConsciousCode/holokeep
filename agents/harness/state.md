@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-10
+modified: 2026-12-15
 metadata:
   type: project
 ---
@@ -72,15 +72,24 @@ git and in the watch.
   `ClaimStore::has` rebuilt claims ([[a-folder-noticed-for-each-file]]),
   fixed in 0.8.32 (0.6 ms a block); `lost`'s flake was a breathing import
   committing before its keep ([[a-breath-before-the-keep]]), 0.8.32;
-  `blocks` wants handled ahead of other traffic, 0.8.33. Left: re-measure
-  LAN fetches once deployed (aim: NFS-like); theseus's repo is on two 5400
-  rpm laptop drives with 8 GB cache for a 13 GB database, an SSD at /data
-  is free (user to move it); pushes (0.9 s) and adverts (2.2 s) still
-  long on theseus, likely the disks; the room measure sums every
-  holding each minute (0.57 s on ender); a second `lost` flake (one not
-  seeing what it just fetched) unexplained; a mount commit took 3.5 min
-  after restart holding the write lock; tiered volumes (idea);
-  `--fix-versions` not yet run on ender.
+  `blocks` wants handled ahead of other traffic, 0.8.33. theseus's repo
+  moved to its SSD, `/data/.holokeep` (2026-12-15, by the user, with
+  `~/.holokeep` a symlink to it): its loop went near idle, its slow
+  answers from 2.8 s to 1.5 s (median). 0.9.0 (schema 22): members
+  connecting and ender's own trims no longer hold its loop for seconds
+  ([[every-tomb-read-to-connect]]), and paths in a repo are recorded from
+  it, so it can be moved. The MIME backfill is done but for ~1,060 files;
+  a rerun skips what's tagged. Left: deploy 0.9.0 and measure LAN fetches
+  again (aim: NFS-like); bubby answers slowest, unmeasured inside; the
+  room measure sums every holding each minute (0.57 s on ender); letting
+  go of part of a kept file writes the rest out as blocks (10 ms a block,
+  up to 0.4 s); a second `lost` flake (one not seeing what it just
+  fetched) unexplained; a mount commit took 3.5 min after restart holding
+  the write lock; tiered volumes (idea); `--fix-versions` not yet run on
+  ender; ~2,000 blocks stand as lost, 8 of them whole files under
+  `Unsorted/occult` (also in `Documents`), reported 11-28 to 12-04 and on
+  none of ender, theseus (its old copy too) or miny; 174,000 tombs of old
+  lost reports and the reports themselves still aren't collected.
 - **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
   is a directory's own versions (the root's at the top); `..` is lexical
   in `hk fs`; file versions show their set time (ctime always); every

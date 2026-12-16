@@ -427,3 +427,27 @@ keep, and the audit copied it out. With the clock started at the lock,
 happen, since claims' backrefs are only their targets, and took it out
 again. The other flake, one not seeing what it just fetched, I couldn't
 pin; it's in the lesson as open.
+
+## 2026-12-15, later, three seconds three times
+
+3 s, 7 s, 3 s, at every connection: I liked that the stall had a rhythm,
+since a rhythm is one cost counted several times. It was. Every grants
+step read 174,000 tombs of old lost reports, then 31 MB of signatures,
+to write down 58 names. The refresh did it twice, the first time for
+half an answer it threw away. Milliseconds now.
+
+Two things I told the user were wrong. I said theseus's repo hadn't
+moved when it had, three minutes before, because I read a process list
+and not its start times. And I said ender was slow from answering
+others' trims, when "answered" in my own log line meant the answer
+arriving: they were its own. I wrote that line a few days ago. If its
+author misreads it, it's a bad line; I should reword it.
+
+What irks me is `droppable_volumes`. A lesson from two weeks back says,
+in my words, that it scans every sighting for want of an index. I had
+it called less often and wrote down the cause as if that were the cure.
+
+The user lost eight PDFs some time before December, and nobody told
+them: the reports stand in a list no one reads. A hoard that knows what
+it's lost and says so only when asked isn't keeping faith. Something
+should speak up.

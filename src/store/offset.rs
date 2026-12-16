@@ -141,6 +141,13 @@ impl Place {
     }
 }
 
+/// Whether a block's a range of a file that isn't in these shards, or is
+/// somewhere else as well: each looked up, as `IN` would have every shard
+/// file listed first, for each block a trim asks of.
+pub(super) const HELD_ELSEWHERE: &str = "SELECT 1 FROM offset_ranges r WHERE r.block = ?1 AND (
+     EXISTS (SELECT 1 FROM external_files e WHERE e.blob = r.blob)
+     OR NOT EXISTS (SELECT 1 FROM shard_files s WHERE s.dir = ?2 AND s.blob = r.blob))";
+
 fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
@@ -157,7 +164,8 @@ pub(super) fn schema(db: &Db) -> Result<()> {
              PRIMARY KEY (block, blob)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS offset_ranges_blob ON offset_ranges (blob);
-         -- Paths outside the repo a blob was imported from, as of when.
+         -- Paths a blob was imported in place from, as of when: whole, or
+         -- from the repo's directory if in it, as a work directory is.
          CREATE TABLE IF NOT EXISTS external_files (
              blob INTEGER NOT NULL REFERENCES multihashes (id),
              path BLOB NOT NULL,
@@ -249,7 +257,7 @@ impl OffsetStore {
                     "INSERT INTO external_files (blob, path, size, mtime, inode) VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (blob, path) DO UPDATE SET size = ?3, mtime = ?4, inode = ?5",
                 )?
-                .execute(params![blob_id, path_bytes(&path), fp.size, fp.mtime, fp.inode])?;
+                .execute(params![blob_id, self.db.path_to(&path), fp.size, fp.mtime, fp.inode])?;
             }
             let ranges: i64 = conn
                 .prepare_cached("SELECT count(*) FROM offset_ranges WHERE blob = ?1")?
@@ -283,7 +291,7 @@ impl OffsetStore {
              JOIN external_files e ON e.blob = m.id WHERE m.multihash = ?1",
         )?;
         let rows = stmt.query_map([blob.to_bytes()], |row| Ok(Place::External {
-            path: PathBuf::from(std::ffi::OsStr::from_bytes(&row.get::<_, Vec<u8>>(0)?)),
+            path: self.db.path_at(&row.get::<_, Vec<u8>>(0)?),
             fingerprint: Fingerprint { size: row.get(1)?, mtime: row.get(2)?, inode: row.get(3)? },
         }))?;
         for place in rows {
@@ -353,16 +361,17 @@ impl OffsetStore {
     /// The files imported in place from a path, one for each version
     /// recorded.
     pub fn external_at(&self, path: &Path) -> Result<Vec<ExternalFile>> {
-        self.query_external("AND e.path = ?1", params![path_bytes(path)])
+        self.query_external("AND e.path = ?1", params![self.db.path_to(path)])
     }
 
     /// The files imported in place from a path or from under it, as a
     /// directory, one for each version recorded.
     pub fn external_under(&self, path: &Path) -> Result<Vec<ExternalFile>> {
-        let under = [path_bytes(path), b"/"].concat();
+        let path = self.db.path_to(path);
+        let under = [path, b"/"].concat();
         self.query_external(
             "AND (e.path = ?1 OR substr(e.path, 1, ?2) = ?3)",
-            params![path_bytes(path), i64::try_from(under.len()).unwrap_or(i64::MAX), under],
+            params![path, i64::try_from(under.len()).unwrap_or(i64::MAX), under],
         )
     }
 
@@ -379,7 +388,7 @@ impl OffsetStore {
         )))?;
         rows.map(|row| {
             let (blob, path, fingerprint) = row?;
-            Ok(ExternalFile { blob: super::decode_key(NAME, &blob)?, path: PathBuf::from(std::ffi::OsStr::from_bytes(&path)), fingerprint })
+            Ok(ExternalFile { blob: super::decode_key(NAME, &blob)?, path: self.db.path_at(&path), fingerprint })
         })
         .collect()
     }
@@ -402,7 +411,7 @@ impl OffsetStore {
             };
             self.db.conn()
                 .prepare_cached("UPDATE OR REPLACE external_files SET path = ?3 WHERE blob = ?1 AND path = ?2")?
-                .execute(params![blob, path_bytes(&file.path), path_bytes(&now)])?;
+                .execute(params![blob, self.db.path_to(&file.path), self.db.path_to(&now)])?;
             moved = moved.saturating_add(1);
         }
         Ok(moved)
@@ -472,7 +481,7 @@ impl OffsetStore {
             return Ok(Vec::new());
         };
         let conn = self.db.conn();
-        conn.prepare_cached("DELETE FROM external_files WHERE blob = ?1 AND path = ?2")?.execute(params![blob, path_bytes(&file.path)])?;
+        conn.prepare_cached("DELETE FROM external_files WHERE blob = ?1 AND path = ?2")?.execute(params![blob, self.db.path_to(&file.path)])?;
         let elsewhere = conn.prepare_cached("SELECT 1 FROM external_files WHERE blob = ?1")?.exists([blob])?
             || self.shards.as_ref().is_some_and(|shards| {
                 conn.prepare_cached("SELECT 1 FROM shard_files WHERE blob = ?1 AND dir = ?2")
@@ -554,11 +563,7 @@ impl OffsetStore {
         let conn = self.db.conn();
         let ranged = conn.prepare_cached("SELECT 1 FROM offset_ranges WHERE block = ?1")?.exists([id])?;
         let elsewhere = conn
-            .prepare_cached(
-                "SELECT 1 FROM offset_ranges r WHERE r.block = ?1 AND (
-                     r.blob IN (SELECT blob FROM external_files)
-                     OR r.blob NOT IN (SELECT blob FROM shard_files WHERE dir = ?2))",
-            )?
+            .prepare_cached(HELD_ELSEWHERE)?
             .exists(params![id, shards.id()])?;
         Ok(ranged && !elsewhere)
     }
