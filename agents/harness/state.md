@@ -62,6 +62,20 @@ git and in the watch.
   no bad checksums. Navi's flow offloading turned out to be off already;
   it calmed overnight and the user shelved it (2026-12-11), saying odd
   topologies shouldn't cause trouble if the design is right.
+  **Not hk's doing** (2026-12-15): what home uploads is altered on the way
+  out. sshd on miny logged 52 "message authentication code incorrect" from
+  home that month; uploads of 50 MB to Cloudflare broke with "bad record
+  mac" 8 times in 12 from ender, 5 in 6 from theseus; miny downloaded 12
+  of 12 whole, and ender to theseus was whole over 800 MB. So it's Navi's
+  routing, the link from Navi to Comcast's box, or that box (both do NAT),
+  or past it; which, isn't known. A failed decrypt over TCP has to end the
+  connection. QUIC would drop the packet and have it sent again, but
+  `pnet` (the swarm key) doesn't work over QUIC: the user's to decide.
+- **0.9.0 live** (2026-12-15, 18:06 to 18:38): ender's loop was held over
+  250 ms 3 times, where it had been hundreds in an afternoon. theseus's
+  still is, 0.5 to 1.3 s at a time, by answers to `adverts`, and by
+  answers to its trims (4.6 s, once 35 s). Fetches still take seconds,
+  from few samples; for 3 min after starting, its database was locked.
 - **Fetch latency and tags** (0.8.27 to 0.8.33, 2026-12-14/15): work-directory
   files say their `user.hk.cid`; `tags/` percent-encodes `/` `%` NUL
   ([[tag-names-percent-encoded]]); `scripts/tag-backfill.py` (ext and mime,

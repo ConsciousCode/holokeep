@@ -90,3 +90,15 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   loop); the SSD move is theirs, and they did it.
 - "Yes let's do those": the members and grants stalls, then work
   directories recorded from the repo.
+
+## After 0.9.0 went out (2026-12-15, evening)
+
+- The user asked whether miny need disconnect on a decrypt error, and
+  whether packets out of order cause it. It must, over TCP, and they don't:
+  data uploaded from home is altered on the way out, for ssh and for TLS to
+  Cloudflare as much as for hk. `agents/harness/state.md` has the counts.
+- I'd taken `KEDyt` for theseus in the logs; it's bubby. theseus is `DDdiK`.
+  A node says its own ID when it starts: read that first.
+- **Left open:** which box alters it (upload from something joined straight
+  to Comcast's); whether the mesh should speak QUIC; what `adverts` answers
+  hold theseus's loop for.
