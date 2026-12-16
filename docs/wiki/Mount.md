@@ -273,7 +273,9 @@ the soup).
   that hasn't changed since it was last committed isn't read again. Its fingerprint
   (size, mtime, inode) still matches the one taken when it was imported, and the
   ranges recorded for it then are, in order, the leaves of what the anchor has at
-  its path. So the anchor keeps the leaves it had, under a root said again if its
+  its path. A block that appears in the file more than once, as the padding in a disc
+  image does, has only one range recorded, so each other place it should be is read and
+  compared with that one. So the anchor keeps the leaves it had, under a root said again if its
   mode or mtime changed. Only new or changed files are read,
   however much the work directory holds.
 - **Folding** (off since 0.5.12, outside tests, till it's found what dropped six of

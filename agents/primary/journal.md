@@ -480,3 +480,14 @@ Then QUIC. I like that the stranger has to speak first and gets silence for
 it. And I had a theory about two dials colliding, a good one, with a lesson
 of ours behind it. It changed nothing, so I counted sockets, which I should
 have done before writing the theory into code.
+
+## 2026-12-16, small hours, the thief who'd paid
+
+A block that was to stay on one machine turned up on another, and I told the
+user it might be a hole in the ward. It wasn't. Three had a hundred gigabytes
+and ten kilobytes in them; two had been gone for five seconds; by our own
+arithmetic, a spare copy was a bargain and three took it. The test had asked
+for a world where space is worth nothing and nobody picks it up.
+
+I emptied the disk that evening, pleased with myself, and went looking there
+first. Nothing to do with it: the machines say 100 GB whatever's under them.

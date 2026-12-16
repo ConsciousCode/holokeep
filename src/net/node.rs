@@ -209,6 +209,11 @@ pub struct Behaviour {
 const REDIAL_LEAST: Duration = Duration::from_secs(2);
 const REDIAL_MOST: Duration = Duration::from_mins(1);
 
+/// How many of a peer's addresses are dialled at once: all it's likely to
+/// have. libp2p's 8 left a server's public QUIC address, the last of 11,
+/// behind private ones that never answer, till TCP was through.
+const AT_ONCE: std::num::NonZeroU8 = std::num::NonZeroU8::MAX;
+
 /// When each member not connected is next to be dialled, and how long
 /// after that if that fails too.
 #[derive(Debug, Default)]
@@ -718,7 +723,7 @@ impl Node {
             through: exchange(through::PROTOCOL, request_response::Config::default().with_request_timeout(through::ANSWER)),
         };
         let (heard_from, heard) = tokio::sync::mpsc::unbounded_channel();
-        let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(tunables.idle);
+        let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(tunables.idle).with_dial_concurrency_factor(AT_ONCE);
         let swarm = Swarm::new(transport, behaviour, peer, config);
         let sightings = Sightings::open(catalog.db().clone())?.with_ttl(tunables.ttl);
         let cursors = Cursors::open(catalog.db().clone(), members.mesh())?;

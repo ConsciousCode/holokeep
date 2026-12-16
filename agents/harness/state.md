@@ -72,12 +72,17 @@ git and in the watch.
   failed decrypt over TCP has to end the connection. QUIC would drop the packet and have it sent again, but
   `pnet` (the swarm key) doesn't work over QUIC: the user's to decide.
 - **QUIC between members** (0.10.1, 2026-12-16, [[quic-proves-the-swarm-key]]):
-  beside TCP on 4011. miny's firewall has UDP 4011 open (the user). Not yet
-  seen live: whether ender and miny connect over it through Navi, and
+  beside TCP on 4011. miny's firewall has UDP 4011 open (the user), and
+  UDP gets there. 0.10.1 stayed on TCP: libp2p dials 8 addresses at once and
+  miny's QUIC one was the 11th, so all are since 0.10.2. Not yet seen live:
+  whether ender and miny connect over it through Navi, and
   whether punching through works between NATs. miny's node ran only while
   someone was logged in till 12-16 ([[miny-ran-only-while-logged-in]]).
-  theseus since 0.10.0: its trims no longer hold it; answers to `adverts`
-  still do, up to 2.7 s, 14 times in 11 min: next there.
+  theseus since 0.10.0: its trims no longer hold it, and what did was the
+  3.5 min after each start, its mount committing 17.7 GB of disc images again
+  ([[a-repeated-block-read-32-gb-again]]), fixed in 0.10.2: to be seen live.
+  Committed files stay in work directories (32 GB there), as folding is off
+  till what dropped the six wiki pages is found (`FOLDS`).
 - **0.10.0** (schema 23, 2026-12-15): letting go of one leaf of a kept file
   punches a hole where it was, rather than writing the rest out
   ([[a-leaf-let-go-wrote-its-file-again]]), which held theseus up to 35 s;

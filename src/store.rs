@@ -251,8 +251,6 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 //-[ Database ]-//
 //--------------//
 
-/// How long a write waits for another writer, by default, before failing
-/// as busy.
 /// Which tables and views a repo's database has, as this build makes
 /// them, kept in its `user_version`.
 ///
@@ -262,6 +260,8 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
 pub const SCHEMA: i64 = 23;
 
+/// How long a write waits for another writer, by default, before failing
+/// as busy.
 pub const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a big import holds the write lock before letting others have it.

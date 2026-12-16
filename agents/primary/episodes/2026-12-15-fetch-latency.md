@@ -136,5 +136,12 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   once spoiling each other, and leaving QUIC out of the first changed
   nothing (8 of 12, against 6 of 8). Counting sockets showed TCP had been
   there all along, with Kademlia's own dial beside it.
-- **Left open:** QUIC seen live through Navi; theseus's `adverts` answers;
-  79 containers left from mesh runs that were stopped, all exited.
+- 0.10.1 live stayed on TCP to miny: its QUIC address was the 11th of 11 and
+  libp2p dials 8 at once. 0.10.2 dials all.
+- theseus's stalls that were left were waits for the write lock after each
+  restart ([[a-repeated-block-read-32-gb-again]]).
+- 69 containers left from stopped mesh runs deleted, the user agreeing; I'd
+  said 79, adding up wrong. Their 21 networks too.
+- `lost` failed in 0.10.2's second whole run: the test's fault, not hk's
+  ([[space-all-but-free-buys-a-second-copy]]).
+- **Left open:** QUIC seen live through Navi; theseus's start with 0.10.2.

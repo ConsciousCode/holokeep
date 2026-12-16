@@ -8,7 +8,8 @@
 #
 # Needs rootless Podman, with subordinate IDs for your account (see
 # README). Nothing runs as root on the host; everything is removed after,
-# unless KEEP=1, which leaves the containers to look at.
+# unless KEEP=1, which leaves the containers to look at, or KEEP=failed,
+# which does if it fails.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -21,7 +22,8 @@ nets=("$net")
 volumes=()
 
 cleanup() {
-    if [ "${KEEP:-}" = 1 ]; then
+    local ended=$?
+    if [ "${KEEP:-}" = 1 ] || { [ "${KEEP:-}" = failed ] && [ "$ended" != 0 ]; }; then
         echo "kept: ${nodes[*]:-} on $net" >&2
         return
     fi
@@ -420,7 +422,10 @@ scenario_lost() {
     # what one has alone stays that way: with space spare, two would take
     # a second copy. Every member must think so, as each weighs a copy by
     # its own copy-loss: one at the default would take a copy, and one
-    # would then drop its own, so nothing would be lost
+    # would then drop its own, so nothing would be lost. Nor may space be
+    # all but free, as it is with 100G: a member's chance of being out of
+    # reach is measured, whatever the copy-loss, so a few seconds of two
+    # cut off, below, would make a second copy worth a machine's space
     local member
     local -A was=()
     for member in one two three; do
@@ -428,7 +433,7 @@ scenario_lost() {
         was[$member]=$(node_args "$member")
         node_down "$member"
         # shellcheck disable=SC2086
-        node_up "$member" ${was[$member]} --copy-loss 0.000000001
+        node_up "$member" ${was[$member]/--capacity 100G/--capacity 10M} --copy-loss 0.000000001
     done
     wait_for "one and two to reconnect" sh_on one '! hk node peers | grep -q -- "	-	"'
     sh_on one 'echo "only here" > /tmp/only'

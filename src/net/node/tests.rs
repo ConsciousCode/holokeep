@@ -40,6 +40,42 @@ async fn relayed_node(swarm_key: PreSharedKey, relays: bool, listens: bool) -> N
     node
 }
 
+/// A node over real TCP and QUIC, listening over both on loopback.
+async fn wired_node(swarm_key: PreSharedKey) -> Node {
+    let key = Keypair::generate_ed25519();
+    let members = Members::open(Db::memory().expect("db"), crate::net::mesh::MAIN).expect("members");
+    let ports = Ports::default();
+    let tcp = transport(tcp::tokio::Transport::new(tcp::Config::default()), &key, swarm_key, ports.clone()).expect("tcp");
+    let either = crate::net::quic::transport(&key, &swarm_key).expect("quic").or_transport(tcp).map(|either, _| either.into_inner()).boxed();
+    let catalog = Catalog::standard(Db::memory().expect("db")).expect("catalog");
+    let mut node = Node::new(either, &key, catalog, members, false, ports, Tunables::default()).expect("node");
+    for addr in ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"] {
+        node.listen(addr.parse().expect("addr")).expect("listen");
+        while !matches!(node.next().await.expect("event"), Event::Listening(_)) {}
+    }
+    node
+}
+
+/// A member's dialled at all its addresses at once, however many there
+/// are before the one that answers.
+#[tokio::test]
+async fn a_member_is_reached_at_the_last_of_many_addresses() {
+    let swarm_key = mesh::fresh_swarm_key().expect("key");
+    let (mut a, mut b) = (wired_node(swarm_key).await, wired_node(swarm_key).await);
+    let (from, to) = (a.peer_id(), b.peer_id());
+    for (node, other) in [(&mut a, to), (&mut b, from)] {
+        node.members().add(&other).expect("add");
+        node.reload().expect("reload");
+    }
+    // Takes connections, and says nothing over them
+    let silent = std::net::TcpListener::bind("0.0.0.0:0").expect("bind");
+    let port = silent.local_addr().expect("addr").port();
+    let mut addrs: Vec<Multiaddr> = (2..14).map(|n| format!("/ip4/127.0.0.{n}/tcp/{port}").parse().expect("addr")).collect();
+    addrs.extend(b.listeners());
+    a.dial(to, addrs);
+    assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| !node.connected().is_empty())).await, "waited on addresses that don't answer");
+}
+
 /// On a network of one's own, members connected over both TCP and QUIC
 /// come to TCP alone, whichever was first; and keep QUIC if it's all
 /// there is.
@@ -47,21 +83,7 @@ async fn relayed_node(swarm_key: PreSharedKey, relays: bool, listens: bool) -> N
 async fn near_by_tcp_takes_over_from_quic() {
     use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
     let swarm_key = mesh::fresh_swarm_key().expect("key");
-    let both = async || {
-        let key = Keypair::generate_ed25519();
-        let members = Members::open(Db::memory().expect("db"), crate::net::mesh::MAIN).expect("members");
-        let ports = Ports::default();
-        let tcp = transport(tcp::tokio::Transport::new(tcp::Config::default()), &key, swarm_key, ports.clone()).expect("tcp");
-        let either = crate::net::quic::transport(&key, &swarm_key).expect("quic").or_transport(tcp).map(|either, _| either.into_inner()).boxed();
-        let catalog = Catalog::standard(Db::memory().expect("db")).expect("catalog");
-        let mut node = Node::new(either, &key, catalog, members, false, ports, Tunables::default()).expect("node");
-        for addr in ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"] {
-            node.listen(addr.parse().expect("addr")).expect("listen");
-            while !matches!(node.next().await.expect("event"), Event::Listening(_)) {}
-        }
-        node
-    };
-    let (mut a, mut b) = (both().await, both().await);
+    let (mut a, mut b) = (wired_node(swarm_key).await, wired_node(swarm_key).await);
     for (node, other) in [(&a, b.peer_id()), (&b, a.peer_id())] {
         node.members().add(&other).expect("add");
     }

@@ -124,6 +124,8 @@ become. Add a line to the right index for each new note.
 - [every-tomb-read-to-connect](lessons/every-tomb-read-to-connect.md): members connecting and the node's own trims held it for seconds: queries about one key read whole tables, and signatures were read whole to list CIDs; guards `what_connecting_and_trimming_ask_reads_no_whole_table`, `whether_a_volume_is_shared_is_looked_up`, `a_tomb_follows_what_its_gone_claim_was_about`
 - [a-leaf-let-go-wrote-its-file-again](lessons/a-leaf-let-go-wrote-its-file-again.md): a trim letting go of one leaf of a kept file wrote all the rest of it out, up to 35 s in the event loop; holes are punched now; guard `a_leaf_going_leaves_a_hole_in_its_kept_file`
 - [miny-ran-only-while-logged-in](lessons/miny-ran-only-while-logged-in.md): the relay's node stopped at each logout, lingering being off; look at when a service started before blaming the network
+- [a-repeated-block-read-32-gb-again](lessons/a-repeated-block-read-32-gb-again.md): each restart read 17.7 GB of disc images again, shutting the node out of the database for 3.5 min; a stall always 1.00 s long is a wait for the lock; guard `a_file_with_a_block_again_is_known_as_unchanged`
+- [space-all-but-free-buys-a-second-copy](lessons/space-all-but-free-buys-a-second-copy.md): `lost` flaked as a nearly empty member rightly took a second copy: node loss is measured, whatever `--copy-loss` says; its members run at 10M now
 
 ## Episodes
 

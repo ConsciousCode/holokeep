@@ -16,7 +16,7 @@
 //! them, from their entries, so the anchor's what importing the whole tree
 //! as it now is would make.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -171,6 +171,50 @@ pub const CHUNK: u64 = 1 << 20;
 /// The most of a committed file that's read to tell it's what the anchor
 /// has, to fold it out of the work directory (see `Catalog::fold`).
 const FOLD_READ: u64 = 64 << 20;
+
+/// Whether an unchanged file's ranges are these leaves, one after another
+/// to its end. A block that's in it again, as the padding of a disc image
+/// is thousands of times, has a range only once, so there the file's read,
+/// and compared with where its range is.
+fn covers(path: &Path, ranges: &[(super::Multihash, u64, u64)], leaves: &[(u64, Link)], size: u64) -> Result<bool> {
+    use std::os::unix::fs::FileExt as _;
+    let at: HashMap<Vec<u8>, (u64, u64)> = ranges.iter().map(|(block, offset, len)| (block.as_ref().to_bytes(), (*offset, *len))).collect();
+    let (mut end, mut again) = (0u64, Vec::new());
+    for (offset, leaf) in leaves {
+        let Some((first, len)) = at.get(&leaf.multihash().to_bytes()) else {
+            return Ok(false);
+        };
+        if *offset != end {
+            return Ok(false);
+        }
+        if first != offset {
+            again.push((*first, *offset, *len));
+        }
+        end = offset.saturating_add(*len);
+    }
+    if end != size {
+        return Ok(false);
+    }
+    // Each block's first place is read once, for all the others it's at
+    again.sort_unstable();
+    let file = fs::File::open(path)?;
+    let read = |offset: u64, len: u64| -> Result<Vec<u8>> {
+        let mut bytes = vec![0; usize::try_from(len).map_err(|_| Error::Invalid { store: "overlay", reason: "a range too big to read".into() })?];
+        file.read_exact_at(&mut bytes, offset)?;
+        Ok(bytes)
+    };
+    let mut known: Option<(u64, Vec<u8>)> = None;
+    for (first, offset, len) in again {
+        if known.as_ref().is_none_or(|(at, _)| *at != first) {
+            known = Some((first, read(first, len)?));
+        }
+        let again = read(offset, len)?;
+        if known.as_ref().is_none_or(|(_, bytes)| again != *bytes) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 const _: () = assert!(crate::import::CHUNK_SIZE == 1 << 20, "a partial file's chunks are the importer's");
 
 /// A file of an overlay being copied from what the anchor had as it's
@@ -587,9 +631,8 @@ impl Catalog {
         };
         let base = resolve(&*self, Some(value.clone()), rel, &Marks::new())?;
         if meta.is_file() {
-            // One with a block twice, which its blob has as a range once,
-            // is read to be told so, as it's rare, if that's soon done, as
-            // the mount's changes wait meanwhile; one bigger stays
+            // One whose ranges don't say so is read, if that's soon done,
+            // as the mount's changes wait meanwhile; one bigger stays
             // as it'd be imported, with its mode and mtime
             let importer = mount.importer();
             let same = match &base {
@@ -638,14 +681,12 @@ impl Catalog {
         })
     }
 
-    /// What a file in a work directory is, without reading it, if it's
-    /// what the anchor had at its path: unchanged since it was imported in
-    /// place, as its fingerprint says, as a blob whose ranges are, in
-    /// order, that file's leaves, and cover it. None if it must be read,
-    /// as a file that's new or changed must, or one with a block twice,
-    /// which its blob has as a range once. Its mode and mtime, if they're
-    /// to be said, are as the file has them now, its root said again
-    /// with them if they've changed, as `chmod` and `touch` change them.
+    /// What a file in a work directory is, if it's what the anchor had at
+    /// its path, as [`Self::imported_in_place`] has it. None if it must be
+    /// read, as a file that's new or changed must. Its mode and mtime, if
+    /// they're to be said, are as the file has them now, its root said
+    /// again with them if they've changed, as `chmod` and `touch` change
+    /// them.
     fn unchanged_in_place(&mut self, path: &Path, meta: &fs::Metadata, base: &Base, preserve: bool) -> Result<Option<DagLink>> {
         let Some((cid, Some(tsize))) = base else {
             return Ok(None);
@@ -659,10 +700,10 @@ impl Catalog {
         self.stamped(cid, *tsize, meta.len(), want).map(Some)
     }
 
-    /// Whether a file in a work directory is what's at `cid`, without
-    /// reading it: unchanged since it was imported in place, as its
-    /// fingerprint says, as a blob whose ranges are, in order, the leaves
-    /// of `cid`, and cover it. Its mode and mtime aren't asked after.
+    /// Whether a file in a work directory is what's at `cid`, reading no
+    /// more of it than a block it has again: unchanged since it was
+    /// imported in place, as its fingerprint says, as a blob whose ranges
+    /// are, in order, the leaves of `cid`, and cover it. Its mode and mtime aren't asked after.
     pub fn imported_in_place(&self, path: &Path, meta: &fs::Metadata, cid: &Link) -> Result<bool> {
         let (Some(offsets), Ok(path)) = (&self.offsets, fs::canonicalize(path)) else {
             return Ok(false);
@@ -681,14 +722,7 @@ impl Catalog {
                 continue;
             }
             let ranges = offsets.ranges_in_order(file.blob.as_ref())?;
-            let mut end = 0u64;
-            let mut fits = ranges.len() == leaves.len();
-            for ((block, offset, len), (at, leaf)) in ranges.iter().zip(&leaves) {
-                let same = block.as_ref() == leaf.multihash();
-                fits = fits && same && *offset == end && at == offset;
-                end = offset.saturating_add(*len);
-            }
-            if fits && end == meta.len() {
+            if covers(&path, &ranges, &leaves, meta.len())? {
                 return Ok(true);
             }
         }
@@ -1059,6 +1093,35 @@ mod tests {
         times_as(&mount.path, &expected);
         let third = catalog.import_overlay(&mount).expect("commit");
         assert_eq!(third, AnyCid::V1(importer.add_path(&expected, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid));
+    }
+
+    /// A file with blocks in it again, as a disc image has, isn't read again
+    /// either, but for where they are; and isn't taken for one with the
+    /// same blocks in other places.
+    #[test]
+    fn a_file_with_a_block_again_is_known_as_unchanged() {
+        let scratch = Scratch::new("overlay-again");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let block = |letter: &str| letter.repeat(1024);
+        let of = |letters: &str| letters.chars().map(|letter| block(&letter.to_string())).collect::<String>() + "end";
+        let importer = Importer { chunk_size: 1024, hidden: true, ..Importer::default() };
+        let mut cids = Vec::new();
+        for (name, letters) in [("image", "xyxxzy"), ("other", "xyxyzy"), ("short", "xyz")] {
+            let path = scratch.path().join(name);
+            write(&path, &of(letters));
+            cids.push(Link::from(importer.add_path(&path, &mut InPlace::new(&mut catalog), &mut |_, _| {}).expect("import").expect("root").cid));
+        }
+        let path = scratch.path().join("image");
+        let is = |catalog: &Catalog, cid: &Link| catalog.imported_in_place(&path, &fs::symlink_metadata(&path).expect("meta"), cid).expect("asked");
+        assert!(is(&catalog, &cids[0]), "itself");
+        assert!(!is(&catalog, &cids[1]), "the same blocks, as many, elsewhere");
+        assert!(!is(&catalog, &cids[2]), "fewer of them");
+
+        // What's there only once isn't read: the `z`, written over unseen
+        let was = fs::metadata(&path).expect("meta").modified().expect("mtime");
+        fs::write(&path, of("xyxxwy")).expect("write");
+        fs::File::open(&path).expect("open").set_times(fs::FileTimes::new().set_modified(was)).expect("times");
+        assert!(is(&catalog, &cids[0]), "it was read");
     }
 
     /// What's written to an overlay all at once is committed as it's
