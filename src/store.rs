@@ -258,7 +258,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 23;
+pub const SCHEMA: i64 = 24;
 
 /// How long a write waits for another writer, by default, before failing
 /// as busy.

@@ -697,13 +697,42 @@ impl Catalog {
             return Ok(None);
         }
         let want = if preserve { Meta::of_file(meta) } else { Meta::default() };
-        self.stamped(cid, *tsize, meta.len(), want).map(Some)
+        let link = self.stamped(cid, *tsize, meta.len(), want)?;
+        self.note_imported(path, meta.len(), &link)?;
+        Ok(Some(link))
     }
 
-    /// Whether a file in a work directory is what's at `cid`, reading no
-    /// more of it than a block it has again: unchanged since it was
-    /// imported in place, as its fingerprint says, as a blob whose ranges
-    /// are, in order, the leaves of `cid`, and cover it. Its mode and mtime aren't asked after.
+    /// What a file, or anything else not a directory, in a work directory
+    /// is: read, unless it's what the anchor had there.
+    fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base) -> Result<Option<DagLink>> {
+        if meta.is_file() && let Some(link) = self.unchanged_in_place(path, meta, base, importer.preserve)? {
+            return Ok(Some(link));
+        }
+        let link = importer.add_path(path, &mut InPlace::new(self), &mut |_, _| {})?;
+        if meta.is_file() && let Some(link) = &link {
+            self.note_imported(path, meta.len(), link)?;
+        }
+        Ok(link)
+    }
+
+    /// Note what an unchanged file in a work directory is, if it would have
+    /// to be read again to be told so.
+    fn note_imported(&self, path: &Path, size: u64, link: &DagLink) -> Result<()> {
+        let (Some(offsets), Ok(path)) = (&self.offsets, fs::canonicalize(path)) else {
+            return Ok(());
+        };
+        let here: Vec<_> = offsets.external_at(&path)?.into_iter().filter(|file| !file.changed()).collect();
+        // Two blobs at one path can't both be what's there now
+        if let [file] = here.as_slice() {
+            offsets.note_root(file.blob.as_ref(), size, link.cid.multihash())?;
+        }
+        Ok(())
+    }
+
+    /// Whether a file in a work directory is what's at `cid`: unchanged
+    /// since it was imported in place, as its fingerprint says, as a blob
+    /// noted as `cid`, or whose ranges are, in order, its leaves, and cover
+    /// it. Only where it has a block again, and isn't noted, is it read. Its mode and mtime aren't asked after.
     pub fn imported_in_place(&self, path: &Path, meta: &fs::Metadata, cid: &Link) -> Result<bool> {
         let (Some(offsets), Ok(path)) = (&self.offsets, fs::canonicalize(path)) else {
             return Ok(false);
@@ -720,6 +749,9 @@ impl Catalog {
         for file in offsets.external_at(&path)? {
             if file.changed() {
                 continue;
+            }
+            if offsets.is_rooted(file.blob.as_ref(), cid.multihash())? {
+                return Ok(true);
             }
             let ranges = offsets.ranges_in_order(file.blob.as_ref())?;
             if covers(&path, &ranges, &leaves, meta.len())? {
@@ -774,10 +806,7 @@ impl Catalog {
         let work_here = work_at.unwrap_or_default();
         let marked_below = marks.range(rel.to_path_buf()..).take_while(|(path, _)| path.starts_with(rel)).any(|(path, _)| path != rel);
         match meta {
-            Some(meta) if !meta.is_dir() => match meta.is_file().then(|| self.unchanged_in_place(&work_here, &meta, &base, importer.preserve)).transpose()?.flatten() {
-                Some(link) => Ok(Some(link)),
-                None => Ok(importer.add_path(&work_here, &mut InPlace::new(self), &mut |_, _| {})?),
-            },
+            Some(meta) if !meta.is_dir() => self.overlay_file(importer, &work_here, &meta, &base),
             None if !marked_below => Ok(base.map(|(cid, size)| DagLink { cid: Cidv1::from(cid), tsize: size.unwrap_or_default(), filesize: 0 })),
             _ => {
                 // A directory, of what's in the work directory over what
@@ -1122,6 +1151,51 @@ mod tests {
         fs::write(&path, of("xyxxwy")).expect("write");
         fs::File::open(&path).expect("open").set_times(fs::FileTimes::new().set_modified(was)).expect("times");
         assert!(is(&catalog, &cids[0]), "it was read");
+    }
+
+    /// Once a file with a block again has been committed, not even where
+    /// those are is read again, as most of a disc image is; till it changes,
+    /// when what it was is forgotten.
+    #[test]
+    fn a_file_with_a_block_again_is_read_once() {
+        let scratch = Scratch::new("overlay-once");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let anchor = catalog.new_anchor().expect("anchor");
+        let mount = Mount { anchor, path: scratch.path().join("work"), chunk_size: 1024, width: crate::dag::FILE_WIDTH, hidden: true, overlay: true };
+        catalog.mount(&mount).expect("mount");
+        let of = |letters: &str| letters.chars().map(|letter| letter.to_string().repeat(1024)).collect::<String>();
+        let path = mount.path.join("image");
+        write(&path, &of("xyxx"));
+        write(&mount.path.join("plain"), &of("abcd"));
+        let unseen = |letters: &str| {
+            let was = fs::metadata(&path).expect("meta").modified().expect("mtime");
+            let file = fs::OpenOptions::new().write(true).open(&path).expect("open");
+            std::io::Write::write_all(&mut &file, of(letters).as_bytes()).expect("write");
+            file.set_times(fs::FileTimes::new().set_modified(was)).expect("times");
+        };
+        let noted = |catalog: &Catalog| catalog.db.conn().query_row("SELECT count(*) FROM external_roots", [], |row| row.get::<_, i64>(0)).expect("count");
+        let first = catalog.import_overlay(&mount).expect("commit");
+        assert_eq!(noted(&catalog), 1, "the one whose ranges don't say");
+        unseen("xyzx");
+        assert_eq!(catalog.import_overlay(&mount).expect("commit"), first, "read as it was committed");
+
+        // A repo from before they were noted reads it once, then notes it
+        unseen("xyxx");
+        catalog.db.conn().execute("DELETE FROM external_roots", []).expect("delete");
+        assert_eq!(catalog.import_overlay(&mount).expect("commit"), first);
+        assert_eq!(noted(&catalog), 1, "noted once read");
+        unseen("xyzx");
+        assert_eq!(catalog.import_overlay(&mount).expect("commit"), first, "read again");
+
+        // Seen to have changed, it's read, and what it was is forgotten
+        let later = fs::metadata(&path).expect("meta").modified().expect("mtime") + std::time::Duration::from_secs(1);
+        fs::File::open(&path).expect("open").set_times(fs::FileTimes::new().set_modified(later)).expect("times");
+        let second = catalog.import_overlay(&mount).expect("commit");
+        assert_ne!(second, first);
+        for file in catalog.external_files(None).expect("files").iter().filter(|file| file.changed()) {
+            catalog.offsets.as_ref().expect("offsets").forget_external(file).expect("forget");
+        }
+        assert_eq!(noted(&catalog), 1, "only what it is now");
     }
 
     /// What's written to an overlay all at once is committed as it's

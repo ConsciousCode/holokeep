@@ -80,7 +80,9 @@ git and in the watch.
   someone was logged in till 12-16 ([[miny-ran-only-while-logged-in]]).
   theseus since 0.10.0: its trims no longer hold it, and what did was the
   3.5 min after each start, its mount committing 17.7 GB of disc images again
-  ([[a-repeated-block-read-32-gb-again]]), fixed in 0.10.2: to be seen live.
+  ([[a-repeated-block-read-32-gb-again]]), 2 min with 0.10.2,
+  which still read the repeats, and noted since 0.11.0 so it isn't read: to
+  be seen live, from the second start on.
   Committed files stay in work directories (32 GB there), as folding is off
   till what dropped the six wiki pages is found (`FOLDS`).
 - **0.10.0** (schema 23, 2026-12-15): letting go of one leaf of a kept file

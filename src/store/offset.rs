@@ -176,6 +176,13 @@ pub(super) fn schema(db: &Db) -> Result<()> {
              PRIMARY KEY (blob, path)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS external_files_path ON external_files (path);
+         -- Which UnixFS roots a blob imported in place is known to be,
+         -- where its ranges don't say, as it has a block in it again.
+         CREATE TABLE IF NOT EXISTS external_roots (
+             blob INTEGER NOT NULL REFERENCES multihashes (id),
+             root INTEGER NOT NULL REFERENCES multihashes (id),
+             PRIMARY KEY (blob, root)
+         ) WITHOUT ROWID;
          -- Sharded directories, by their labels as volumes.
          CREATE TABLE IF NOT EXISTS shard_dirs (
              id INTEGER PRIMARY KEY,
@@ -474,6 +481,29 @@ impl OffsetStore {
         Ok(None)
     }
 
+    /// Whether a blob imported in place is known to be what's at `root`.
+    pub fn is_rooted(&self, blob: Key<'_>, root: Key<'_>) -> Result<bool> {
+        let (Some(blob), Some(root)) = (self.db.lookup(blob)?, self.db.lookup(root)?) else {
+            return Ok(false);
+        };
+        Ok(self.db.conn().prepare_cached("SELECT 1 FROM external_roots WHERE blob = ?1 AND root = ?2")?.exists([blob, root])?)
+    }
+
+    /// A blob imported in place, of `size` bytes, is what's at `root`:
+    /// noted if its ranges don't cover it, as they'd say so themselves.
+    pub fn note_root(&self, blob: Key<'_>, size: u64, root: Key<'_>) -> Result<()> {
+        if self.is_rooted(blob, root)? {
+            return Ok(());
+        }
+        let blob = self.db.intern(blob)?;
+        let conn = self.db.conn();
+        let ranged: i64 = conn.prepare_cached("SELECT coalesce(sum(len), 0) FROM offset_ranges WHERE blob = ?1")?.query_row([blob], |row| row.get(0))?;
+        if u64::try_from(ranged).is_ok_and(|ranged| ranged < size) {
+            conn.prepare_cached("INSERT OR IGNORE INTO external_roots (blob, root) VALUES (?1, ?2)")?.execute([blob, self.db.intern(root)?])?;
+        }
+        Ok(())
+    }
+
     /// Forget a file imported in place, as it's gone or changed. Its
     /// ranges go too unless its blob's somewhere else still; returns the
     /// blocks no longer ranges of anything.
@@ -483,6 +513,7 @@ impl OffsetStore {
         };
         let conn = self.db.conn();
         conn.prepare_cached("DELETE FROM external_files WHERE blob = ?1 AND path = ?2")?.execute(params![blob, self.db.path_to(&file.path)])?;
+        conn.prepare_cached("DELETE FROM external_roots WHERE blob = ?1 AND blob NOT IN (SELECT blob FROM external_files)")?.execute([blob])?;
         let elsewhere = conn.prepare_cached("SELECT 1 FROM external_files WHERE blob = ?1")?.exists([blob])?
             || self.shards.as_ref().is_some_and(|shards| {
                 conn.prepare_cached("SELECT 1 FROM shard_files WHERE blob = ?1 AND dir = ?2")
