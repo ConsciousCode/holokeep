@@ -151,4 +151,9 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.11.1 live: theseus's second start 5 s, from 114; miny's scan dropped no
   one. It also showed 1,223 reported lost wrongly, two of them held
   by bubby, which denied it, and eight really gone: see `state.md`.
-- **Left open:** those two; a day of QUIC without drops.
+- 0.11.2: the user asked what referenced the eight, and nothing did but our own
+  lost reports ([[a-lost-report-kept-itself-alive]]): garbage, never lost. A
+  lost scan reports only once everyone's really been asked. A node asks what
+  links to what it can't place ([[a-notice-sent-once-was-lost]]).
+- **Left open:** a day of QUIC without drops; 0.11.2 seen live; whether a
+  member long away should go on stopping reports.

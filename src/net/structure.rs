@@ -6,7 +6,7 @@
 //! nodes. So a node notices structure (UnixFS nodes, IPLD, claims, which
 //! are small) to members, each block with the multihashes it links to, and
 //! a member wants what it doesn't have and links to something it holds;
-//! what's wanted is pushed, as copies are. There are two triggers:
+//! what's wanted is pushed, as copies are. There are three triggers:
 //!
 //! - Structure arriving in the catalog, written here or sent from
 //!   elsewhere, is noticed to each member in turn, from a cursor over the
@@ -20,7 +20,13 @@
 //!   signature over a whole import's claims links to hundreds of
 //!   thousands, and the member would want it for any one.
 //!
-//! Either way it's one hop: structure linking to what a member holds, not
+//! - A node asks, once a day, what links to what it holds that nothing it
+//!   knows of keeps (`Node::ask_what_links`), with an advert saying so. A
+//!   notice sent with a block is sent once, so one lost to a dropped
+//!   connection left the block held but unaccounted for: after the grace
+//!   period its holder denies having it, and its copy isn't counted.
+//!
+//! Whichever it is, it's one hop: structure linking to what a member holds, not
 //! what links to that in turn.
 
 use std::str::FromStr;

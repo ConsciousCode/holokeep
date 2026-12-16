@@ -359,16 +359,22 @@ from looking for anything.
   it isn't pushed. A member that only gets the block after it has heard nothing
   further tells no one, but anyone asking for the block will fetch it.
 
+- **Listing.** `hk lost ls` lists the blocks reported lost that something kept
+  still reaches, with the files they belong to. It counts the rest, which
+  nothing keeps any more, without listing them.
+
 ### Finding lost blocks
 
 `hk lost scan` looks for blocks to report.
 
 - A **candidate** is a block that has a row in the `holdings` table but no copy
-  recorded on this node, and that some block or claim here refers to. Collection
+  recorded on this node, and that something kept still reaches. Collection
   deletes the holding when it lets go of a block, so a leftover holding means the
   block disappeared some other way: a file imported in place was changed, say, or
   trimming let it go because others held it. Those others may have lost it since,
-  so a trimmed block is still looked for.
+  so a trimmed block is still looked for. Before 0.11.2, a link from anything was
+  enough, including a report that the block was lost, even one since taken back. So a
+  block that had rightly been let go of could be reported lost again and again.
 - Blocks already reported lost that aren't here are looked for again, in case a
   report was wrong.
 - The running node asks every connected member whether it holds each one, as
@@ -377,7 +383,12 @@ from looking for anything.
 - A candidate is reported, with one claim each, only if every member asked
   answered and none holds it. A member that didn't answer (it timed out, or
   couldn't read its database) might hold it, so then nothing is reported. If any
-  known member is away, the scan only lists what it would report.
+  known member can't be asked, the scan only lists what it would report. That's one
+  that's away, or one that has just reconnected and doesn't know yet whose blocks
+  this node may ask about. Before 0.11.2, one that had just reconnected was taken as
+  asked, and a server once reported 1,221 blocks lost that two such members held.
+  This is judged for each batch of 512, so a member that drops out for a moment only
+  costs the batches it missed.
 - A report is taken back (tombed) once a member answers that it holds the block,
   even with another member away: that one could only hold it as well. Before
   0.8.16, a member away meant nothing was taken back either, and a node starting

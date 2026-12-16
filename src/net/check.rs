@@ -67,6 +67,8 @@ pub struct Check {
     asking: HashMap<OutboundRequestId, (PeerId, Vec<Vec<u8>>)>,
     asked: BTreeSet<PeerId>,
     unanswered: BTreeSet<PeerId>,
+    /// Members it couldn't ask.
+    unasked: BTreeSet<PeerId>,
     /// How many members it could have asked.
     connected: usize,
 }
@@ -109,6 +111,11 @@ impl Check {
         Ok((check, adverts))
     }
 
+    /// Members there are which it can't ask, so they may hold anything.
+    pub fn cant_ask(&mut self, members: impl IntoIterator<Item = PeerId>) {
+        self.unasked.extend(members);
+    }
+
     pub fn sent(&mut self, request: OutboundRequestId, peer: PeerId, advert: &Advert) {
         self.asking.insert(request, (peer, advert.keys()));
     }
@@ -120,10 +127,18 @@ impl Check {
 
     /// Take in a member's answer: its copies, noted as sighted of what's
     /// held here, and what it doesn't hold, forgotten.
+    ///
+    /// One that says nothing of where it'd keep a block hasn't answered: it
+    /// doesn't know yet that this node may ask, as just after it starts, and
+    /// says so as it would of blocks it hasn't got.
     pub fn answered(&mut self, catalog: &Catalog, sightings: &Sightings, request: OutboundRequestId, haves: Haves) -> Result<()> {
         let Some((peer, asked)) = self.asking.remove(&request) else {
             return Ok(());
         };
+        if haves.offer().is_none() {
+            self.unanswered.insert(peer);
+            return Ok(());
+        }
         self.asked.insert(peer);
         let now = crate::health::now();
         let mut held: BTreeMap<Vec<u8>, Vec<Replica>> = haves.into_held().into_iter().map(|(key, replicas)| (key.into_vec(), replicas)).collect();
@@ -182,7 +197,8 @@ impl Check {
             .collect();
         let unanswered: BTreeSet<String> = self.unanswered.iter().map(ToString::to_string).collect();
         let asked = self.asked.iter().map(ToString::to_string).filter(|peer| !unanswered.contains(peer)).collect();
-        Known { node: true, connected: self.connected, elsewhere, asked, unanswered }
+        let unasked = self.unasked.iter().map(ToString::to_string).collect();
+        Known { node: true, connected: self.connected, elsewhere, asked, unanswered, unasked }
     }
 }
 

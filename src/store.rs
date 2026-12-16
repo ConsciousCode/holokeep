@@ -4354,6 +4354,43 @@ impl Catalog {
         Ok(lost)
     }
 
+    /// Those of `lost_blocks` something kept still reaches, and how many
+    /// more there are, which nothing does: missed by no one, so not worth
+    /// telling anyone of.
+    pub fn lost_and_kept(&self) -> Result<(Vec<(Link, u64)>, usize)> {
+        let all = self.lost_blocks()?;
+        let reported = all.len();
+        let mut kept = Vec::new();
+        for (cid, at) in all {
+            if self.kept_for_acting(cid.multihash())? {
+                kept.push((cid, at));
+            }
+        }
+        let unkept = reported.saturating_sub(kept.len());
+        Ok((kept, unkept))
+    }
+
+    /// What this account put here, or had copied here, that nothing known
+    /// here keeps, nor is a claim: what's yet to be let go of, or what a
+    /// keep does reach, through structure this node never got. Only blocks
+    /// of the account's own, so asking its user's other machines about them
+    /// tells no one of another's.
+    pub fn unplaced(&self) -> Result<Vec<Multihash>> {
+        if self.claims.is_none() {
+            return Ok(Vec::new());
+        }
+        let keys: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT m.multihash FROM holdings h JOIN multihashes m ON m.id = h.block
+                 WHERE h.uid = ?1 AND EXISTS (SELECT 1 FROM blocks b WHERE b.block = h.block)
+                     AND NOT EXISTS (SELECT 1 FROM kept_reach r WHERE r.block = h.block)
+                     AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.claim = h.block)",
+            )?
+            .query_map([self.uid], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        keys.iter().map(|bytes| decode_key("router", bytes)).collect()
+    }
+
     /// Report a block lost as of now, unless it's here or already said to be
     /// lost. Returns the claim.
     pub fn report_lost(&self, cid: &Link) -> Result<Option<Link>> {
@@ -4588,9 +4625,13 @@ impl Catalog {
 
     /// What's gone without anyone meaning it to, by what's known here, not
     /// yet reported lost: blocks once held here, which nothing has let go of,
-    /// as collecting forgets they were, that something still refers to. A
+    /// as collecting forgets they were, that something kept still reaches. A
     /// file imported in place changed, say, or a volume's copy gone. Whether
     /// it's lost is then for whoever else might have it to say.
+    ///
+    /// Reached, and not only linked to: a report that a block's lost links
+    /// to it too, and did for weeks after it was taken back, so a block
+    /// rightly let go of was looked for and reported again.
     pub fn lost_candidates(&self) -> Result<Vec<Link>> {
         let (mut all, mut after) = (Vec::new(), Some(0));
         while let Some(from) = after {
@@ -4618,7 +4659,7 @@ impl Catalog {
         let mut found = Vec::new();
         for (_, bytes) in rows {
             let key = decode_key("router", &bytes)?;
-            if self.has(key.as_ref())? || self.backrefs(key.as_ref())?.is_empty() {
+            if self.has(key.as_ref())? || !self.kept_for_acting(key.as_ref())? {
                 continue;
             }
             if let Some(cid) = self.cid_of(key.as_ref())?

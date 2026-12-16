@@ -594,6 +594,34 @@ fn a_scan_finds_what_went_without_being_let_go() {
     assert!(alone.lost_candidates().expect("scan").is_empty(), "nothing refers to it");
 }
 
+/// A report that a block's lost links to it, even once it's taken back, but
+/// keeps nothing: what was rightly let go of isn't looked for on its
+/// account, reported again, nor listed as missed.
+#[test]
+fn a_report_of_a_lost_block_is_no_reason_to_miss_it() {
+    let scratch = Scratch::new("lost-ghost");
+    let catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let (block, kept) = (raw(b"let go of"), raw(b"kept"));
+    let cids: Vec<Link> = [&block, &kept].iter().map(|block| block.cid().clone().into()).collect();
+    let [cid, kept_cid] = cids.as_slice() else { panic!("two") };
+    for block in [&block, &kept] {
+        catalog.put_block(block, CidVersion::V1).expect("put");
+    }
+    catalog.keep(kept_cid).expect("keep");
+    for cid in &cids {
+        catalog.lose(cid.multihash()).expect("lose");
+        catalog.report_lost(cid).expect("report").expect("a claim");
+    }
+    let (listed, unkept) = catalog.lost_and_kept().expect("list");
+    assert_eq!((listed.iter().map(|(cid, _)| cid).collect::<Vec<_>>(), unkept), (vec![kept_cid], 1));
+
+    for cid in &cids {
+        assert_eq!(catalog.unreport_lost(cid).expect("unreport").len(), 1);
+    }
+    assert!(!catalog.backrefs(cid.multihash()).expect("backrefs").is_empty(), "its report still links to it");
+    assert_eq!(catalog.lost_candidates().expect("scan"), std::slice::from_ref(kept_cid));
+}
+
 /// However claims arrive, what's authorized is what it'd be worked out afresh,
 /// though it's only worked out when it might have changed: certificates and
 /// revocations, before and after what signs them.
@@ -5021,8 +5049,9 @@ fn what_s_lost_is_what_no_member_answers_it_holds() {
     let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
     let data = content(3000, 5);
     let importer = Importer { chunk_size: 1000, ..Importer::default() };
-    importer.add_file(&data[..], &mut catalog).expect("add");
+    let file: Link = importer.add_file(&data[..], &mut catalog).expect("add").cid.into();
     let leaf: Link = raw(data.get(..1000).expect("chunk")).cid().clone().into();
+    catalog.keep(&file).expect("keep");
     assert!(catalog.drop_copies(leaf.multihash()).expect("drop").is_some(), "trimmed");
     assert_eq!(catalog.lost_to_ask().expect("ask"), std::slice::from_ref(&leaf), "still looked for");
 

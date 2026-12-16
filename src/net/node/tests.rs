@@ -479,6 +479,7 @@ async fn a_scan_reports_only_what_no_member_has() {
     for block in [held, gone] {
         b.catalog().put_block(block, CidVersion::V1).expect("put");
     }
+    b.catalog().keep(&link(root)).expect("keep");
     let forget = |node: &Node, block: &Block| assert_eq!(node.catalog().lose(block.cid().multihash()).expect("lose"), 1);
     forget(&b, held);
     forget(&b, gone);
@@ -510,6 +511,56 @@ async fn a_scan_reports_only_what_no_member_has() {
     assert!(said.contains("1 away"), "says who's away: {said}");
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(held)).is_ok_and(|at| at.is_none())).await, "not taken back with a member away");
     assert_eq!(lost_at(&b, deep), None, "not with a member away");
+}
+
+/// Have each node tell the others what it hosts, and wait till all know.
+async fn know_hosts(nodes: &mut [&mut Node]) {
+    for node in nodes.iter_mut() {
+        node.tell_hosts().expect("tell");
+    }
+    let hosts = |node: &Node, peer: &Node| node.local(node.catalog().uid()).is_ok_and(|local| node.machines_for(&local).contains(&peer.peer_id()));
+    let all = |n: &[&mut Node]| (0..n.len()).all(|i| (0..n.len()).all(|j| i == j || hosts(n[i], n[j])));
+    assert!(within(Duration::from_secs(10), nodes, all).await, "never heard what each hosts");
+}
+
+/// A member connected but yet to hear what this node hosts, as one just
+/// back is, isn't asked, so what may be with it isn't reported lost; nor is
+/// what one answers of before it knows this node may ask.
+#[tokio::test]
+async fn a_member_only_just_back_may_hold_what_s_looked_for() {
+    let (mut a, mut b, mut c) = Box::pin(three()).await;
+    one_user(&mut [&mut a, &mut b, &mut c]);
+    let (with_c, with_a, gone) = (raw(b"with c"), raw(b"with a"), raw(b"with no one"));
+    for block in [&with_c, &with_a, &gone] {
+        b.catalog().put_block(block, CidVersion::V1).expect("put");
+        b.catalog().keep(&link(block)).expect("keep");
+        assert_eq!(b.catalog().lose(block.cid().multihash()).expect("lose"), 1);
+    }
+    c.catalog().put_block(&with_c, CidVersion::V1).expect("put");
+    a.catalog().put_block(&with_a, CidVersion::V1).expect("put");
+    let reported = |node: &Node| node.catalog().lost_blocks().expect("lost").into_iter().map(|(cid, _)| cid).collect::<Vec<_>>();
+    know_hosts(&mut [&mut a, &mut b, &mut c]).await;
+
+    let c_peer = c.peer_id();
+    b.heard.remove(&c_peer);
+    let said = b.scan_lost().expect("scan");
+    assert!(said.contains("1 away"), "says one can't be asked: {said}");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b, &mut c], |n| n[1].lost_scan.is_none()).await, "never done");
+    assert!(reported(&b).is_empty(), "c wasn't asked");
+
+    // Asked, but not knowing yet that b hosts its user
+    b.heard.insert(c_peer);
+    let b_peer = b.peer_id();
+    c.hosting.insert(b_peer, Hosting::Users(std::collections::BTreeSet::new()));
+    b.scan_lost().expect("scan");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b, &mut c], |n| n[1].lost_scan.is_none()).await, "never done");
+    assert!(reported(&b).is_empty(), "c couldn't say");
+
+    let said = c.hosts_said.get(&b_peer).cloned().expect("said");
+    c.heard_hosts(b_peer, &said).expect("heard");
+    b.scan_lost().expect("scan");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b, &mut c], |n| n[1].lost_scan.is_none()).await, "never done");
+    assert_eq!(reported(&b), [link(&gone)], "both asked, and only this with neither");
 }
 
 /// A scan of many blocks asks a batch at a time, so a member answering
@@ -545,8 +596,8 @@ async fn a_scan_looks_up_a_batch_at_a_time() {
     let leaves: Vec<Block> = (0..many).map(|n| raw(format!("gone {n}").as_bytes())).collect();
     for leaf in &leaves {
         b.catalog().put_block(leaf, CidVersion::V1).expect("put");
-        // Referred to, or it's not missed
-        b.catalog().tag(&link(leaf), &link(leaves.first().expect("leaf"))).expect("tag");
+        // Kept, or it's not missed
+        b.catalog().keep(&link(leaf)).expect("keep");
     }
     for leaf in &leaves {
         assert_eq!(b.catalog().lose(leaf.cid().multihash()).expect("lose"), 1);
@@ -892,6 +943,31 @@ async fn copies_take_what_links_to_them_along() {
     let holding_a_leaf = |node: &Node| leaves.iter().any(|leaf| has(node, leaf));
     assert!(holding_a_leaf(&b) && holding_a_leaf(&c));
     assert!(until(&mut [&mut a, &mut b, &mut c], |n| holds(n[1], &root) && holds(n[2], &root)).await);
+}
+
+/// A block held without what links to it, as when the notice sent after it
+/// was lost to a dropped connection, gets that by asking: bubby held two
+/// images' last blocks but not the nodes linking to them, and after a week
+/// told everyone it hadn't got them.
+#[tokio::test]
+async fn what_links_to_a_block_is_had_by_asking() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    know_hosts(&mut [&mut a, &mut b]).await;
+    let (root, branch, leaf, deep) = (blocks.first().expect("root"), blocks.get(1).expect("branch"), blocks.get(2).expect("leaf"), blocks.get(3).expect("deep"));
+    keep_roots(&a, &blocks);
+    let latest = a.catalog().structure_since(0, usize::MAX).expect("latest").1;
+    a.cursors.set(&b.peer_id(), None, latest).expect("cursor");
+    b.catalog().put_block(deep, CidVersion::V1).expect("put");
+    assert!(!within(Duration::from_millis(500), &mut [&mut a, &mut b], |n| has(n[1], branch)).await, "sent it unasked");
+    assert_eq!(b.catalog().unplaced().expect("unplaced").len(), 1);
+
+    assert_eq!(b.ask_what_links().expect("ask"), 1);
+    let placed = |n: &[&mut Node]| has(n[1], branch) && has(n[1], root) && n[1].catalog().kept_for_acting(deep.cid().multihash()).expect("kept");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], placed).await, "never got what keeps it");
+    assert!(!has(&b, leaf), "and nothing else the root links to");
+    assert!(b.catalog().unplaced().expect("unplaced").is_empty());
+    assert_eq!(b.ask_what_links().expect("ask"), 0, "nothing more to ask");
 }
 
 #[tokio::test]

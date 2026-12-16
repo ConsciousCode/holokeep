@@ -329,26 +329,19 @@ git and in the watch.
     inference from `visible_to_others`'s cost, never checked.
   - Placement units ([[placement-units]]).
 
-## Open since 2026-12-16, found checking 0.11.1 live
+## Open since 2026-12-16
 
-- **A node denies holding what it can't tell is kept.** Two images' last
-  leaves were on bubby alone, since 12-08, without the dag-pb blocks that
-  link to them, so nothing there said they were kept; a week on, `visible`
-  stopped counting them as just arrived, `answer_advert` said nothing of
-  them, and ender, miny and theseus reported them lost. The user opening the
-  images on bubby (12-16 14:02:21 and :25) fetched those blocks, and it
-  answered rightly from then. 22 more like it on bubby past a week, 93 not
-  yet; 2 and 42 on miny. Copies denied aren't counted, either, by trims or
-  audits. To fix: a leaf's structure should come with it, or be fetched when
-  it's missing; not by answering for what isn't known to be the user's,
-  which would tell one account of another's ([[what-is-public]]).
-- **Eight blocks (3 B to 24 KB) are on no machine**, bubby included; miny had
-  all eight once. `hk lost ls` names no file for them. Why isn't known.
-- **A lost scan counts members as asked that weren't.** `scan_lost` looks at
-  who's connected (`members_away`), but a check asks only `machines_for`,
-  which leaves out members that haven't yet answered who they host. miny's
-  scan, in the second ender and theseus reconnected, reported 1,221 lost;
-  the next took them back. To fix: everyone is who's asked.
+- **0.11.2 is to be seen live**: 10 minutes after each machine starts, it asks
+  what links to what it can't place ([[a-notice-sent-once-was-lost]]). Before
+  it: bubby held 1,752 such blocks past a week and 244 not yet, ender 593 and
+  1,373, theseus 439 and 1,143, miny 163 and 1,021; most are garbage yet to be
+  collected, so look at how far bubby's fall. `hk lost ls` should name a
+  file for every line ([[a-lost-report-kept-itself-alive]]).
+- **One member away for good stops all reports of lost blocks**, everyone
+  having to answer. Asked of the user 2026-12-16: weigh it by the chance it
+  comes back, as presence measures already, rather than by repo sizes.
+- A push of what a notice asked for may fail after the member's cursor has
+  moved on: a tag on a block already accounted for is then never sent again.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by

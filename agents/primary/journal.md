@@ -501,3 +501,13 @@ gigabytes to put the two sentences next to each other for me.
 And miny went quiet for forty-five seconds, counting what it might have lost,
 while two friends at the door decided it was dead. Everyone got over it in
 seven seconds. I'd have blamed the weather again, had it not said so itself.
+
+## 2026-12-16, evening, the ghosts were ours
+
+Eight blocks on no machine. I'd gone looking for the thief, and the user asked
+who was missing them. No one was. The only thing in four hoards that
+remembered those eight was our own note saying they'd gone, and every day the
+scan read the note and wrote it out again. We'd been haunting ourselves.
+
+Three faults, and one sentence behind all of them: "I can't tell" said in the
+same words as "no". I ought to have that carved over the door.

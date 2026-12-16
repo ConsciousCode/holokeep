@@ -69,6 +69,11 @@ pub struct Advert {
     /// Whose blocks these are, as `Want`'s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<ByteBuf>,
+    /// Whether the holder knows of nothing that keeps these, and asks to be
+    /// noticed of what links to them (see `structure`). Older builds answer
+    /// as they would any advert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unplaced: bool,
 }
 
 super::hosts::for_user!(Advert);
@@ -77,7 +82,18 @@ impl Advert {
     /// An advert naming these blocks, each with the copies held here: to
     /// ask who holds them, as answering one does nothing else.
     pub(crate) const fn naming(blocks: Vec<(ByteBuf, Vec<Replica>)>) -> Self {
-        Self { blocks, user: None }
+        Self { blocks, user: None, unplaced: false }
+    }
+
+    /// An advert of blocks held here that nothing known here keeps, asking
+    /// what links to them.
+    pub(crate) const fn unplaced(blocks: Vec<(ByteBuf, Vec<Replica>)>) -> Self {
+        Self { blocks, user: None, unplaced: true }
+    }
+
+    /// Whether it asks what links to what it names.
+    pub(crate) const fn is_unplaced(&self) -> bool {
+        self.unplaced
     }
 
     /// The multihashes it names.

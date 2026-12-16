@@ -618,7 +618,7 @@ Some notation used in the table:
 | `/holokeep/hosts/1.0.0` | `{hosts: [{user: CID, device: CID, sig: bytes}]}` | same | Say which users each side hosts. |
 | `/holokeep/grants/1.0.0` | `{mesh: CID, have: [CID]}` | `{blocks: [[CID, data]]}` | Share grants (see [[Grants#Sharing grants]]). |
 | `/holokeep/blocks/1.0.0` | `{want: [key], user?}` | `{blocks: [[CID, data]], missing: [key], copies: [[replica]]}` | Fetch blocks. |
-| `/holokeep/adverts/1.0.0` | `{blocks: [[key, [replica]]], user?}` | `{held: [[key, [replica]]], offer: offer \| null}` | "These may be under-replicated." |
+| `/holokeep/adverts/1.0.0` | `{blocks: [[key, [replica]]], user?, unplaced?}` | `{held: [[key, [replica]]], offer: offer \| null}` | "These may be under-replicated", or, with `unplaced`, "what links to these?" |
 | `/holokeep/push/1.0.0` | `{blocks: [[CID, data]], copies: [[replica]], user?, guest?}` | `{kept: [[key, [replica]]]}` | Send copies to keep, or claims shared with a guest. |
 | `/holokeep/notices/1.0.0` | `{blocks: [[CID, [key]]], user?, guest?}` | `{want: [CID], unplaced?}` | Give notice of structure and what it links to, or of claims shared with a guest. |
 | `/holokeep/trim/1.0.0` | `{keys: [key], user?}` | `{held: [[key, [replica]]], refused: [key]}` | "I mean to let go of these." |
@@ -680,6 +680,17 @@ from, the ones the member just took, as what it links to; the blocks
 aren't read. A signature can sign every claim one import made, hundreds
 of thousands of them, and sending all of those for one file would make
 the member check each one (since 0.8.32).
+
+These notices are sent once, so one lost to a dropped connection leaves the
+member holding a block without knowing what it's part of. After the 7-day grace
+period the member can no longer tell that the block is the account's, so it
+answers that it doesn't hold it, and nobody counts its copy. To repair this, each
+node asks once a day, with its scan for
+[[Replication and Retention#Lost blocks|lost blocks]], what links to the blocks it
+holds that nothing it knows of keeps (since 0.11.2). It sends members an advert
+naming them, with `unplaced: true`, and they answer with notices as above. It only
+names blocks that the account itself put or had copied there. Older builds answer
+it as an ordinary advert.
 
 A member then asks for what it lacks that links to something it holds, or to
 something else it wants from the same notice. These rules stop that from

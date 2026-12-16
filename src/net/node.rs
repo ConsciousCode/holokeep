@@ -367,10 +367,6 @@ struct LostScan {
     after: Option<crate::store::Id>,
     /// How many have been asked about.
     asked: usize,
-    /// Whether every member's been there to ask, so that what none holds
-    /// may be reported lost: with one away, it may be with them, so a
-    /// scan only takes back reports of what's held.
-    everyone: bool,
     /// How many it's reported lost and taken back the reports of.
     reported: usize,
     taken_back: usize,
@@ -1800,28 +1796,58 @@ impl Node {
         let (members, away) = self.members_away()?;
         let said = if members.is_empty() {
             let blocks = self.catalog.lost_to_ask()?;
-            let (reported, taken_back) = self.settle_lost(&blocks, &crate::health::Known::default(), true)?;
+            let (reported, taken_back) = self.settle_lost(&blocks, &crate::health::Known::default())?;
             format!("no members to ask: reported {reported} blocks lost, and took back the reports of {taken_back}")
         } else if away.len() == members.len() {
             "what may be lost may be with the members, all away".to_owned()
         } else {
             let reported: Vec<Link> = self.catalog.lost_blocks()?.into_iter().map(|(cid, _)| cid).collect();
             let said = format!("asking {} members about {} blocks reported lost and any more that may be, {} at a time", members.len().saturating_sub(away.len()), reported.len(), durability::ADVERT_BATCH);
-            let everyone = away.is_empty();
-            self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: reported, after: Some(0), asked: 0, everyone, reported: 0, taken_back: 0 });
+            self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: reported, after: Some(0), asked: 0, reported: 0, taken_back: 0 });
             self.next_lost_batch()?;
-            if everyone { said } else { format!("{said}, only to take back reports of what they hold, with {} away: {}", away.len(), away.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) }
+            if away.is_empty() { said } else { format!("{said}, only to take back reports of what they hold, with {} away: {}", away.len(), away.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) }
         };
         eprintln!("{said}");
         Ok(said)
     }
 
-    /// The mesh's other members, and which of them aren't connected.
+    /// Ask members what links to the blocks held here that nothing known
+    /// here keeps: they notice it as they do of what they send. What's
+    /// rightly kept by nothing, no member knows more of. Returns how many
+    /// blocks were asked about.
+    pub fn ask_what_links(&mut self) -> Result<usize> {
+        let mut asked = 0_usize;
+        if !self.copies_count() {
+            return Ok(asked);
+        }
+        for local in self.locals()? {
+            let members = self.machines_for(&local);
+            if members.is_empty() {
+                continue;
+            }
+            let unplaced = self.catalog.viewing(local.uid, |catalog| {
+                catalog.unplaced()?.iter().map(|key| Ok((serde_bytes::ByteBuf::from(key.to_bytes()), catalog.replicas(key.as_ref())?))).collect::<Result<Vec<_>>>()
+            })??;
+            asked = asked.saturating_add(unplaced.len());
+            for batch in unplaced.chunks(durability::ADVERT_BATCH) {
+                for peer in &members {
+                    let advert = Advert::unplaced(batch.to_vec()).for_user(local.user_bytes().as_deref());
+                    self.swarm.behaviour_mut().adverts.send_request(peer, advert);
+                }
+            }
+        }
+        Ok(asked)
+    }
+
+    /// The mesh's other members, and which of them can't be asked: not
+    /// connected, or only just, and yet to hear whose blocks this node may
+    /// ask them about. Taken for asked, two just back had miny report 1,221
+    /// blocks lost which they held.
     fn members_away(&self) -> Result<(Vec<PeerId>, Vec<PeerId>)> {
         let me = self.peer_id();
         let members: Vec<PeerId> = self.members.list()?.into_keys().filter(|peer| *peer != me).collect();
         let connected = self.connected();
-        let away = members.iter().filter(|peer| !connected.contains(peer)).copied().collect();
+        let away = members.iter().filter(|peer| !connected.contains(peer) || !self.heard.contains(peer)).copied().collect();
         Ok((members, away))
     }
 
@@ -1839,8 +1865,6 @@ impl Node {
                 self.lost_scan = Some(scan);
                 continue;
             }
-            // A member gone since it began may hold what's asked about next
-            scan.everyone &= self.members_away()?.1.is_empty();
             scan.batch = scan.rest.split_off(scan.rest.len().saturating_sub(durability::ADVERT_BATCH));
             scan.asked = scan.asked.saturating_add(scan.batch.len());
             let keys: Vec<Multihash> = scan.batch.iter().filter_map(|cid| Multihash::decode(&cid.multihash().to_bytes()).ok()).collect();
@@ -1861,7 +1885,7 @@ impl Node {
 
     /// Settle what a lost scan's batch was asked about, as its check found.
     fn settle_lost_batch(&mut self, scan: &mut LostScan, known: &crate::health::Known) -> Result<()> {
-        match self.settle_lost(&scan.batch, known, scan.everyone) {
+        match self.settle_lost(&scan.batch, known) {
             Ok((reported, taken_back)) => {
                 scan.reported = scan.reported.saturating_add(reported);
                 scan.taken_back = scan.taken_back.saturating_add(taken_back);
@@ -1875,11 +1899,8 @@ impl Node {
 
     /// Report lost, if every member was asked, and take back reports, as
     /// what members said of these blocks has it. Returns how many of each.
-    fn settle_lost(&mut self, blocks: &[Link], known: &crate::health::Known, everyone: bool) -> Result<(usize, usize)> {
-        let (mut lost, found) = self.catalog.lost_verdicts(blocks, known)?;
-        if !everyone {
-            lost.clear();
-        }
+    fn settle_lost(&mut self, blocks: &[Link], known: &crate::health::Known) -> Result<(usize, usize)> {
+        let (lost, found) = self.catalog.lost_verdicts(blocks, known)?;
         self.catalog.settle_lost(&lost, &found)?;
         Ok((lost.len(), found.len()))
     }
@@ -2499,7 +2520,12 @@ impl Node {
             },
             request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
                 let haves = match self.serving(&peer, request.user())? {
-                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??,
+                    Some(local) => {
+                        if request.is_unplaced() {
+                            self.notice_backrefs(peer, &request.keys(), &local);
+                        }
+                        self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??
+                    },
                     None => Haves::default(),
                 };
                 // The advertiser may be gone already
@@ -2603,6 +2629,7 @@ impl Node {
         let members = self.machines_for(&local);
         let user = local.user_bytes();
         let (mut check, adverts) = Check::start(&self.catalog, &self.sightings, self.client_of.is_none(), &members, keys, asking)?;
+        check.cant_ask(self.members_away()?.1);
         for (peer, advert) in adverts {
             let advert = advert.for_user(user.as_deref());
             let request = self.swarm.behaviour_mut().adverts.send_request(&peer, advert.clone());

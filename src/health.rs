@@ -39,6 +39,9 @@ pub struct Known {
     pub asked: BTreeSet<String>,
     /// The members asked which didn't answer.
     pub unanswered: BTreeSet<String>,
+    /// The members which couldn't be asked: away, or only just back, and
+    /// yet to hear whose blocks this node may ask them about.
+    pub unasked: BTreeSet<String>,
 }
 
 impl Known {
@@ -48,11 +51,11 @@ impl Known {
         self.elsewhere.get(key).is_some_and(|copies| copies.iter().any(|copy| self.asked.contains(&copy.peer)))
     }
 
-    /// Whether every member asked answered, and none is known to hold the
-    /// block: lost, as far as any of them can say. One that didn't answer
-    /// may hold it, so with any such, nothing is.
+    /// Whether every member was asked and answered, and none is known to
+    /// hold the block: lost, as far as any of them can say. One that wasn't
+    /// asked, or didn't answer, may hold it, so with any such, nothing is.
     pub fn none_holding(&self, key: &[u8]) -> bool {
-        self.unanswered.is_empty() && self.elsewhere.get(key).is_none_or(Vec::is_empty)
+        self.unasked.is_empty() && self.unanswered.is_empty() && self.elsewhere.get(key).is_none_or(Vec::is_empty)
     }
 }
 

@@ -5102,16 +5102,16 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
 fn held_by_members(dir: &Path, blocks: &[Link]) -> anyhow::Result<(holokeep::health::Known, usize)> {
     use holokeep::net::{check::Asking, daemon, mesh::Place};
     let place = Place::main(dir);
-    let Some(peers) = daemon::ask(&place, "peers")? else {
+    if daemon::ask(&place, "peers")?.is_none() {
         anyhow::ensure!(daemon::members(&place)?.list()?.is_empty(), "this repo has members to ask: start `hk node run`");
         return Ok((holokeep::health::Known::default(), 0));
-    };
-    let away = peers.iter().filter(|line| !line.contains("connected")).count();
-    if blocks.is_empty() {
-        return Ok((holokeep::health::Known::default(), away));
     }
-    let copies = daemon::copies(&place, blocks, Asking::All)?.context("the node stopped")?;
-    Ok((copies.known, away))
+    if blocks.is_empty() {
+        return Ok((holokeep::health::Known::default(), 0));
+    }
+    let mut known = daemon::copies(&place, blocks, Asking::All)?.context("the node stopped")?.known;
+    let away = std::mem::take(&mut known.unasked).len();
+    Ok((known, away))
 }
 
 #[cfg(not(feature = "net"))]
@@ -5297,7 +5297,7 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             let (known, away) = held_by_members(&dir, &blocks)?;
             let (lost, found) = repo.lost_verdicts(&blocks, &known)?;
             if away > 0 {
-                eprintln!("{} blocks may be with the {away} members away, so none is reported", lost.len());
+                eprintln!("{} blocks may be with the {away} members that couldn't be asked, so none is reported", lost.len());
             }
             // What a member holds isn't lost, whoever's away; what none
             // here holds may be with one that is
@@ -5328,7 +5328,10 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             anyhow::Ok(())
         })?,
         LostCommand::Ls => {
-            let lost = repo.lost_blocks()?;
+            let (lost, unkept) = repo.lost_and_kept()?;
+            if unkept > 0 {
+                eprintln!("{unkept} more were reported lost, but nothing keeps them any more");
+            }
             let names = repo.names_of(lost.iter().map(|(cid, _)| cid.multihash()))?;
             for ((cid, at), names) in lost.into_iter().zip(names) {
                 if names.is_empty() {

@@ -399,6 +399,7 @@ pub fn copies(place: &Place, cids: &[crate::model::Link], asking: super::check::
                 },
                 Some("asked") => all.known.asked.extend(fields.next().map(str::to_owned)),
                 Some("unanswered") => all.known.unanswered.extend(fields.next().map(str::to_owned)),
+                Some("unasked") => all.known.unasked.extend(fields.next().map(str::to_owned)),
                 Some("connected") => all.known.connected = all.known.connected.max(fields.next().and_then(|n| n.parse().ok()).unwrap_or_default()),
                 Some("checked") => done = true,
                 _ if line.starts_with("unknown command") => {
@@ -438,6 +439,9 @@ fn checked(known: &crate::health::Known) -> String {
     }
     for peer in &known.unanswered {
         let _ = writeln!(out, "unanswered\t{peer}");
+    }
+    for peer in &known.unasked {
+        let _ = writeln!(out, "unasked\t{peer}");
     }
     let _ = writeln!(out, "connected\t{}", known.connected);
     out.push_str("checked\n");
@@ -959,6 +963,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 walk_missed_holders(&node)?;
                 eprint!("{}", forget_gone_kept(&mut node)?);
                 unless_busy(node.scan_lost().map(drop), "looking for what's lost")?;
+                unless_busy(node.ask_what_links().map(drop), "asking what links to what's here")?;
                 lost_scan = later(LOST_SCAN);
             },
             Some(path) = changes.recv() => notice_change(&mut node, &mut remounts, path, &mut changed_again)?,
@@ -1432,7 +1437,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     }
     let keeps = node.catalog().claims().map(crate::store::ClaimStore::keeps).transpose()?.map_or(0, |keeps| keeps.len());
     let _ = writeln!(out, "keeps\t{keeps}");
-    let _ = writeln!(out, "lost\t{}", node.catalog().lost_blocks()?.len());
+    let _ = writeln!(out, "lost\t{}", node.catalog().lost_and_kept()?.0.len());
     match node.catalog().quota_left()? {
         Some((quota, left)) => {
             let _ = writeln!(out, "used\t{} of {}", crate::health::bytes(quota.saturating_sub(left)), crate::health::bytes(quota));

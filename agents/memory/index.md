@@ -127,6 +127,8 @@ become. Add a line to the right index for each new note.
 - [a-repeated-block-read-32-gb-again](lessons/a-repeated-block-read-32-gb-again.md): each restart read 17.7 GB of disc images again, shutting the node out of the database for 3.5 min; a stall always 1.00 s long is a wait for the lock; guard `a_file_with_a_block_again_is_known_as_unchanged`
 - [space-all-but-free-buys-a-second-copy](lessons/space-all-but-free-buys-a-second-copy.md): `lost` flaked as a nearly empty member rightly took a second copy: node loss is measured, whatever `--copy-loss` says; its members run at 10M now
 - [a-scan-held-miny-45-s](lessons/a-scan-held-miny-45-s.md): the lost scan looked up every block in one go, 45 s on miny with no ping answered, so members dropped it; a page at a time now, guard `a_scan_looks_up_a_batch_at_a_time`
+- [a-lost-report-kept-itself-alive](lessons/a-lost-report-kept-itself-alive.md): the lost scan took its own old reports for reasons to miss a block, and reported garbage lost; guard `a_report_of_a_lost_block_is_no_reason_to_miss_it`
+- [a-notice-sent-once-was-lost](lessons/a-notice-sent-once-was-lost.md): a copy held without what links to it was denied after a week; a node now asks daily what links to what it can't place; guard `what_links_to_a_block_is_had_by_asking`
 
 ## Episodes
 
