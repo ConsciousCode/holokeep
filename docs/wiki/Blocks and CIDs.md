@@ -88,6 +88,9 @@ CID, such as `hk anchor new`, prints it in full, as does `hk add`, because you
 might take it elsewhere. `hk block where <short name>` shows the full CID of a
 block.
 
+Peer IDs are shortened in the same listings, to the name the key goes by (see
+[[Claims#Names]]).
+
 Times in these listings are shortened the same way: `3d ago` at a terminal,
 seconds since the epoch otherwise.
 

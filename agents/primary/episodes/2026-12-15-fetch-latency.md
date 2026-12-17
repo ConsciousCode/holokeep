@@ -206,3 +206,5 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   ender, and counts the rest. 0.12.8: listings show CIDs by their last 12
   characters ([[cids-shown-by-their-end]]), the user's wish for shorter ones.
   Counting again over every kind of hash found claims ending as their blocks do.
+- 0.12.9: listings show keys by name ([[keys-shown-by-name]]). Device keys made
+  by splitting had never been named, and they sign nearly everything now.

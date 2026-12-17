@@ -441,6 +441,7 @@ Checklist:
   - [x] Rules (`.souprules`, gitignore-like, per directory and at the top of the root): detaching application state (`.obsidian/`, `.git/`) into anchors of its own as it's made, a least pace, by name, path or application
   - [x] Rules for value: how many copies, by keeps that say (`hk keep add --copies`, `copies=` in rules), the nearest keep on each path deciding and the most of any path winning, for audits and trims alike
   - [x] Paths from outside the mount: what's at one, its CID, anchor and tags; unlinking a directory whole in one set, reading nothing under it; making a path an anchor of its own (`hk fs stat/rm/anchor`)
+  - [x] Keys by name in listings: each node names its account's own key `<login>@<host>`, and `hk fs log`, `hk device list` and `hk node grant ls` show names, or the end of the peer ID for a key unnamed, revoked or sharing a name (mesh scenario `split`)
   - [x] Short names for CIDs: listings at a terminal show the last 12 characters, which any command takes back; piped, they're in full (`--full`; every CID listed on a real repo of 1.2 million hashes found again by its short name)
   - [x] A path's history: each set of the anchor naming it that changed what's there, forks and all (`hk fs log`)
   - [x] Versions in the mount: `name@@/` lists what a name has been, numbered, each dated by `ls -l`, `name@@/-1` the one before now, gone or not, of files, directories and whole anchors (unit tests `a_name_with_at_at_after_it_is_its_versions` and `versions_are_numbered_and_counted_back_from_now`)

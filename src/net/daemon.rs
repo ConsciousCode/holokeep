@@ -644,22 +644,17 @@ fn serve_accounts(node: &mut Node, dir: &Path) -> Result<()> {
     node.serve(keys)
 }
 
-/// Name this machine by its hostname, if it's never been named, so members
-/// can tell it apart by more than its key; once it's named, renamed or
-/// unnamed, that's that. It's the machine's key that's named, whatever the
-/// account signs with (see `hk device split`).
+/// Name this machine by its hostname, and the account's own key as
+/// `<login>@<hostname>`, if they've never been named, so members can tell
+/// them apart by more than their keys (see `machine::name_own`).
 fn name_self(catalog: &crate::store::Catalog, machine: &libp2p::PeerId) -> Result<()> {
-    let (Some(key), Some(claims)) = (crate::keys::from_peer_id(&machine.to_string()), catalog.claims()) else {
+    let Some(key) = crate::keys::from_peer_id(&machine.to_string()) else {
         return Ok(());
     };
-    if claims.naming(&key)?.1.is_some() {
-        return Ok(());
-    }
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let hostname = hostname.trim();
-    if crate::claim::Name::new([key.clone()], hostname).is_some() {
-        catalog.name_device(&key, hostname)?;
-        eprintln!("named this device {hostname}");
+    let login = crate::runas::Passwd::host().name(catalog.uid()).map_or_else(|| format!("uid{}", catalog.uid()), str::to_owned);
+    for name in crate::machine::name_own(catalog, &key, hostname.trim(), &login)? {
+        eprintln!("named a key of this device {name}");
     }
     Ok(())
 }

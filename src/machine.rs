@@ -98,6 +98,68 @@ pub fn anchors(catalog: &Catalog) -> Result<Vec<(String, Link)>> {
     Ok(found)
 }
 
+/// Name this machine's key, and the acting account's own, if never named.
+///
+/// The machine's goes by its hostname, and the key the account signs with
+/// here, if it's another (see `hk device split`), by `<login>@<hostname>`.
+/// Once a key's named, renamed or unnamed, that's that. Returns the names
+/// given.
+pub fn name_own(catalog: &Catalog, machine: &Link, hostname: &str, login: &str) -> Result<Vec<String>> {
+    let Some(claims) = catalog.claims() else {
+        return Ok(Vec::new());
+    };
+    let device = catalog.signer().map(crate::keys::Key::id).filter(|device| device != machine);
+    let due = std::iter::once((machine.clone(), hostname.to_owned())).chain(device.map(|device| (device, format!("{login}@{hostname}"))));
+    let mut given = Vec::new();
+    for (key, name) in due {
+        if claims.naming(&key)?.1.is_none() && crate::claim::Name::new([key.clone()], &name).is_some() {
+            catalog.name_device(&key, &name)?;
+            given.push(name);
+        }
+    }
+    Ok(given)
+}
+
+/// What keys are called in listings for someone to read.
+///
+/// Each goes by its name, but for a name two share and a revoked key's,
+/// which might pass for another; those, and keys never named, go by the
+/// end of their peer IDs. Names are labels only: nothing's let in by one.
+pub struct Called {
+    names: std::collections::HashMap<Vec<u8>, String>,
+}
+
+impl Called {
+    /// The names that count here, for keys that aren't revoked, or are of
+    /// `machines`, which a device was split from and serve still.
+    pub fn of(catalog: &Catalog, machines: &[Link]) -> Result<Self> {
+        let revoked: std::collections::HashSet<Vec<u8>> = catalog.devices()?.into_iter().filter(|(key, ok)| !ok && !machines.contains(key)).map(|(key, _)| key.to_bytes()).collect();
+        let given = catalog.device_names()?;
+        let names = given.iter()
+            .filter(|(key, name)| !revoked.contains(&key.to_bytes()) && given.iter().filter(|(_, other)| other == name).count() == 1)
+            .map(|(key, name)| (key.to_bytes(), name.clone()))
+            .collect();
+        Ok(Self { names })
+    }
+
+    /// What a key's called.
+    pub fn one(&self, key: &Link) -> String {
+        self.names.get(&key.to_bytes()).cloned().unwrap_or_else(|| {
+            let id = crate::keys::peer_id(key);
+            id.get(id.len().saturating_sub(crate::store::short::LEN)..).unwrap_or(&id).to_owned()
+        })
+    }
+
+    /// What these keys, signing together, are called: a machine's name
+    /// is left out beside its account's, `<login>@<machine>`.
+    pub fn all(&self, keys: &[Link]) -> String {
+        let called: Vec<String> = keys.iter().map(|key| self.one(key)).collect();
+        let mut shown: Vec<&String> = called.iter().filter(|name| !called.iter().any(|other| other.ends_with(&format!("@{name}")))).collect();
+        shown.dedup();
+        shown.into_iter().map(String::as_str).collect::<Vec<_>>().join(",")
+    }
+}
+
 /// Keep something this machine serves itself, `what` (`shell` or
 /// `tunnel`), and return its anchor.
 ///
@@ -176,5 +238,30 @@ mod tests {
         assert_eq!(named(&catalog, "theseus").expect("named"), None);
         let names: Vec<String> = known(&catalog).expect("known").into_iter().map(|(name, _)| name).collect();
         assert!(names.contains(&crate::keys::peer_id(&theseus)) && names.contains(&"miny".to_owned()), "{names:?}");
+    }
+
+    /// A machine names itself, and the key its account signs with, once;
+    /// listings call keys by those names, an account's alone beside its
+    /// machine's, and by the end of their IDs what may pass for another.
+    #[test]
+    fn keys_go_by_their_names_in_listings() {
+        let scratch = Scratch::new("called");
+        let catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let machine = crate::keys::Key::generate().expect("key").id();
+        let device = catalog.signer().expect("signer").id();
+        assert_eq!(name_own(&catalog, &machine, "ender", "me").expect("name"), ["ender", "me@ender"]);
+        assert_eq!(name_own(&catalog, &machine, "renamed", "me").expect("name"), Vec::<String>::new(), "named once");
+        assert_eq!(name_own(&catalog, &device, "ender", "me").expect("name"), Vec::<String>::new(), "no other key to name");
+        let called = Called::of(&catalog, &[]).expect("called");
+        assert_eq!((called.one(&machine), called.one(&device)), ("ender".to_owned(), "me@ender".to_owned()));
+        assert_eq!(called.all(&[device, machine.clone()]), "me@ender", "one machine signing twice");
+        let stranger = crate::keys::Key::generate().expect("key").id();
+        assert!(crate::keys::peer_id(&stranger).ends_with(&called.one(&stranger)));
+        assert_eq!(called.one(&stranger).len(), crate::store::short::LEN);
+        assert_eq!(called.all(&[stranger.clone(), machine.clone()]), format!("{},ender", called.one(&stranger)));
+        // A name another takes too may pass for it
+        catalog.name_device(&stranger, "ender").expect("name");
+        let called = Called::of(&catalog, &[]).expect("called");
+        assert!(crate::keys::peer_id(&machine).ends_with(&called.one(&machine)));
     }
 }

@@ -565,8 +565,10 @@ device a label for people to read, shown by `hk node peers` and
 `hk node status`. A name is never used to decide whether to let anything in.
 
 - A device that has never been named names itself after its hostname when
-  its node first runs. After it has been named, renamed or unnamed by
-  someone, that choice stands.
+  its node first runs. Since 0.12.9, the key its account signs with, if that's
+  its own and not the machine's (see `hk device split`), is named
+  `<login>@<hostname>` at the same time. After a key has been named, renamed
+  or unnamed by someone, that choice stands.
 - Any of a user's devices may name another one, which is useful when two
   machines have the same hostname. Naming a device again tombs (retracts)
   its previous name.
@@ -579,6 +581,14 @@ device a label for people to read, shown by `hk node peers` and
   time on two devices resolve the same way everywhere. Two devices may have
   the same name, so `peers` shows the name next to the peer ID, not instead
   of it.
+- Listings at a terminal show names in place of peer IDs (since 0.12.9):
+  `hk fs log` says who signed each version that way, and when a machine's key
+  and its account's key signed together, it shows only `<login>@<machine>`.
+  `hk device list` and `hk node grant ls` show the name beside the peer ID. A
+  key with no name, one whose name another key has too, or one that's revoked
+  is shown by the last 12 characters of its peer ID instead, so it can't pass
+  for another. Piped output, or `--full`, has full peer IDs. Commands that
+  give or take access still need the full peer ID.
 - A name may be up to 64 characters, with no tabs or newlines, and no
   spaces at either end. Claims are stored, so a device's old names remain in
   its history even after they've been tombed.

@@ -694,6 +694,13 @@ scenario_split() {
     one_machine=$(on one hk node id)
     on one hk device list | grep "^$one_machine	machine	this machine" >/dev/null || fail "one's machine key speaks for the user still: $(on one hk device list)"
     on one hk device list | grep "certified	this node" >/dev/null || fail "one has no device key of its own"
+    # Named for its account and machine when its node started, beside the
+    # machine's own name
+    local own login
+    own=$(on one hk device list | grep "certified	this node" | cut -f1)
+    login=$(on one id -un)
+    [ "$(on one hk node name --peer "$own")" = "$login@one" ] || fail "one's device key isn't named $login@one: $(on one hk node name --peer "$own")"
+    [ "$(on one hk node name)" = one ] || fail "one's machine isn't named one"
     two_machine=$(on two hk node id)
     on two hk device list | grep "^$two_machine	certified	this node" >/dev/null || fail "two isn't its user's device before splitting"
     device=$(on two hk device split 2>/dev/null) || fail "two couldn't split"

@@ -3394,10 +3394,12 @@ fn grant(place: &holokeep::net::mesh::Place, command: GrantCommand) -> anyhow::R
         },
         GrantCommand::Ls => {
             let state = repo.grant_state(&genesis)?.context("the mesh's first grant isn't here")?;
-            out!("{}\t/", holokeep::keys::peer_id(state.founder()));
+            let called = holokeep::machine::Called::of(&repo, &state.holders().into_iter().map(|(who, _)| who).collect::<Vec<_>>())?;
+            let name = |who: &Link| if BRIEF.get() == Some(&true) { format!("\t{}", called.one(who)) } else { String::new() };
+            out!("{}{}\t/", holokeep::keys::peer_id(state.founder()), name(state.founder()));
             for (who, held) in state.holders() {
                 if who != *state.founder() {
-                    out!("{}\t{}", holokeep::keys::peer_id(&who), if held.is_empty() { "-".to_owned() } else { held.join(" ") });
+                    out!("{}{}\t{}", holokeep::keys::peer_id(&who), name(&who), if held.is_empty() { "-".to_owned() } else { held.join(" ") });
                 }
             }
             if !state.waiting().is_empty() {
@@ -3492,13 +3494,15 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             let (machines, machine) = (mesh_machines(dir, &repo)?.unwrap_or_default(), Some(peer_key(&holokeep::net::mesh::node_key(dir)?.public().to_peer_id())?));
             #[cfg(not(feature = "net"))]
             let (machines, machine): (Vec<Link>, Option<Link>) = (Vec::new(), None);
+            let called = holokeep::machine::Called::of(&repo, &machines)?;
             for (device, ok) in repo.devices()? {
                 let this = if me.as_ref() == Some(&device) { "\tthis node" } else if machine.as_ref() == Some(&device) { "\tthis machine" } else { "" };
                 let forked = if repo.forks(&device)?.is_empty() { "" } else { "\tforked" };
                 let held = served.iter().find(|(key, _)| *key == device).map(|(_, held)| held.join(" ")).filter(|held| !held.is_empty()).map(|held| format!("\t{held}")).unwrap_or_default();
                 // A machine a device was split from is the mesh's still
                 let state = if ok { "certified" } else if machines.contains(&device) { "machine" } else { "revoked" };
-                out!("{}\t{state}{forked}{this}{held}", keys::peer_id(&device));
+                let name = if BRIEF.get() == Some(&true) { format!("\t{}", called.one(&device)) } else { String::new() };
+                out!("{}{name}\t{state}{forked}{this}{held}", keys::peer_id(&device));
             }
         },
         DeviceCommand::Restore => {
@@ -3753,6 +3757,16 @@ fn device_named(dir: &Path, repo: &Catalog, name: &str) -> anyhow::Result<Link> 
         return Ok(key);
     }
     key_named(name).with_context(|| format!("no device goes by {name} here"))
+}
+
+/// What keys are called in listings here: the user's machines a device
+/// was split from count as theirs still (see `holokeep::machine::Called`).
+fn called(dir: &Path, repo: &Catalog) -> anyhow::Result<holokeep::machine::Called> {
+    #[cfg(feature = "net")]
+    let machines = mesh_machines(dir, repo).ok().flatten().unwrap_or_default();
+    #[cfg(not(feature = "net"))]
+    let machines: Vec<Link> = { let _ = dir; Vec::new() };
+    Ok(holokeep::machine::Called::of(repo, &machines)?)
 }
 
 /// What each of the user's devices holds in their name, as the main
@@ -4129,6 +4143,43 @@ fn commit_whats_written(dir: &Path, repo: &Catalog) {
     }
 }
 
+/// `hk fs log`: each version of what's at a path.
+fn fs_log(dir: &Path, repo: &Catalog, path: &Path) -> anyhow::Result<()> {
+    use holokeep::fs;
+    let (anchor, rel) = fs::logged(repo, &fs::soup_path(path))?;
+    out!("anchor\t{anchor}");
+    if !rel.as_os_str().is_empty() {
+        out!("in\t{}", rel.display());
+    }
+    let versions = fs::log(repo, &anchor, &rel)?;
+    let now = health::now();
+    let called = called(dir, repo)?;
+    for version in &versions {
+        let (cid, size) = match &version.was {
+            fs::Was::There(cid, size) => (brief(cid), size.map_or_else(|| "-".to_owned(), health::bytes)),
+            fs::Was::Absent | fs::Was::NotHere => ("-".to_owned(), "-".to_owned()),
+        };
+        let by = match (version.by.is_empty(), BRIEF.get() == Some(&true)) {
+            (true, _) => "unsigned".to_owned(),
+            (false, true) => called.all(&version.by),
+            (false, false) => version.by.iter().map(holokeep::keys::peer_id).collect::<Vec<_>>().join(","),
+        };
+        let at = i64::try_from(version.at).unwrap_or(i64::MAX);
+        let (ago, change, head) = (health::ago(at, now), version.change.word(), if version.head { "\thead" } else { "" });
+        if BRIEF.get() == Some(&true) {
+            // The set's most often a claim held whole in its CID,
+            // which would be most of the line
+            out!("{ago}\t{change}\t{cid}\t{size}\tby {by}{head}");
+        } else {
+            out!("{}\t{ago}\t{change}\t{cid}\t{size}\tby {by}\tset {}{head}", version.at, version.set);
+        }
+    }
+    if versions.is_empty() {
+        eprintln!("no version of it: nothing's been there");
+    }
+    Ok(())
+}
+
 fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     use holokeep::fs;
     let dir = repo_dir(repo)?;
@@ -4200,35 +4251,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
             let located = locate(&repo, &path)?;
             out!("{}", fs::promote(&mut repo, &located)?);
         },
-        FsCommand::Log { path } => {
-            let (anchor, rel) = fs::logged(&repo, &fs::soup_path(&path))?;
-            out!("anchor\t{anchor}");
-            if !rel.as_os_str().is_empty() {
-                out!("in\t{}", rel.display());
-            }
-            let versions = fs::log(&repo, &anchor, &rel)?;
-            let now = health::now();
-            for version in &versions {
-                let (cid, size) = match &version.was {
-                    fs::Was::There(cid, size) => (brief(cid), size.map_or_else(|| "-".to_owned(), health::bytes)),
-                    fs::Was::Absent | fs::Was::NotHere => ("-".to_owned(), "-".to_owned()),
-                };
-                let by: Vec<String> = version.by.iter().map(holokeep::keys::peer_id).collect();
-                let by = if by.is_empty() { "unsigned".to_owned() } else { by.join(",") };
-                let at = i64::try_from(version.at).unwrap_or(i64::MAX);
-                let (ago, change, head) = (health::ago(at, now), version.change.word(), if version.head { "\thead" } else { "" });
-                if BRIEF.get() == Some(&true) {
-                    // The set's most often a claim held whole in its CID,
-                    // which would be most of the line
-                    out!("{ago}\t{change}\t{cid}\t{size}\tby {by}{head}");
-                } else {
-                    out!("{}\t{ago}\t{change}\t{cid}\t{size}\tby {by}\tset {}{head}", version.at, version.set);
-                }
-            }
-            if versions.is_empty() {
-                eprintln!("no version of it: nothing's been there");
-            }
-        },
+        FsCommand::Log { path } => fs_log(&dir, &repo, &path)?,
     }
     Ok(())
 }
