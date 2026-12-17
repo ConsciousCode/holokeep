@@ -5308,6 +5308,10 @@ fn anchors_and_trash_are_listed_by_the_names_theyve_had() {
     let anchors = repo.anchors_named().expect("named");
     let names = |anchor: &Link| anchors.iter().find(|(found, ..)| found == anchor).expect("listed").2.clone();
     assert_eq!((names(&kept), names(&never)), ([("kept".into(), Standing::Older)].into(), [("kept".into(), Standing::Now)].into()));
+    // What `hk lost ls` lists unasked: what's there now, or may be
+    let listed = [&kept, &never, &dropped].map(|cid| super::names::may_be_now(&names(cid)));
+    assert_eq!(listed, [false, true, false]);
+    assert!(super::names::may_be_now(&std::collections::BTreeMap::new()), "none found, so nothing says it's past");
     repo.set_anchor(&root, &after).expect("set");
 
     // What's held is no trash, however old; what's added and never kept is,

@@ -360,8 +360,9 @@ from looking for anything.
   further tells no one, but anyone asking for the block will fetch it.
 
 - **Listing.** `hk lost ls` lists the blocks reported lost that something kept
-  still reaches, with the files they belong to. It counts the rest, which
-  nothing keeps any more, without listing them.
+  still reaches and that files there now are missing, with those files. It only
+  counts those needed by nothing but older versions (`--all` lists them too), and
+  those that nothing keeps any more.
 
 ### Finding lost blocks
 
@@ -437,7 +438,8 @@ here.
 
 `hk lost ls` prints a line for each path in the soup that a lost block belongs to:
 the block's CID, when it was reported, the path, and a note if the path isn't
-what it was.
+what it was. Since 0.12.7 it leaves out the blocks whose paths all have a note, and
+says how many there are, unless it's given `--all`.
 
 | Note | Meaning |
 |---|---|
@@ -447,7 +449,7 @@ what it was.
 
 Only the best of these is shown for each block: if the file is anywhere now, its
 old paths are left out. A block with no path isn't part of anything that an
-anchor has named.
+anchor has named, and is always listed.
 
 The paths are found from the bottom up. Every version of a directory that ever
 held the file links to it, so following every link up to the root would go

@@ -40,6 +40,13 @@ type Under = BTreeSet<(Id, Vec<u8>)>;
 /// Every name something's had, and how each stands.
 pub type Names = BTreeMap<PathBuf, Standing>;
 
+/// Whether what has these names may be of what's there now: one of them
+/// is, or it has none, so nothing says it isn't.
+#[must_use]
+pub fn may_be_now(names: &Names) -> bool {
+    names.is_empty() || names.values().any(|standing| *standing == Standing::Now)
+}
+
 /// Those of its names that stand best, and under `anchors/` only where it
 /// has no other.
 fn best(mut found: Names) -> Names {

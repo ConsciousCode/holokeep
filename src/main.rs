@@ -12,7 +12,7 @@ use holokeep::dag::{BalancedLayout, BlockSink, NullSink};
 use holokeep::import::Importer;
 use holokeep::model::Link;
 use holokeep::cid::{BaseCid, CidRef};
-use holokeep::store::names::{Names, Standing};
+use holokeep::store::names::{Names, Standing, may_be_now};
 use holokeep::store::{Compact, Copying, InPlace, Outcome, RefIndex, Catalog};
 
 #[derive(Parser, Debug)]
@@ -672,10 +672,15 @@ enum LostCommand {
     },
     /// List what's reported lost and isn't here, and as of when, in seconds
     /// since the epoch, with the path in the soup of each file it's a
-    /// piece of, a line for each. If that's an older version of what's
-    /// there, or of something gone since, it says so. Whatever's turned up
-    /// since isn't listed
-    Ls,
+    /// piece of, a line for each. Only what's part of a file as it is now,
+    /// or has no path to say, is listed: the rest is counted. Whatever's
+    /// turned up since isn't listed
+    Ls {
+        /// List too what's only of an older version of what's there, or of
+        /// something gone since, saying which
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -5448,19 +5453,27 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             }
             anyhow::Ok(())
         })?,
-        LostCommand::Ls => {
+        LostCommand::Ls { all } => {
             let (lost, unkept) = repo.lost_and_kept()?;
             if unkept > 0 {
                 eprintln!("{unkept} more were reported lost, but nothing keeps them any more");
             }
             let names = repo.names_of(lost.iter().map(|(cid, _)| cid.multihash()))?;
+            let mut past = 0usize;
             for ((cid, at), names) in lost.into_iter().zip(names) {
+                if !all && !may_be_now(&names) {
+                    past = past.saturating_add(1);
+                    continue;
+                }
                 if names.is_empty() {
                     writeln!(out, "{cid}\t{at}")?;
                 }
                 for name in shown(&names, "older version") {
                     writeln!(out, "{cid}\t{at}\t{name}")?;
                 }
+            }
+            if past > 0 {
+                eprintln!("{past} more are only of older versions, or of what's gone since: `hk lost ls --all` lists them");
             }
         },
     }
