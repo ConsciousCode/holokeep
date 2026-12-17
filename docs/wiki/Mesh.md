@@ -637,9 +637,12 @@ until the limit was raised.
 
 A fetch walks a DAG (a graph of linked blocks) starting from its root. It reads
 the blocks that are already here to find their links, and requests the missing
-ones in batches of 64. Each key is requested from one member at a time, and the
-first member asked differs from block to block, to spread the load. A member
-that doesn't have a block lists it as `missing`, and the next member is asked.
+ones in batches of 64. Each key is requested from one member at a time, starting
+with the nearest (since 0.12.2): the one with the shortest round trip, as
+measured for [[#Clocks]], multiplied by one more than the number of blocks it's
+already being asked for. So a single block is requested from a machine on the
+same network before one across the internet, and a large DAG is spread over the
+members in proportion to how near they are. A member that doesn't have a block lists it as `missing`, and the next member is asked.
 A response is limited to about 4 MiB; whatever doesn't fit is requested again.
 Every block is verified against its CID before being stored, and what's fetched
 is stored as a cached copy. A fetch can also request only specific named blocks

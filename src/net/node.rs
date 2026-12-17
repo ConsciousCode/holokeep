@@ -2875,6 +2875,14 @@ impl Node {
         Ok(id)
     }
 
+    /// Members with the round trip to each: one not measured yet, as just
+    /// connected, is taken for as far as the furthest.
+    fn by_trip(&self, peers: Vec<PeerId>) -> Vec<blocks::Near> {
+        let trips: Vec<Option<u64>> = peers.iter().map(|peer| self.clocks.of(peer).map(|offset| offset.trip)).collect();
+        let furthest = trips.iter().flatten().max().copied().unwrap_or(1);
+        peers.into_iter().zip(trips).map(|(peer, trip)| (peer, trip.unwrap_or(furthest))).collect()
+    }
+
     /// Send what a fetch has to ask, or finish it.
     fn drive(&mut self, id: FetchId) -> Result<()> {
         // A member yet to say what it hosts may host whose this is
@@ -2885,7 +2893,7 @@ impl Node {
             return Ok(());
         };
         let local = self.local(uid)?;
-        let peers = self.fetch_peers(&local)?;
+        let peers = self.by_trip(self.fetch_peers(&local)?);
         // With no member to ask yet, one still connecting may be one: as
         // just after starting, before the dial to a member's gone through
         if peers.is_empty() && self.connecting() {
@@ -2897,7 +2905,7 @@ impl Node {
         };
         for (peer, batch) in self.catalog.viewing(uid, |catalog| fetch.plan(catalog, &peers))?? {
             let request = self.swarm.behaviour_mut().blocks.send_request(&peer, Fetch::want(&batch).for_user(user.as_deref()));
-            fetch.sent(request, batch);
+            fetch.sent(request, peer, batch);
         }
         if fetch.done()
             && let Some((_, fetch)) = self.fetches.remove(&id)

@@ -533,3 +533,9 @@ more than it said.
 
 Tried to make it happen in a test and couldn't; it all went too fast to lose.
 I had to have them breathe one at a time.
+
+## 2026-12-16, later, asking the far friend first
+
+Two friends in the house and one across the sea, and I'd been picking whom to
+ask by the last letter of the question. I'd measured how far away each of them
+was, every ten seconds, for months, to see whether their clocks were right.

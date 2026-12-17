@@ -342,6 +342,12 @@ git and in the watch.
   goes in turns of half a second, and a collected sign leaves a stub
   (`sign_stubs`) so its key's chain holds ([[a-collected-sign-broke-the-chain]]).
   Signs collected by older builds left gaps that stay, unless a member has them.
+- **LAN fetches, measured 2026-12-16 from ender on 0.12.0** (blocks one machine
+  alone held): small ones on theseus 15 ms asked first, about 120 ms through
+  miny; 1 MB 56 ms and 157 ms. 0.12.2 asks the nearest first: measure again
+  once it's deployed. Left to gain: a member that hasn't got it is still asked
+  before one that has, and one that's busy is waited for (bubby once took 1.6 s
+  to say it hadn't a block).
 - What links to a copy just sent is remembered only in memory till it's
   settled (0.12.1, [[a-notice-sent-once-was-lost]]): a node stopped in those
   moments loses tags on it, for that member. The guests' half of that fix has

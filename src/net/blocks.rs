@@ -8,9 +8,10 @@
 //! A fetch walks a DAG from its root: what's here is read here, for its
 //! links (a raw block has none, so it's only looked for, never read), and
 //! what isn't is wanted. Each multihash is asked of one connected member
-//! at a time, starting from a different one for each block so a large
-//! DAG's load is spread; a member without it passes it to the next. One
-//! no member has is missing. Every block is verified against its CID
+//! at a time, the one it'd come soonest from: the nearest, by the round
+//! trip measured to it, counting what it's already been asked for, so a
+//! large DAG's load is spread as they're near. One without it passes it to
+//! the next; one no member has is missing. Every block is verified against its CID
 //! before it's kept, whoever sent it.
 //!
 //! A whole file's CID, as DASL and `ATproto` name files, is no block anyone
@@ -188,8 +189,11 @@ pub fn refuse(want: &Want) -> Blocks {
 /// How long a member may take to answer a want before that's logged.
 const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A block being wanted: its CID, and how many members have been asked.
-type Wanted = (Link, usize);
+/// A block being wanted: its CID, and the members which hadn't got it.
+type Wanted = (Link, Vec<PeerId>);
+
+/// A member to ask, and the round trip to it, in microseconds.
+pub type Near = (PeerId, u64);
 
 /// Blocks to ask of one member, by multihash bytes.
 type Batch = BTreeMap<Vec<u8>, Wanted>;
@@ -200,8 +204,8 @@ pub struct Fetch {
     queue: Vec<Link>,
     /// Blocks to ask for, by multihash bytes.
     wanted: Batch,
-    /// Wants sent, and what each asked for.
-    inflight: HashMap<OutboundRequestId, Batch>,
+    /// Wants sent: to whom, and what each asked for.
+    inflight: HashMap<OutboundRequestId, (PeerId, Batch)>,
     /// When each want was sent, to say which members are slow to answer.
     sent_at: HashMap<OutboundRequestId, std::time::Instant>,
     seen: HashSet<Vec<u8>>,
@@ -232,7 +236,7 @@ impl Fetch {
 
     /// Look at what's queued here, then say what to ask of whom: batches
     /// of multihashes for members. Each is passed to `sent` once it is.
-    pub fn plan(&mut self, catalog: &Catalog, peers: &[PeerId]) -> Result<Vec<(PeerId, Batch)>> {
+    pub fn plan(&mut self, catalog: &Catalog, peers: &[Near]) -> Result<Vec<(PeerId, Batch)>> {
         // A whole file's CID is fetched as a layout of it, if it's said to
         // be the same as one here. Only those first queued may be: what
         // they link to is of a layout already.
@@ -260,20 +264,29 @@ impl Fetch {
                     continue;
                 }
             }
-            self.wanted.insert(key, (link, 0));
+            self.wanted.insert(key, (link, Vec::new()));
+        }
+        // How much each is asked for already
+        let mut asked: HashMap<PeerId, u64> = HashMap::new();
+        for (peer, batch) in self.inflight.values() {
+            let asked = asked.entry(*peer).or_default();
+            *asked = asked.saturating_add(u64::try_from(batch.len()).unwrap_or(u64::MAX));
         }
         let mut batches: BTreeMap<PeerId, Batch> = BTreeMap::new();
-        for (key, (link, asked)) in std::mem::take(&mut self.wanted) {
-            if asked >= peers.len() {
+        for (key, (link, without)) in std::mem::take(&mut self.wanted) {
+            // Of those as near, a different one first for each block
+            let start = key.last().copied().map_or(0, usize::from).checked_rem(peers.len()).unwrap_or_default();
+            let (before, from) = peers.split_at_checked(start).unwrap_or((peers, &[]));
+            let soonest = from.iter().chain(before)
+                .filter(|(peer, _)| !without.contains(peer))
+                .min_by_key(|(peer, trip)| trip.max(&1).saturating_mul(asked.get(peer).copied().unwrap_or_default().saturating_add(1)));
+            let Some(&(peer, _)) = soonest else {
                 self.missing.push(link);
                 continue;
-            }
-            // Start from a different member for each block
-            let start = key.last().copied().map_or(0, usize::from);
-            let Some(&peer) = peers.get(start.saturating_add(asked).checked_rem(peers.len()).unwrap_or_default()) else {
-                continue;
             };
-            batches.entry(peer).or_default().insert(key, (link, asked));
+            let asked = asked.entry(peer).or_default();
+            *asked = asked.saturating_add(1);
+            batches.entry(peer).or_default().insert(key, (link, without));
         }
         let mut plan = Vec::new();
         for (peer, mut batch) in batches {
@@ -290,8 +303,8 @@ impl Fetch {
         Want { want: batch.keys().cloned().map(ByteBuf::from).collect(), user: None }
     }
 
-    pub fn sent(&mut self, request: OutboundRequestId, batch: Batch) {
-        self.inflight.insert(request, batch);
+    pub fn sent(&mut self, request: OutboundRequestId, peer: PeerId, batch: Batch) {
+        self.inflight.insert(request, (peer, batch));
         self.sent_at.insert(request, std::time::Instant::now());
     }
 
@@ -303,7 +316,7 @@ impl Fetch {
     /// match its CID, and queue its links.
     /// The sender's copies of what's kept are sighted.
     pub fn received(&mut self, catalog: &Catalog, sightings: &Sightings, peer: &PeerId, request: OutboundRequestId, answer: Blocks) -> Result<()> {
-        let Some(mut asked) = self.inflight.remove(&request) else {
+        let Some((_, mut asked)) = self.inflight.remove(&request) else {
             return Ok(());
         };
         if let Some(sent) = self.sent_at.remove(&request)
@@ -323,18 +336,19 @@ impl Fetch {
                 continue;
             };
             let key = link.multihash().to_bytes();
-            let Some((_, tried)) = asked.remove(&key) else {
+            let Some((_, mut without)) = asked.remove(&key) else {
                 continue;
             };
             let Ok(block) = Block::verify(link.clone().into(), data.into_vec().into_boxed_slice()) else {
                 // Wrong bytes: ask someone else
-                self.wanted.insert(key, (link, 1));
+                without.push(*peer);
+                self.wanted.insert(key, (link, without));
                 continue;
             };
             // What can't be kept yet is wanted still, as is the rest of the
             // answer, there being no use in waiting for each in turn
             if let Err(e) = catalog.put_block(&block, link.version()) {
-                asked.insert(key, (link, tried));
+                asked.insert(key, (link, without));
                 failed = Some(e.into());
                 break;
             }
@@ -351,7 +365,7 @@ impl Fetch {
             }
         }
         for key in answer.missing {
-            if let Some((link, tried)) = asked.remove(key.as_slice()) {
+            if let Some((link, mut without)) = asked.remove(key.as_slice()) {
                 // Not a block, but a whole file's, said to be the same as a
                 // layout, which is fetched instead
                 if said
@@ -361,7 +375,8 @@ impl Fetch {
                     self.queue.push(layout);
                     continue;
                 }
-                self.wanted.insert(key.into_vec(), (link, tried.saturating_add(1)));
+                without.push(*peer);
+                self.wanted.insert(key.into_vec(), (link, without));
             }
         }
         // Left out to keep the answer small: the same member again
@@ -408,8 +423,11 @@ impl Fetch {
         if let Some(sent) = self.sent_at.remove(&request) {
             eprintln!("a want went unanswered after {} ms", sent.elapsed().as_millis());
         }
-        for (key, (link, tried)) in self.inflight.remove(&request).unwrap_or_default() {
-            self.wanted.insert(key, (link, tried.saturating_add(1)));
+        if let Some((peer, batch)) = self.inflight.remove(&request) {
+            for (key, (link, mut without)) in batch {
+                without.push(peer);
+                self.wanted.insert(key, (link, without));
+            }
         }
     }
 
@@ -420,5 +438,50 @@ impl Fetch {
     /// How many blocks were fetched, and those no member had.
     pub fn outcome(self) -> (usize, Vec<Link>) {
         (self.fetched, self.missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cid::Cidv1Spec;
+
+    fn raw(data: &[u8]) -> Link {
+        AnyCid::V1(Block::hash(Cidv1Spec::default(), data.into()).cid().clone())
+    }
+
+    /// Whom a fetch of these blocks asks, and for how many each.
+    fn asks(fetch: &mut Fetch, catalog: &Catalog, peers: &[Near]) -> BTreeMap<PeerId, usize> {
+        let mut asks: BTreeMap<PeerId, usize> = BTreeMap::new();
+        for (peer, batch) in fetch.plan(catalog, peers).expect("plan") {
+            let count = asks.entry(peer).or_default();
+            *count = count.saturating_add(batch.len());
+        }
+        asks
+    }
+
+    /// A block's asked for of the nearest member, whichever it is, not of
+    /// one over the internet when one in the house may have it; and many
+    /// are spread as near as each is.
+    #[test]
+    fn the_nearest_is_asked_first_and_the_rest_by_how_near() {
+        let dir = tempfile::tempdir().expect("dir");
+        let catalog = Catalog::open_repo(dir.path()).expect("catalog");
+        let [near, nearer, far] = [(); 3].map(|()| PeerId::random());
+        let mut peers = vec![(near, 3_000), (nearer, 2_000), (far, 48_000)];
+        peers.sort();
+        for i in 0..16u8 {
+            let mut fetch = Fetch::blocks(vec![raw(&[i])]);
+            assert_eq!(asks(&mut fetch, &catalog, &peers), [(nearer, 1)].into());
+        }
+        let many: Vec<Link> = (0..250u8).map(|i| raw(&[i])).collect();
+        let spread = asks(&mut Fetch::blocks(many.clone()), &catalog, &peers);
+        let of = |peer: &PeerId| spread.get(peer).copied().unwrap_or_default();
+        assert_eq!(of(&near).saturating_add(of(&nearer)).saturating_add(of(&far)), 250);
+        assert!(of(&nearer) > of(&near) && of(&near) > 80 && (1..10).contains(&of(&far)), "{spread:?}");
+        // None measured yet: evenly, as before any was
+        let peers: Vec<Near> = peers.into_iter().map(|(peer, _)| (peer, 1)).collect();
+        let spread = asks(&mut Fetch::blocks(many), &catalog, &peers);
+        assert!(spread.len() == 3 && spread.values().all(|&count| count > 80), "{spread:?}");
     }
 }

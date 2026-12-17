@@ -166,7 +166,14 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   ([[a-collected-sign-broke-the-chain]]). On a copy of ender's catalog, 334,071
   claims went in 117 s of work, no step over 0.13 s, then 501 signs, the
   slowest step 2.2 s.
-- **Left open:** a day of QUIC without drops; 0.11.3 and 0.12.0 seen live;
+- 0.12.2: LAN fetches measured again, 5 ms by then for what's here already. A
+  fetch asked members in turn from one picked by the block's hash, so 1 MB on
+  theseus took 56 ms if it was asked first, and 157 ms by way of miny, 48 ms
+  away. The nearest is asked first now, by the round trips the clocks measure.
+  bubby's 138 ms is its network port, which does 100 Mb/s and no more. (I'd
+  blamed theseus's Wi-Fi for a moment, which saves power and pings at 90 ms:
+  hk goes by its cable.)
+- **Left open:** 0.12.2's fetches measured live; 0.11.3 and 0.12.0 seen live;
   the first wave of collection.
 - Signing mixed signs again: dropped, "Yeah let's stop that" ([[mixed-signs-stay]]).
 - 0.12.1: a tag whose push was lost after the member asked for it is noticed
