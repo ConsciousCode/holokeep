@@ -330,12 +330,12 @@ git and in the watch.
 
 ## Open since 2026-12-16
 
-- **0.11.3 is to be seen live**: 10 minutes after each machine starts, it asks
-  what links to what it can't place ([[a-notice-sent-once-was-lost]]). Before
-  it: bubby held 1,752 such blocks past a week and 244 not yet, ender 593 and
-  1,373, theseus 439 and 1,143, miny 163 and 1,021; most are garbage yet to be
-  collected, so look at how far bubby's fall. `hk lost ls` should name a
-  file for every line ([[a-lost-report-kept-itself-alive]]).
+- **0.11.3 seen live** 2026-12-16: every machine's scan reported 0 lost. Blocks
+  held past a week that nothing accounts for: bubby 1,374 (from 1,752), ender
+  593, theseus 439, miny 148. They're garbage, not a fault: insides of old
+  versions, whose tops are unkept, and condemned or yet to be sampled. A block's
+  sampled about every 3 days on ender (`Catalog::sample`, 256 a minute over
+  1.2 million ids), then waits its grace, and what's under it goes after it.
 - **0.12.0 (schema 25) is to be seen live**: false lost reports and their
   tombs, 42% of ender's claims, come due for collection from the evening of
   2026-12-16 and over the week after, about 334,000 claims on ender. Collecting
