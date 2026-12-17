@@ -389,6 +389,15 @@ from looking for anything.
   asked, and a server once reported 1,221 blocks lost that two such members held.
   This is judged for each batch of 512, so a member that drops out for a moment only
   costs the batches it missed.
+- A member that has been away for a whole `ttl` (7 days by default) is **gone**, and
+  isn't waited for (since 0.11.3). Otherwise one machine that died would stop all
+  reports until someone ran `hk node forget`. The `ttl` is also how long a copy seen on
+  another member is believed in, so by then no one counts that machine's copies
+  anyway. Only time during which this node was running and watching counts, and any
+  connection starts the count again, so a member that drops out often but comes back is
+  still waited for. If every member is out of reach, this node is probably the one
+  cut off, so it reports nothing. If a gone member returns with a block, the report is
+  taken back.
 - A report is taken back (tombed) once a member answers that it holds the block,
   even with another member away: that one could only hold it as well. Before
   0.8.16, a member away meant nothing was taken back either, and a node starting

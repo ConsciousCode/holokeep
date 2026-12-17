@@ -1787,7 +1787,9 @@ impl Node {
     /// whether they hold it, not sent for it: what trimming let go of is
     /// still there to look for, and fetching it would undo the trim. With
     /// a member away, it could be with them, so only reports of what the
-    /// others hold are taken back. Asks `ADVERT_BATCH` at a time, one
+    /// others hold are taken back; but one gone (`Presence::gone`) isn't
+    /// waited for, or a machine that died would end all reports. Should it
+    /// come back, they're taken back. Asks `ADVERT_BATCH` at a time, one
     /// batch after another; says what it started, as the daemon's log does.
     pub fn scan_lost(&mut self) -> Result<String> {
         if let Some(scan) = &self.lost_scan {
@@ -1805,7 +1807,11 @@ impl Node {
             let said = format!("asking {} members about {} blocks reported lost and any more that may be, {} at a time", members.len().saturating_sub(away.len()), reported.len(), durability::ADVERT_BATCH);
             self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: reported, after: Some(0), asked: 0, reported: 0, taken_back: 0 });
             self.next_lost_batch()?;
-            if away.is_empty() { said } else { format!("{said}, only to take back reports of what they hold, with {} away: {}", away.len(), away.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) }
+            let gone = self.presence.gone()?;
+            let (gone, waited): (Vec<PeerId>, Vec<PeerId>) = away.iter().partition(|peer| gone.contains(peer));
+            let named = |peers: &[PeerId]| format!("{} away: {}", peers.len(), peers.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "));
+            let said = if gone.is_empty() { said } else { format!("{said}, not waiting for those gone for {}, {}", crate::config::duration_text(self.ttl()), named(&gone)) };
+            if waited.is_empty() { said } else { format!("{said}, only to take back reports of what they hold, with {}", named(&waited)) }
         };
         eprintln!("{said}");
         Ok(said)
@@ -2629,7 +2635,8 @@ impl Node {
         let members = self.machines_for(&local);
         let user = local.user_bytes();
         let (mut check, adverts) = Check::start(&self.catalog, &self.sightings, self.client_of.is_none(), &members, keys, asking)?;
-        check.cant_ask(self.members_away()?.1);
+        let (away, gone) = (self.members_away()?.1, self.presence.gone()?);
+        check.cant_ask(away.into_iter().filter(|peer| !gone.contains(peer)));
         for (peer, advert) in adverts {
             let advert = advert.for_user(user.as_deref());
             let request = self.swarm.behaviour_mut().adverts.send_request(&peer, advert.clone());

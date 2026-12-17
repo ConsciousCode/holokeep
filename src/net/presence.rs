@@ -13,6 +13,10 @@
 //! are watched. Only time this node runs is watched: what it can't see,
 //! it doesn't count. See the wiki's "Bits and access", "Two failure
 //! rates".
+//!
+//! It also counts how long each has been away without a break, not fading:
+//! one away for the whole `ttl` is *gone*, for a copy seen that long ago is
+//! no longer believed in, and what only it might hold isn't waited for.
 
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -55,6 +59,13 @@ impl Presence {
                  PRIMARY KEY (mesh, peer)
              ) WITHOUT ROWID;",
         )?;
+        // From before it was counted: anyone away starts from now
+        if !db.conn().prepare("SELECT 1 FROM pragma_table_info('presence') WHERE name = 'absent'")?.exists([])? {
+            db.conn().execute_batch(
+                "-- How long it's been watched away since it was last reached
+                 ALTER TABLE presence ADD COLUMN absent REAL NOT NULL DEFAULT 0",
+            )?;
+        }
         Ok(Self { db, mesh: mesh.to_owned(), ttl: super::durability::TTL })
     }
 
@@ -75,9 +86,9 @@ impl Presence {
         let longest = LONGEST.as_secs_f64();
         self.db.atomically(|| {
             let conn = self.db.conn();
-            let known: Vec<(String, f64, f64, f64)> = conn
-                .prepare_cached("SELECT peer, watched, away, at FROM presence WHERE mesh = ?1")?
-                .query_map([&self.mesh], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            let known: Vec<(String, f64, f64, f64, f64)> = conn
+                .prepare_cached("SELECT peer, watched, away, at, absent FROM presence WHERE mesh = ?1")?
+                .query_map([&self.mesh], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             for (peer, ..) in &known {
                 if !PeerId::from_str(peer).is_ok_and(|peer| members.contains(&peer)) {
@@ -86,16 +97,28 @@ impl Presence {
             }
             for member in members {
                 let name = member.to_string();
-                let (watched, away, then) = known.iter().find(|(peer, ..)| *peer == name).map_or((0.0, 0.0, at), |&(_, watched, away, then)| (watched, away, then));
+                let (watched, away, then, absent) = known.iter().find(|(peer, ..)| *peer == name).map_or((0.0, 0.0, at, 0.0), |&(_, watched, away, then, absent)| (watched, away, then, absent));
                 let gap = Some(at - then).filter(|&gap| (0.0..=longest).contains(&gap)).unwrap_or(0.0);
                 let fade = (-(at - then).max(0.0) / ttl).exp();
-                let (watched, away) = (watched.mul_add(fade, gap), away.mul_add(fade, if connected.contains(member) { 0.0 } else { gap }));
-                conn.prepare_cached("INSERT INTO presence (mesh, peer, watched, away, at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (mesh, peer) DO UPDATE SET watched = ?3, away = ?4, at = ?5")?
-                    .execute(params![self.mesh, name, watched, away, at])?;
+                let here = connected.contains(member);
+                let (watched, away) = (watched.mul_add(fade, gap), away.mul_add(fade, if here { 0.0 } else { gap }));
+                let absent = if here { 0.0 } else { absent + gap };
+                conn.prepare_cached("INSERT INTO presence (mesh, peer, watched, away, at, absent) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (mesh, peer) DO UPDATE SET watched = ?3, away = ?4, at = ?5, absent = ?6")?
+                    .execute(params![self.mesh, name, watched, away, at, absent])?;
             }
             Ok::<_, crate::store::Error>(())
         })?;
         Ok(())
+    }
+
+    /// The members gone: watched for a whole `ttl` since they were last
+    /// reached, and away for all of it.
+    pub fn gone(&self) -> Result<HashSet<PeerId>> {
+        let peers: Vec<String> = self.db.conn()
+            .prepare_cached("SELECT peer FROM presence WHERE mesh = ?1 AND absent >= ?2")?
+            .query_map(params![self.mesh, self.ttl.as_secs_f64().max(1.0)], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(peers.iter().filter_map(|peer| PeerId::from_str(peer).ok()).collect())
     }
 
     /// The chance of a member being out of reach: the share of the time
@@ -141,5 +164,29 @@ mod tests {
         presence.look(&[a], &[a].into(), Some(at + 86_460.0)).expect("look");
         let alone: f64 = presence.db.conn().query_row("SELECT count(*) FROM presence WHERE mesh = 'main'", [], |row| row.get(0)).expect("count");
         assert!((alone - 1.0).abs() < f64::EPSILON);
+    }
+
+    /// One's gone once it's been watched away for a whole `ttl` without a
+    /// break: not one that keeps dropping out, however often, nor one this
+    /// node was off too long to see.
+    #[test]
+    fn a_member_away_for_a_whole_ttl_is_gone() {
+        let presence = Presence::open(Db::memory().expect("db"), "main").expect("open").with_ttl(Duration::from_hours(1));
+        let (spotty, dead) = (PeerId::random(), PeerId::random());
+        let mut at = 0.0;
+        let mut watch = |minutes: std::ops::Range<u32>| {
+            for minute in minutes {
+                let connected: HashSet<PeerId> = if minute % 10 == 0 { [spotty].into() } else { HashSet::new() };
+                presence.look(&[spotty, dead], &connected, Some(at)).expect("look");
+                at += 60.0;
+            }
+            at += 604_800.0;
+            presence.gone().expect("gone")
+        };
+        assert!(watch(0..50).is_empty(), "not for long enough yet");
+        assert!(watch(50..55).is_empty(), "a week off isn't a week watched");
+        assert_eq!(watch(55..70), [dead].into(), "and not the spotty one, away nine minutes in ten");
+        presence.look(&[spotty, dead], &[dead].into(), Some(at)).expect("look");
+        assert!(presence.gone().expect("gone").is_empty(), "back, it counts again");
     }
 }

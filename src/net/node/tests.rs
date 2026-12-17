@@ -511,6 +511,17 @@ async fn a_scan_reports_only_what_no_member_has() {
     assert!(said.contains("1 away"), "says who's away: {said}");
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(held)).is_ok_and(|at| at.is_none())).await, "not taken back with a member away");
     assert_eq!(lost_at(&b, deep), None, "not with a member away");
+
+    // Away for a whole ttl, it's gone, and no longer waited for
+    b.look_at_members().expect("look");
+    b.catalog().db().conn().execute("UPDATE presence SET absent = 1e9 WHERE absent = 0 AND peer != ?1", [a.peer_id().to_string()]).expect("gone");
+    let said = b.scan_lost().expect("scan");
+    assert!(said.contains("not waiting for those gone for"), "says who's not waited for: {said}");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(deep)).is_ok_and(|at| at.is_some())).await, "waited for one that's gone");
+
+    // With every member out of reach, it's this node that's cut off
+    b.heard.clear();
+    assert!(b.scan_lost().expect("scan").contains("all away"));
 }
 
 /// Have each node tell the others what it hosts, and wait till all know.
@@ -956,8 +967,13 @@ async fn what_links_to_a_block_is_had_by_asking() {
     know_hosts(&mut [&mut a, &mut b]).await;
     let (root, branch, leaf, deep) = (blocks.first().expect("root"), blocks.get(1).expect("branch"), blocks.get(2).expect("leaf"), blocks.get(3).expect("deep"));
     keep_roots(&a, &blocks);
+    // Noticed of it all while it holds none of it, and the last notice
+    // answered: one still on its way would move the cursor back
     let latest = a.catalog().structure_since(0, usize::MAX).expect("latest").1;
-    a.cursors.set(&b.peer_id(), None, latest).expect("cursor");
+    let peer = b.peer_id();
+    a.announce().expect("announce");
+    let noticed = |n: &[&mut Node]| n[0].noticing.is_empty() && n[0].cursors.get(&peer, None).expect("cursor") >= latest;
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], noticed).await, "never noticed");
     b.catalog().put_block(deep, CidVersion::V1).expect("put");
     assert!(!within(Duration::from_millis(500), &mut [&mut a, &mut b], |n| has(n[1], branch)).await, "sent it unasked");
     assert_eq!(b.catalog().unplaced().expect("unplaced").len(), 1);

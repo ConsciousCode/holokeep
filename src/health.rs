@@ -40,7 +40,8 @@ pub struct Known {
     /// The members asked which didn't answer.
     pub unanswered: BTreeSet<String>,
     /// The members which couldn't be asked: away, or only just back, and
-    /// yet to hear whose blocks this node may ask them about.
+    /// yet to hear whose blocks this node may ask them about. Not those
+    /// gone, away for a whole `ttl`, whom no one waits for.
     pub unasked: BTreeSet<String>,
 }
 

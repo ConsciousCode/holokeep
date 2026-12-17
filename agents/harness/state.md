@@ -331,15 +331,16 @@ git and in the watch.
 
 ## Open since 2026-12-16
 
-- **0.11.2 is to be seen live**: 10 minutes after each machine starts, it asks
+- **0.11.3 is to be seen live**: 10 minutes after each machine starts, it asks
   what links to what it can't place ([[a-notice-sent-once-was-lost]]). Before
   it: bubby held 1,752 such blocks past a week and 244 not yet, ender 593 and
   1,373, theseus 439 and 1,143, miny 163 and 1,021; most are garbage yet to be
   collected, so look at how far bubby's fall. `hk lost ls` should name a
   file for every line ([[a-lost-report-kept-itself-alive]]).
-- **One member away for good stops all reports of lost blocks**, everyone
-  having to answer. Asked of the user 2026-12-16: weigh it by the chance it
-  comes back, as presence measures already, rather than by repo sizes.
+- **Lost reports and their tombs are never collected**: 42% of ender's claims,
+  almost all from false reports since fixed. Offered to the user 2026-12-16. A
+  member gone a whole `ttl` isn't waited for since 0.11.3
+  ([[gone-after-a-ttl]]).
 - A push of what a notice asked for may fail after the member's cursor has
   moved on: a tag on a block already accounted for is then never sent again.
 - `looking for what's lost` still holds miny 9 s before the first batch:

@@ -155,5 +155,8 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   lost reports ([[a-lost-report-kept-itself-alive]]): garbage, never lost. A
   lost scan reports only once everyone's really been asked. A node asks what
   links to what it can't place ([[a-notice-sent-once-was-lost]]).
-- **Left open:** a day of QUIC without drops; 0.11.2 seen live; whether a
-  member long away should go on stopping reports.
+- 0.11.3: a member gone a whole `ttl` isn't waited for ([[gone-after-a-ttl]]).
+  0.11.2's test of asking what links failed now and then: a notice on its way
+  moved the cursor the test had set back, 96 times in 300 under load, 0 since.
+- **Left open:** a day of QUIC without drops; 0.11.3 seen live; collecting lost
+  reports and their tombs, 42% of ender's claims.
