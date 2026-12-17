@@ -700,13 +700,15 @@ it as an ordinary advert.
 
 That doesn't cover a block the node does know to be kept, such as a file that's
 in a folder but missing a tag. So nodes also **compare what's said** of the
-blocks they hold (since 0.12.3). As the trickle walks through everything held
-here, once every `ttl`, the node sends members an advert of each page of blocks.
+blocks they hold (since 0.12.3). Once a minute, a node sends members an advert of
+its next few blocks, as many as it takes to come round to all of them in a `ttl`.
 Its `said` has 8 bytes for each block: the start of the SHA-256 of the
 multihashes, in order, of the claims that stand on it. A member that holds a block
 and works out a different 8 bytes names it in `otherwise`. Each of the two then
 notices the other of the claims it has on that block, and takes what it lacks.
-Where they agree, nothing more is sent.
+Where they agree, nothing more is sent. The member answers without `held` or an
+offer, and doesn't note the copies that the advert names, so answering writes
+nothing to disk (since 0.12.5).
 
 Signatures, tombs, retracted claims and reports of lost blocks aren't counted in
 those 8 bytes, as nodes collect them at different times. Reports and retracted

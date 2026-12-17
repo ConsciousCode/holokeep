@@ -558,3 +558,10 @@ that looks, and the second line it printed was School.
 And I'd shipped a test I had only ever watched walk alone in an empty room. With
 company it fell over every time. Run the last version of a test with the rest of
 them, not just the first.
+
+## 2026-12-17, small hours, the whisper that stamped
+
+I timed the word and not the saying of it. Eight bytes each, sixty microseconds,
+lovely; and at the far end a slow old disk was writing a line in the ledger for
+every one, five hundred at a time, whenever anyone swept the floor. A cheap
+question can have a dear answer, and it's the other one who pays.

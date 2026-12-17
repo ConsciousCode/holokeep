@@ -114,6 +114,11 @@ impl Advert {
         self.unplaced
     }
 
+    /// Whether it asks who's heard otherwise of what it names.
+    pub(crate) const fn is_comparing(&self) -> bool {
+        !self.said.is_empty()
+    }
+
     /// The multihashes it names.
     pub(crate) fn keys(&self) -> Vec<Vec<u8>> {
         self.blocks.iter().map(|(key, _)| key.to_vec()).collect()
@@ -534,18 +539,35 @@ impl Sightings {
         Ok(false)
     }
 
-    /// Where the trickle's read up to of what's arrived.
-    pub fn fresh_cursor(&self) -> Result<i64> {
+    fn cursor(&self, name: &str) -> Result<i64> {
         Ok(self.db.conn()
-            .prepare_cached("SELECT value FROM audit_state WHERE name = 'fresh'")?
-            .query_row([], |row| row.get(0))
+            .prepare_cached("SELECT value FROM audit_state WHERE name = ?1")?
+            .query_row([name], |row| row.get(0))
             .optional()?
             .unwrap_or_default())
     }
 
-    pub fn set_fresh_cursor(&self, cursor: i64) -> Result<()> {
-        self.db.conn().prepare_cached("INSERT OR REPLACE INTO audit_state (name, value) VALUES ('fresh', ?1)")?.execute([cursor])?;
+    fn set_cursor(&self, name: &str, cursor: i64) -> Result<()> {
+        self.db.conn().prepare_cached("INSERT OR REPLACE INTO audit_state (name, value) VALUES (?1, ?2)")?.execute(params![name, cursor])?;
         Ok(())
+    }
+
+    /// Where the trickle's read up to of what's arrived.
+    pub fn fresh_cursor(&self) -> Result<i64> {
+        self.cursor("fresh")
+    }
+
+    pub fn set_fresh_cursor(&self, cursor: i64) -> Result<()> {
+        self.set_cursor("fresh", cursor)
+    }
+
+    /// Where comparing what's said of what's here has come to.
+    pub fn compared(&self) -> Result<i64> {
+        self.cursor("compared")
+    }
+
+    pub fn set_compared(&self, cursor: i64) -> Result<()> {
+        self.set_cursor("compared", cursor)
     }
 
     /// How far the trickle's walk from the least used up has come
@@ -716,10 +738,8 @@ pub fn choose<'a>(key: &[u8], now: Counts, offers: impl IntoIterator<Item = (&'a
 /// Answer an advert: the copies held here of what it names, noting the
 /// advertiser's copies of those, and where this node would keep a block.
 pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, advert: &Advert) -> Result<Haves> {
-    let (mut held, mut said, mut otherwise) = (Vec::new(), Vec::new(), Vec::new());
-    let mut heard = advert.said.iter();
+    let (mut held, mut said) = (Vec::new(), Vec::new());
     for (key, theirs) in &advert.blocks {
-        let heard = heard.next();
         let Ok(multihash) = decode(key) else {
             continue;
         };
@@ -728,14 +748,31 @@ pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, ad
         }
         said.push((key.as_slice(), Some(theirs.as_slice())));
         held.push((key.clone(), catalog.replicas(multihash.as_ref())?));
-        if let Some(heard) = heard
-            && *heard != super::structure::said_of(catalog, multihash.as_ref())?
+    }
+    sightings.note(peer, said)?;
+    Ok(Haves { held, offer: Some(offered(catalog)?), otherwise: Vec::new() })
+}
+
+/// Answer an advert comparing what's said: which of the blocks held here
+/// this node has heard otherwise of.
+///
+/// The copies it names aren't noted, as audits see to those, and each noted is a write: answering 512 at a time
+/// held a node on a slow disk for seconds.
+pub fn answer_comparing(catalog: &Catalog, advert: &Advert) -> Result<Haves> {
+    let mut otherwise = Vec::new();
+    for ((key, _), said) in advert.blocks.iter().zip(&advert.said) {
+        let Ok(multihash) = decode(key) else {
+            continue;
+        };
+        if multihash.code() != IDENTITY
+            && catalog.has(multihash.as_ref())?
+            && catalog.visible(multihash.as_ref())?
+            && *said != super::structure::said_of(catalog, multihash.as_ref())?
         {
             otherwise.push(key.clone());
         }
     }
-    sightings.note(peer, said)?;
-    Ok(Haves { held, offer: Some(offered(catalog)?), otherwise })
+    Ok(Haves { otherwise, ..Haves::default() })
 }
 
 /// Where this node would keep a block it's sent: where space costs it

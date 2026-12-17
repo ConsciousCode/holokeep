@@ -1072,6 +1072,42 @@ async fn whats_noticed_of_a_fetched_block_is_again_if_its_lost() {
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[0].to_notice.keys.is_empty() && n[0].settling.is_empty()).await);
 }
 
+/// Comparing what's said keeps a pace of its own, however often the trickle
+/// ticks, comes round to every block, and has the member asked write down
+/// nothing.
+#[tokio::test]
+async fn whats_said_is_compared_a_few_a_minute_and_writes_nothing() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    know_hosts(&mut [&mut a, &mut b]).await;
+    let leaf = blocks.get(2).expect("leaf");
+    b.catalog().put_block(leaf, CidVersion::V1).expect("put");
+    b.sightings.forget(leaf.cid().multihash()).expect("forget");
+
+    a.compare_said(&keys(std::slice::from_ref(leaf))).expect("compare");
+    assert!(!a.comparing.asked.is_empty());
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[0].comparing.asked.is_empty()).await);
+    assert!(b.sightings.of(leaf.cid().multihash()).expect("sighted").is_empty(), "the asker's copies were noted");
+
+    // In a ttl of three minutes, a third of what's here each minute
+    a.sightings = Sightings::open(a.catalog().db().clone()).expect("sightings").with_ttl(Duration::from_mins(3));
+    a.sightings.set_compared(0).expect("set");
+    let here = usize::try_from(a.catalog().block_count().expect("count")).expect("count");
+    let mut rounds = 0;
+    while rounds <= here {
+        a.comparing.due = Instant::now();
+        a.compare_some().expect("compare");
+        let at = a.sightings.compared().expect("compared");
+        a.compare_some().expect("compare");
+        assert_eq!(a.sightings.compared().expect("compared"), at, "before its time");
+        rounds += 1;
+        if at == 0 {
+            break;
+        }
+    }
+    assert!((3..=4).contains(&rounds), "{rounds} rounds for {here}");
+}
+
 /// A claim on a block two members hold which only one of them has heard of,
 /// as when the pushes of it all failed, is had by comparing what's said of
 /// it, whichever of them asks; and so is a tomb, by one which holds the tag
@@ -1083,7 +1119,7 @@ async fn whats_said_of_a_block_is_had_by_comparing() {
     one_user(&mut [&mut a, &mut b]);
     know_hosts(&mut [&mut a, &mut b]).await;
     // A notice still on its way would move the cursors set below back
-    let settled = |n: &[&mut Node]| n.iter().all(|node| node.comparing.is_empty() && node.notices.is_empty() && node.settling.is_empty() && node.to_notice.keys.is_empty());
+    let settled = |n: &[&mut Node]| n.iter().all(|node| node.comparing.asked.is_empty() && node.notices.is_empty() && node.settling.is_empty() && node.to_notice.keys.is_empty());
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
     let [theirs, ours] = [2, 3].map(|i: usize| blocks.get(i).expect("leaf"));
     // A report of its being lost, from before it came, isn't handed on

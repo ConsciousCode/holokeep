@@ -189,3 +189,9 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   failed 300 times in 300, a notice on its way moving back the cursors it had set,
   the very fault 0.11.2's test had. Found by the next full run; 0 in 300 since.
 - 0.12.4: `hk anchor ls --unrooted` and `hk repo trash`, from the user's ideas.
+- 0.12.5: 0.12.3's comparing held bubby up 114 s in its first 11 minutes. It went
+  with every trim, 512 blocks at a time, and each answer wrote down 512 copies.
+  Seen within ten minutes only because I looked at its log as the user wrote. I'd
+  measured the lookup (60 µs) and not the answer.
+- A mutation was left in the source, its test looping for ever and the script
+  killed before it could put it back. Caught by looking; the loop's bounded now.

@@ -373,6 +373,21 @@ struct LostScan {
     taken_back: usize,
 }
 
+/// Comparing what's said of blocks here with members.
+#[derive(Debug)]
+struct Comparing {
+    /// When the next few are due.
+    due: Instant,
+    /// Adverts sent, and for which account each was.
+    asked: HashMap<request_response::OutboundRequestId, u32>,
+}
+
+impl Default for Comparing {
+    fn default() -> Self {
+        Self { due: Instant::now(), asked: HashMap::new() }
+    }
+}
+
 /// The trickle's trims: when it may start the next (`trim::pause`), and
 /// the one it started, with when.
 #[derive(Debug)]
@@ -428,9 +443,7 @@ pub struct Node {
     /// walked and noticed once, not once for each, and wants are answered
     /// meanwhile.
     to_notice: ToNotice,
-    /// Adverts sent of what's said of blocks here, and for which account
-    /// each was.
-    comparing: HashMap<request_response::OutboundRequestId, u32>,
+    comparing: Comparing,
     /// Members with a notice from their cursor unanswered, for each
     /// account.
     noticing: HashSet<(PeerId, u32)>,
@@ -792,7 +805,7 @@ impl Node {
             granted: None, offered: None,
             guests_noticed: HashMap::new(),
             guest_notices: HashMap::new(), to_notice: ToNotice::default(),
-            guest_pushes: HashMap::new(), settling: HashMap::new(), comparing: HashMap::new(),
+            guest_pushes: HashMap::new(), settling: HashMap::new(), comparing: Comparing::default(),
             ports,
             client_listeners: HashSet::new(),
             clients: HashMap::new(),
@@ -1799,6 +1812,7 @@ impl Node {
         if self.connected().is_empty() {
             return Ok(None);
         }
+        self.compare_some()?;
         let trim_due = !self.trimming() && Instant::now() >= self.trickle_trim.due;
         let auditing = self.auditing();
         if auditing && !trim_due {
@@ -1810,7 +1824,6 @@ impl Node {
         let mut walk = self.sightings.walk()?;
         let page = self.catalog.least_used(&mut walk, size)?;
         self.sightings.set_walk(walk)?;
-        self.compare_said(&page)?;
         if trim_due {
             self.measure()?;
             let spare_bytes: HashSet<Vec<u8>> = spare.iter().map(Multihash::to_bytes).collect();
@@ -1951,6 +1964,22 @@ impl Node {
         Ok(asked)
     }
 
+    /// Compare what's said of the next few blocks here, if a minute's gone
+    /// by since the last: as many as come round to every block in a `ttl`.
+    /// It keeps its own place and pace, as the trickle's walk hurries when
+    /// there's trimming to do, by 512 blocks at a time.
+    fn compare_some(&mut self) -> Result<()> {
+        if Instant::now() < self.comparing.due {
+            return Ok(());
+        }
+        self.comparing.due = Instant::now().checked_add(durability::CALM).unwrap_or_else(Instant::now);
+        let size = Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl());
+        let (page, latest) = self.catalog.fresh_since(self.sightings.compared()?, size)?;
+        // Round again from the start, past the last
+        self.sightings.set_compared(if page.len() < size { 0 } else { latest })?;
+        self.compare_said(&page)
+    }
+
     /// Say to members what's said of these blocks here: one holding any
     /// which has heard otherwise says which, and each notices the other of
     /// the claims on them. So what went missing on its way is had, whatever
@@ -1973,7 +2002,7 @@ impl Node {
                 };
                 for peer in &members {
                     let request = self.swarm.behaviour_mut().adverts.send_request(peer, advert.clone().for_user(local.user_bytes().as_deref()));
-                    self.comparing.insert(request, local.uid);
+                    self.comparing.asked.insert(request, local.uid);
                 }
             }
         }
@@ -2687,7 +2716,9 @@ impl Node {
                         if request.is_unplaced() {
                             self.notice_backrefs(peer, &request.keys(), &local);
                         }
-                        let haves = self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??;
+                        let haves = self.catalog.viewing(local.uid, |catalog| {
+                            if request.is_comparing() { durability::answer_comparing(catalog, &request) } else { durability::answer_advert(catalog, &self.sightings, &peer, &request) }
+                        })??;
                         otherwise = Some((local.uid, haves.otherwise()));
                         haves
                     },
@@ -2702,7 +2733,7 @@ impl Node {
             },
             request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response }, .. } => {
                 self.offered(peer, response.offer());
-                if let Some(uid) = self.comparing.remove(&request_id) {
+                if let Some(uid) = self.comparing.asked.remove(&request_id) {
                     return self.notice_claims(peer, uid, &response.otherwise());
                 }
                 if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
@@ -2710,7 +2741,7 @@ impl Node {
                 }
             },
             request_response::Event::OutboundFailure { request_id, .. } => {
-                self.comparing.remove(&request_id);
+                self.comparing.asked.remove(&request_id);
                 if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     audit.advert_failed(request_id);
                 }

@@ -28,9 +28,9 @@
 //!   the grace period its holder denies having it, and its copy isn't
 //!   counted.
 //!
-//! - The trickle's walk of what's here says to members, a page at a time
-//!   and in a few bytes each, which claims stand on each block
-//!   (`Node::compare_said`). A member holding it which has heard otherwise says so, and
+//! - A few blocks a minute, so as to come round to every one here in a
+//!   `ttl`, a node says to members in a few bytes each which claims stand
+//!   on them (`Node::compare_some`). A member holding it which has heard otherwise says so, and
 //!   each notices the other of the claims on it (`notices_of_claims`). So
 //!   one that went missing, however it did, is had within a `ttl`. Other
 //!   structure's left to the asking above, which sees to it once it matters.
