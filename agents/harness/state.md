@@ -356,10 +356,15 @@ git and in the watch.
   [[compare-whats-said]]), within a `ttl` of both machines running it. Counted on
   2026-12-16 before it ran, blocks both hold whose standing claims differ:
   ender–miny 57, ender–theseus 93, ender–bubby 58, miny–theseus 71, miny–bubby
-  76, theseus–bubby 129, of 130,000 to 270,000. **Count them again** once it's
-  been round: they should be near none. If some stay, the two are noticing each
-  other for nothing each round. Don't set the cursors back instead: it would hand
-  back what's being collected.
+  76, theseus–bubby 129, of 130,000 to 270,000. Counted again on
+  2026-12-17 at 12:36, every pair differs on 0. Don't set the cursors back: it
+  would hand back what's being collected.
+- **Fetches at home** (0.12.2), timed the same day: 1 MB from theseus takes 59 ms
+  whichever member its hash would have asked first (157 ms by way of miny
+  before), from bubby about 150 ms, its port being 100 Mb/s.
+- `a adverts want answered` held theseus and bubby 9 s, once each, as they started
+  on 0.12.6, both on hard drives and just as the mount committed what was left.
+  Not looked into; worth it if it comes again or nears the 40 s ping.
 - **0.12.3 and 0.12.4 hold bubby up** (0.12.5 mends it): seconds at a time, by
   comparing with every trim and noting 512 copies to its 5,400 rpm disk. See
   that `a adverts want asked held` is rare again there once it's deployed. It

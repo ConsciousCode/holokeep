@@ -199,3 +199,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   stopped holding it. They asked for folders' mtimes to move: 0.12.6, kept on each
   folder's root as files' are ([[modes-in-unixfs]]). I chose that over noting
   times beside the soup, as it then holds on every machine.
+- 12:36, 0.12.6 everywhere: no pair of machines differs on any block's claims
+  (129 for the worst the night before), 1 MB from theseus in 59 ms whoever's
+  asked first, and the upgrade wrote no versions of its own.
