@@ -574,3 +574,14 @@ to the nanosecond: the moment the mount woke up and looked around.
 A folder changes when a name comes or goes, not when you open a drawer in it and
 put everything back. The fiddly part was the second half: copying a file out to
 be written to disturbs the dust, so I smooth it over after.
+
+## 2026-12-17, afternoon, tails
+
+The user wants shorter names for things. I said: call them by their tails, I
+counted, eight letters tell them all apart. I had counted only the ones with
+proper hashes.
+
+A claim about a block is small enough to live in its own name, and it ends by
+saying which block. So the tag on a thing has the thing's own tail. Two hundred
+thousand of them. I found it by counting again before wiring it in, which is
+the cheap time to find it.

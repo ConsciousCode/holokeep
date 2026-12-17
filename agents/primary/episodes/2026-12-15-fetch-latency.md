@@ -202,3 +202,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 12:36, 0.12.6 everywhere: no pair of machines differs on any block's claims
   (129 for the worst the night before), 1 MB from theseus in 59 ms whoever's
   asked first, and the upgrade wrote no versions of its own.
+- 0.12.7: `hk lost ls` lists only what's part of files as they are now, none on
+  ender, and counts the rest. 0.12.8: listings show CIDs by their last 12
+  characters ([[cids-shown-by-their-end]]), the user's wish for shorter ones.
+  Counting again over every kind of hash found claims ending as their blocks do.

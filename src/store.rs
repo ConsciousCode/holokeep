@@ -46,6 +46,7 @@ mod room;
 pub mod overlay;
 mod raw;
 mod shards;
+pub mod short;
 mod unixfs;
 pub mod uses;
 mod volume;

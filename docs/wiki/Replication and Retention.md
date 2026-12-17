@@ -437,8 +437,8 @@ here.
 ### Which files are affected
 
 `hk lost ls` prints a line for each path in the soup that a lost block belongs to:
-the block's CID, when it was reported, the path, and a note if the path isn't
-what it was. Since 0.12.7 it leaves out the blocks whose paths all have a note, and
+the block's CID (at a terminal, its [[Blocks and CIDs#Short names|short name]]),
+when it was reported, the path, and a note if the path isn't what it was. Since 0.12.7 it leaves out the blocks whose paths all have a note, and
 says how many there are, unless it's given `--all`.
 
 | Note | Meaning |

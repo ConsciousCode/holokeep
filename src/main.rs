@@ -13,6 +13,7 @@ use holokeep::import::Importer;
 use holokeep::model::Link;
 use holokeep::cid::{BaseCid, CidRef};
 use holokeep::store::names::{Names, Standing, may_be_now};
+use holokeep::store::short::Short;
 use holokeep::store::{Compact, Copying, InPlace, Outcome, RefIndex, Catalog};
 
 #[derive(Parser, Debug)]
@@ -21,6 +22,12 @@ struct Args {
     /// The repo to use [default: ~/.holokeep]
     #[arg(long, global = true, env = "HOLOKEEP_REPO")]
     repo: Option<PathBuf>,
+
+    /// List CIDs and times in full, as they are when piped: a terminal is
+    /// shown the last 12 characters of each CID, which do for a CID in any
+    /// command here, but mean nothing to another machine or program
+    #[arg(long, global = true)]
+    full: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -663,12 +670,12 @@ enum LostCommand {
     /// for each, unless it's here or reported already
     Add {
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// Take back reports of blocks lost, printing the tombs
     Rm {
         #[arg(required = true)]
-        cids: Vec<Link>,
+        cids: Vec<Named>,
     },
     /// List what's reported lost and isn't here, and as of when, in seconds
     /// since the epoch, with the path in the soup of each file it's a
@@ -843,7 +850,7 @@ enum CapCommand {
     /// Whoever has the capability can read all of it, and the CAR alone
     /// says only how many blocks there are, to a size class
     Export {
-        cid: Link,
+        cid: Named,
         /// Where to write the ciphertext
         output: PathBuf,
     },
@@ -968,7 +975,7 @@ enum CapCommand {
     Write {
         capability: String,
         /// What the anchor is to be: a tree here
-        root: Link,
+        root: Named,
         /// Write it to a CAR, here, rather than to a holder's door
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -1059,7 +1066,7 @@ enum DeviceCommand {
         /// The old root's last signs to trust, one for each fork of its
         /// chain: needed if it forks, a copy of the old root having signed
         #[arg(long)]
-        until: Vec<Link>,
+        until: Vec<Named>,
         /// Seal the new root with a new passphrase, asked for, or from
         /// `HK_NEW_PASSPHRASE`, instead of the old one
         #[arg(long)]
@@ -1077,7 +1084,7 @@ enum DeviceCommand {
         /// The machine key's last signs to trust, one for each fork of its
         /// chain: needed if it forks, a copy of it having signed
         #[arg(long)]
-        until: Vec<Link>,
+        until: Vec<Named>,
     },
     /// Give devices, with the user's passphrase, what only the user's root
     /// key may give them in the user's name: /serve/shell, a shell on the
@@ -1365,6 +1372,23 @@ fn say(line: std::fmt::Arguments) {
     {
         let _ = UNSAID.set(e);
     }
+}
+
+/// Whether listings are for someone to read, at a terminal and without
+/// `--full`, so shorten what they can.
+static BRIEF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// A CID in a listing: its short name if it's for someone to read. What a
+/// command's whole answer is, as a new anchor, is said in full, as it may
+/// be taken elsewhere.
+fn brief(cid: &Link) -> String {
+    if BRIEF.get() == Some(&true) { Short(cid).to_string() } else { cid.to_string() }
+}
+
+/// A time in a listing, in seconds since the epoch, or how long ago that
+/// was if it's for someone to read.
+fn when(at: i64) -> String {
+    if BRIEF.get() == Some(&true) { health::ago(at, health::now()) } else { at.to_string() }
 }
 
 /// The build's version, and the version of the repo database it makes,
@@ -1663,7 +1687,7 @@ fn protect(dir: &Path, command: ProtectCommand) -> anyhow::Result<()> {
                     holokeep::cap::Recovery::Already => "already",
                     holokeep::cap::Recovery::Otherwise => "otherwise here: left be",
                 };
-                out!("{}\t{}\t{outcome}", recovered.anchor, recovered.value);
+                out!("{}\t{}\t{outcome}", brief(&recovered.anchor), brief(&recovered.value));
             }
             anyhow::ensure!(!recovered.is_empty(), "the vault publishes nothing here: is it recovered, and are its friends' nodes reachable?");
         },
@@ -2033,6 +2057,7 @@ const fn reads_or_adds(command: &Command) -> bool {
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
+    let _ = BRIEF.set(!args.full && io::IsTerminal::is_terminal(&io::stdout()));
     #[cfg(feature = "net")]
     if let Ok(dir) = repo_dir(args.repo.clone()) {
         if holokeep::net::thin::is_thin(&dir) {
@@ -3483,13 +3508,13 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::Log { peer, claims } => {
             let device = keys::from_peer_id(&peer).context("not an ed25519 peer ID")?;
             for signed in repo.claims().context("this repo keeps no claims")?.signs_by(&device)? {
-                let prev = signed.prev.map_or_else(|| "-".to_owned(), |prev| prev.to_string());
-                out!("{}\t{prev}\t{}\t{}", signed.sign, signed.at, signed.claims);
+                let prev = signed.prev.map_or_else(|| "-".to_owned(), |prev| brief(&prev));
+                out!("{}\t{prev}\t{}\t{}", brief(&signed.sign), signed.at, signed.claims);
                 if claims {
                     for claim in repo.signed_in(&device, &signed.sign)? {
                         let what = claim.claim.as_ref().map_or_else(|| "not here\t-".to_owned(), describe_claim);
                         let state = if claim.retracted { "retracted" } else if claim.alone { "alone" } else { "shared" };
-                        out!("\t{}\t{what}\t{state}", claim.cid);
+                        out!("\t{}\t{what}\t{state}", brief(&claim.cid));
                     }
                 }
             }
@@ -3514,7 +3539,10 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
         DeviceCommand::Revoke { peer, until, dry_run, yes } => revoke_device(dir, &repo, &peer, &until, dry_run, yes)?,
         DeviceCommand::Passphrase => change_passphrase(dir, &mut repo)?,
         DeviceCommand::Recovery { check } => recovery(dir, &mut repo, check)?,
-        DeviceCommand::Rotate { until, new_passphrase } => rotate(dir, &mut repo, until, new_passphrase)?,
+        DeviceCommand::Rotate { until, new_passphrase } => {
+            let until = names_in(until, &repo, false)?;
+            rotate(dir, &mut repo, until, new_passphrase)?;
+        },
         DeviceCommand::Split { until } => {
             let user = repo.user()?.context("this repo has no user: it makes one when it invites a node to its mesh")?;
             #[cfg(feature = "net")]
@@ -3524,6 +3552,7 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
                 anyhow::ensure!(machines.contains(&peer_key(&me)?), "this machine isn't given /mesh/machine in the mesh's grants, so it would be the mesh's by nothing once it's no device");
             }
             let root = root_key(&repo, dir)?;
+            let until = names_in(until, &repo, false)?;
             let count = split(dir, &mut repo, &root, until)?;
             out!("{}", keys::peer_id(&repo.signer().context("no key")?.id()));
             eprintln!("this account signs for {} with a key of its own now, above; the machine key's {count} claims signed by it alone are signed again with it", keys::peer_id(&user));
@@ -3736,7 +3765,7 @@ fn devices_served(dir: &Path, repo: &Catalog, user: &Link) -> anyhow::Result<Vec
 
 /// A claim's kind and targets, tab-separated.
 fn describe_claim(claim: &claim::Claim) -> String {
-    let targets: Vec<String> = claim.target().iter().map(ToString::to_string).collect();
+    let targets: Vec<String> = claim.target().iter().map(brief).collect();
     format!("{}\t{}", claim.kind(), targets.join(" "))
 }
 
@@ -3756,7 +3785,10 @@ fn revoke_device(dir: &Path, repo: &Catalog, peer: &str, until: &[String], dry_r
     for until in until {
         match until.parse::<u64>() {
             Ok(at) => trusted.extend(repo.cutoff_at(&device, at)?),
-            Err(_) => trusted.push(until.parse::<Link>().context("--until is neither a sign nor a time")?),
+            Err(_) => trusted.push(match until.parse::<Link>() {
+                Ok(sign) => sign,
+                Err(_) => short_named(repo, Path::new(until), anyhow::anyhow!("--until is neither a sign nor a time"))?,
+            }),
         }
     }
     let costs = repo.revocation_costs(&device, &trusted)?;
@@ -3983,7 +4015,7 @@ fn refs(repo: &Catalog, cid: &Link, back: bool) -> anyhow::Result<()> {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for source in repo.backrefs(cid.multihash())? {
             for cid in repo.cids(source.as_ref())? {
-                writeln!(out, "{cid}")?;
+                writeln!(out, "{}", brief(&cid))?;
             }
         }
         Ok(out.flush()?)
@@ -3992,7 +4024,7 @@ fn refs(repo: &Catalog, cid: &Link, back: bool) -> anyhow::Result<()> {
         let block = repo.get_block(cid)?.with_context(|| format!("block {cid} not found"))?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         for link in links::links(cid.codec(), block.data())? {
-            writeln!(out, "{link}")?;
+            writeln!(out, "{}", brief(&link))?;
         }
         Ok(out.flush()?)
     }
@@ -4062,7 +4094,7 @@ fn git_import(repo: Option<PathBuf>, git: &Path, no_keep: bool) -> anyhow::Resul
             if !no_keep && kept.insert(link.to_bytes()) {
                 repo.keep(link)?;
             }
-            out!("{link} {name}");
+            out!("{} {name}", brief(link));
         }
         eprintln!("imported {count} objects{}", if elsewhere == 0 { String::new() } else { format!(", {elsewhere} linked to from elsewhere") });
         // What came whole, as loose objects do, kept as deltas on the
@@ -4178,13 +4210,20 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
             let now = health::now();
             for version in &versions {
                 let (cid, size) = match &version.was {
-                    fs::Was::There(cid, size) => (cid.to_string(), size.map_or_else(|| "-".to_owned(), health::bytes)),
+                    fs::Was::There(cid, size) => (brief(cid), size.map_or_else(|| "-".to_owned(), health::bytes)),
                     fs::Was::Absent | fs::Was::NotHere => ("-".to_owned(), "-".to_owned()),
                 };
                 let by: Vec<String> = version.by.iter().map(holokeep::keys::peer_id).collect();
                 let by = if by.is_empty() { "unsigned".to_owned() } else { by.join(",") };
                 let at = i64::try_from(version.at).unwrap_or(i64::MAX);
-                out!("{}\t{}\t{}\t{cid}\t{size}\tby {by}\tset {}{}", version.at, health::ago(at, now), version.change.word(), version.set, if version.head { "\thead" } else { "" });
+                let (ago, change, head) = (health::ago(at, now), version.change.word(), if version.head { "\thead" } else { "" });
+                if BRIEF.get() == Some(&true) {
+                    // The set's most often a claim held whole in its CID,
+                    // which would be most of the line
+                    out!("{ago}\t{change}\t{cid}\t{size}\tby {by}{head}");
+                } else {
+                    out!("{}\t{ago}\t{change}\t{cid}\t{size}\tby {by}\tset {}{head}", version.at, version.set);
+                }
             }
             if versions.is_empty() {
                 eprintln!("no version of it: nothing's been there");
@@ -4367,7 +4406,7 @@ impl Named {
     fn block_in(self, repo: &Catalog) -> anyhow::Result<Link> {
         match self {
             Self::Cid(cid) => Ok(cid),
-            Self::Path(path) => block_at(repo, &path),
+            Self::Path(path) => block_at(repo, &path).or_else(|e| short_named(repo, &path, e)),
         }
     }
 
@@ -4409,7 +4448,8 @@ fn named_blocks(named: Vec<Named>, repo: Option<&PathBuf>, anchors: bool) -> any
             opened = Some(catalog);
         }
         let catalog = opened.as_ref().context("the repo, opened just now")?;
-        blocks.push(if anchors { anchor_named(catalog, &path)? } else { block_at(catalog, &path)? });
+        let named = Named::Path(path);
+        blocks.push(if anchors { named.anchor_in(catalog)? } else { named.block_in(catalog)? });
     }
     Ok(blocks)
 }
@@ -4424,6 +4464,24 @@ fn by_cid(named: Vec<Named>, _anchors: bool) -> anyhow::Result<Vec<Link>> {
 /// `anchors` (see `Named::block_in` and `Named::anchor_in`).
 fn names_in(named: Vec<Named>, repo: &Catalog, anchors: bool) -> anyhow::Result<Vec<Link>> {
     named.into_iter().map(|named| if anchors { named.anchor_in(repo) } else { named.block_in(repo) }).collect()
+}
+
+/// The CID this is the end of, as listings show them (see
+/// `holokeep::store::short`), for what's at no path: `error` says why, and
+/// stands if it's no CID's end either.
+fn short_named(repo: &Catalog, named: &Path, error: anyhow::Error) -> anyhow::Result<Link> {
+    let Some(text) = named.to_str() else {
+        return Err(error);
+    };
+    let mut found = repo.by_short(text)?;
+    match (found.pop(), found.is_empty()) {
+        (None, _) => Err(error),
+        (Some(cid), true) => Ok(cid),
+        (Some(cid), false) => {
+            found.push(cid);
+            anyhow::bail!("{text} is the end of several CIDs known here, so give more of one: {}", found.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "))
+        },
+    }
 }
 
 /// What's at a path of the soup: through a mount point there, what its
@@ -4443,6 +4501,11 @@ fn anchor_named(repo: &Catalog, named: &Path) -> anyhow::Result<Link> {
     if let Some(anchor) = named.to_str().filter(|text| !text.contains('/')).and_then(|text| text.parse::<Link>().ok()) {
         return Ok(anchor);
     }
+    anchor_at(repo, named).or_else(|e| short_named(repo, named, e))
+}
+
+/// The anchor at a path of the soup, or mounted there.
+fn anchor_at(repo: &Catalog, named: &Path) -> anyhow::Result<Link> {
     let located = holokeep::fs::locate(repo, &holokeep::fs::soup_path(named))?;
     match located.at.as_ref().map(|at| holokeep::fs::mount_point(repo, at)).transpose()?.flatten() {
         Some(mounted) => Ok(mounted),
@@ -4505,6 +4568,7 @@ fn cap(repo: Option<PathBuf>, command: CapCommand) -> anyhow::Result<()> {
     use holokeep::cap::{self, Capability, Snapshot};
     match command {
         CapCommand::Export { cid, output } => {
+            let cid = cid.block(repo.as_ref())?;
             fetch_first(repo.as_ref(), &cid)?;
             let repo = open_repo(repo)?;
             let read = cap::fresh_key()?;
@@ -4580,7 +4644,10 @@ fn cap(repo: Option<PathBuf>, command: CapCommand) -> anyhow::Result<()> {
         command @ (CapCommand::Rekey { .. } | CapCommand::Reseal { .. }) => cap_keys(repo, command),
         command @ (CapCommand::Reader { .. } | CapCommand::Readers { .. } | CapCommand::Unread { .. }) => cap_readers(repo, command),
         CapCommand::Revoke { anchor, writer } => cap_revoke(repo, &anchor, &writer),
-        CapCommand::Write { capability, root, output, car, from } => cap_write(repo, &capability, &root, output.as_deref(), &car, from),
+        CapCommand::Write { capability, root, output, car, from } => {
+            let root = root.block(repo.as_ref())?;
+            cap_write(repo, &capability, &root, output.as_deref(), &car, from)
+        },
     }
 }
 
@@ -5083,10 +5150,10 @@ fn list_anchors(repo: &Catalog, unrooted: bool) -> anyhow::Result<()> {
         }
         if names.is_empty() {
             let at = watches.iter().find(|watch| watch.anchor == anchor).map(|watch| format!("\t{}\twatched", watch.path.display()));
-            writeln!(out, "{anchor}\t{value}{}", at.unwrap_or_default())?;
+            writeln!(out, "{}\t{}{}", brief(&anchor), brief(&value), at.unwrap_or_default())?;
         }
         for name in shown(&names, "replaced since") {
-            writeln!(out, "{anchor}\t{value}\t{name}")?;
+            writeln!(out, "{}\t{}\t{name}", brief(&anchor), brief(&value))?;
         }
     }
     Ok(out.flush()?)
@@ -5108,12 +5175,12 @@ fn trash(repo: &Catalog) -> anyhow::Result<()> {
     let trash = repo.trash()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     for (cid, names) in &trash.tops {
-        let at = condemned_at(repo, cid)?.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        let at = condemned_at(repo, cid)?.map_or_else(|| "-".to_owned(), when);
         if names.is_empty() {
-            writeln!(out, "{cid}\t{at}")?;
+            writeln!(out, "{}\t{at}", brief(cid))?;
         }
         for name in shown(names, "older version") {
-            writeln!(out, "{cid}\t{at}\t{name}")?;
+            writeln!(out, "{}\t{at}\t{name}", brief(cid))?;
         }
     }
     eprintln!("{} blocks nothing keeps, of {} bytes", trash.blocks, trash.bytes);
@@ -5146,7 +5213,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
                 }
                 let stands = if share.stands.is_empty() { String::new() } else { format!("\t{} sets of theirs stand", share.stands.len()) };
                 let until = share.until.map(|until| format!("\tuntil {until} ({} from now)", left(until))).unwrap_or_default();
-                out!("{}\t{}\t{}\t{}{stands}{until}", holokeep::keys::peer_id(&share.owner), share.anchor, holokeep::keys::peer_id(&share.user), share.held.join(" "));
+                out!("{}\t{}\t{}\t{}{stands}{until}", holokeep::keys::peer_id(&share.owner), brief(&share.anchor), holokeep::keys::peer_id(&share.user), share.held.join(" "));
             }
         },
         AnchorCommand::Set { anchor, cid, lazy } => {
@@ -5186,7 +5253,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
                 eprintln!("forgotten by {tomb}: what only they refer to goes once it's been condemned a week, with every member's say");
             }
             for (_, value, at, _) in versions {
-                out!("{at}\t{value}");
+                out!("{at}\t{}", brief(&value));
             }
         },
         AnchorCommand::Show { anchor } => {
@@ -5200,7 +5267,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             if heads.len() > 1 {
                 eprintln!("forked: that's {} heads merged, till it's set again:", heads.len());
                 for (set, value, at) in heads {
-                    eprintln!("  {at}\t{value}\tby {set}");
+                    eprintln!("  {at}\t{}\tby {}", brief(&value), brief(&set));
                 }
             }
             if let Some(view) = repo.anchor_view(&anchor)?
@@ -5209,12 +5276,12 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
                 eprintln!("in conflict, till one's changed (the mount shows each version beside it):");
                 for (path, versions) in view.state.in_conflict() {
                     let path: Vec<String> = path.iter().map(|name| String::from_utf8_lossy(name).into_owned()).collect();
-                    let versions: Vec<String> = versions.iter().rev().map(|version| format!("{} ({})", version.cid, version.tag())).collect();
+                    let versions: Vec<String> = versions.iter().rev().map(|version| format!("{} ({})", brief(&version.cid), version.tag())).collect();
                     eprintln!("  {}\t{}", path.join("/"), versions.join(", "));
                 }
             }
             for (at, value) in repo.anchor_history(&anchor)? {
-                out!("{at}\t{value}");
+                out!("{at}\t{}", brief(&value));
             }
         },
     }
@@ -5264,7 +5331,7 @@ fn same(repo: Option<PathBuf>, command: SameCommand) -> anyhow::Result<()> {
         SameCommand::Ls { cid } => {
             for (lens, same) in repo.same_as(&cid.block_in(&repo)?)? {
                 for other in same {
-                    writeln!(out, "{}\t{other}", holokeep::same::named(lens.as_deref()))?;
+                    writeln!(out, "{}\t{}", holokeep::same::named(lens.as_deref()), brief(&other))?;
                 }
             }
         },
@@ -5293,7 +5360,7 @@ fn overlay(repo: Option<PathBuf>, command: OverlayCommand) -> anyhow::Result<()>
                 if overlay.letting_go {
                     said.push("letting go");
                 }
-                out!("{anchor}\t{} files\t{}\t{}", overlay.files, health::bytes(overlay.bytes), said.join(", "));
+                out!("{}\t{} files\t{}\t{}", brief(anchor), overlay.files, health::bytes(overlay.bytes), said.join(", "));
             }
             Ok(())
         },
@@ -5356,13 +5423,16 @@ fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
                 }
                 let size: u64 = read.iter().filter_map(|file| std::fs::metadata(&file.path).ok()).map(|meta| meta.len()).sum();
                 let stale = read.iter().filter(|file| file.changed()).count();
-                let now = repo.anchor_value(&watch.anchor)?.map_or_else(|| "-".to_owned(), |root| root.to_string());
-                out!("{}\t{}\t{now}\t{} files\t{}\t{stale} stale", watch.path.display(), watch.anchor, read.len(), health::bytes(size));
+                let now = repo.anchor_value(&watch.anchor)?.map_or_else(|| "-".to_owned(), |root| brief(&root));
+                out!("{}\t{}\t{now}\t{} files\t{}\t{stale} stale", watch.path.display(), brief(&watch.anchor), read.len(), health::bytes(size));
             }
             Ok(())
         },
         WatchCommand::Rm { which } => {
-            let anchor: Option<Link> = which.parse().ok();
+            let anchor: Option<Link> = match which.parse() {
+                Ok(anchor) => Some(anchor),
+                Err(e) => short_named(&repo, Path::new(&which), e.into()).ok(),
+            };
             let path = std::fs::canonicalize(&which).unwrap_or_else(|_| PathBuf::from(&which));
             let watch = repo.unwatch(Some(&path), anchor.as_ref())?.with_context(|| format!("{which} isn't watched"))?;
             let now = repo.anchor_value(&watch.anchor)?.map_or_else(|| "nothing".to_owned(), |root| root.to_string());
@@ -5404,7 +5474,7 @@ fn public(repo: Option<PathBuf>, command: PublicCommand) -> anyhow::Result<()> {
             for (mode, root) in repo.public_roots()? {
                 match claim::tag_name(&root) {
                     Some(tag) => writeln!(out, "{mode}\ttag {tag}")?,
-                    None => writeln!(out, "{mode}\t{root}")?,
+                    None => writeln!(out, "{mode}\t{}", brief(&root))?,
                 }
             }
         },
@@ -5434,11 +5504,11 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
                 }
             }
             for cid in &lost {
-                writeln!(out, "{cid}")?;
+                writeln!(out, "{}", brief(cid))?;
             }
         },
         LostCommand::Add { cids } => repo.batch(|repo| {
-            for cid in &cids {
+            for cid in &names_in(cids, repo, false)? {
                 if let Some(claim) = repo.report_lost(cid)? {
                     writeln!(out, "{claim}")?;
                 }
@@ -5446,7 +5516,7 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
             anyhow::Ok(())
         })?,
         LostCommand::Rm { cids } => repo.batch(|repo| {
-            for cid in &cids {
+            for cid in &names_in(cids, repo, false)? {
                 for tomb in repo.unreport_lost(cid)? {
                     writeln!(out, "{tomb}")?;
                 }
@@ -5465,6 +5535,7 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
                     past = past.saturating_add(1);
                     continue;
                 }
+                let (cid, at) = (brief(&cid), when(i64::try_from(at).unwrap_or(i64::MAX)));
                 if names.is_empty() {
                     writeln!(out, "{cid}\t{at}")?;
                 }
@@ -5506,7 +5577,7 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
         },
         KeepCommand::Ls => {
             for cid in repo.claims().context("this repo keeps no claims")?.keeps()? {
-                writeln!(out, "{cid}")?;
+                writeln!(out, "{}", brief(&cid))?;
             }
         },
     }
@@ -5542,14 +5613,14 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
             for tag in claims.tags(cid.multihash())? {
                 match claim::tag_name(&tag) {
                     Some(name) => writeln!(out, "{name}")?,
-                    None => writeln!(out, "{tag}")?,
+                    None => writeln!(out, "{}", brief(&tag))?,
                 }
             }
         },
         TagCommand::Find { name, by_cid } => {
             let claims = repo.claims().context("this repo keeps no claims")?;
             for cid in claims.tagged(tag_cid(&name, by_cid)?.multihash())? {
-                writeln!(out, "{cid}")?;
+                writeln!(out, "{}", brief(&cid))?;
             }
         },
     }
@@ -5615,6 +5686,11 @@ mod tests {
         assert!(named("/a").anchor_in(&repo).is_err(), "no mount point");
         assert_eq!(named(&a.to_string()).cid().expect("by CID"), a);
         assert!(named("/a").cid().is_err(), "no soup to find it in");
+
+        let ending = |cid: &Link| Short(cid).to_string();
+        assert_eq!(named(&ending(&a)).block_in(&repo).expect("by its end"), a);
+        assert_eq!(named(&ending(&anchor)).anchor_in(&repo).expect("by its end"), anchor);
+        assert!(named(&format!("./{}", ending(&a))).block_in(&repo).is_err(), "a path still");
         drop(repo);
         let _ = std::fs::remove_dir_all(&scratch);
     }

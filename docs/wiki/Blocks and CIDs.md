@@ -58,6 +58,39 @@ These are the codecs in use:
 | dag-json | `0x0129` | Holokeep accepts and stores it but never produces it. |
 | libp2p-key | `0x72` | Public keys, as an identity multihash of the key in protobuf form. |
 
+### Short names
+
+A CID is 59 characters or more, which wraps a listing's lines. Since 0.12.8,
+when `hk` lists CIDs at a terminal, it shows only the last 12 characters of each.
+This is the CID's **short name**. Every command that takes a CID takes a short
+name too, or any other part of the CID's end from 8 characters up.
+
+- **The end, not the start.** CIDs start alike: an anchor's first 21 characters
+  are always the same. The end is the end of the hash, so 12 characters hold 56 to
+  60 bits of it. It's also part of the CID as written, so searching for it finds
+  the full one.
+- **Only on this machine.** A short name is looked up among the blocks, claims and
+  anchors that the repo knows of. It means nothing anywhere else, so claims,
+  settings, capabilities and messages always hold the full CID.
+- **If several match**, the command refuses, and prints each one in full.
+- **Paths come first.** A name that's a path in the soup is read as that path.
+  Anything with a `/` in it is only ever a path.
+
+Some CIDs have no short name, and are always shown in full. A CIDv0 isn't in
+base32. [[#Identity CIDs]] end in their contents, not in a hash: a claim about a
+block can end just as the block's CID does, and all of a user's views of anchors
+end in that user's key. Anchors themselves do have short names, because they end
+in random bytes.
+
+Output that's piped or redirected holds full CIDs, so scripts see what they always
+did. `--full` gives the same at a terminal. A command whose whole answer is one
+CID, such as `hk anchor new`, prints it in full, as does `hk add`, because you
+might take it elsewhere. `hk block where <short name>` shows the full CID of a
+block.
+
+Times in these listings are shortened the same way: `3d ago` at a terminal,
+seconds since the epoch otherwise.
+
 ## Identity CIDs
 
 An **identity CID** uses the `identity` hash function, so it holds its

@@ -378,6 +378,9 @@ git and in the watch.
   clearing out Unsorted and Downloads. The watch on `~/Downloads` stays: they like
   it as a folder that adds whatever's put in it. Its anchor is mounted nowhere;
   the soup's `Downloads` is another.
+- **Short CIDs in listings** (0.12.8, [[cids-shown-by-their-end]]), and `hk lost ls`
+  only of what's there now (0.12.7, `--all` for the rest). A thin client, or a user
+  of another's repo, is still shown and asked for full ones. Peer IDs are in full.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by

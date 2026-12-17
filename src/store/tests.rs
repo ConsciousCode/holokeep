@@ -5333,3 +5333,57 @@ fn anchors_and_trash_are_listed_by_the_names_theyve_had() {
     assert_eq!(names, &[("kept".into(), Standing::Older)].into());
     assert!(repo.anchors_named().expect("named").iter().all(|(anchor, ..)| *anchor != never));
 }
+
+/// A listing's short name for a CID, the end of it, finds it again: one
+/// put here, one only linked to or claimed about, and an anchor. Claims
+/// held in their own CIDs, and views, end as other things do, so they've
+/// none, and don't make another's stand for two.
+#[test]
+fn a_short_name_finds_the_cid_it_ends() {
+    use super::short::{LEN, Short};
+    let short = |cid: &Link| Short(cid).to_string();
+    let end = |text: &str, len: usize| text.get(text.len().saturating_sub(len)..).expect("ASCII").to_owned();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+
+    let importer = crate::import::Importer { chunk_size: 100, ..crate::import::Importer::default() };
+    let data: Vec<u8> = (0..500u32).flat_map(u32::to_le_bytes).collect();
+    let mut elsewhere = Catalog::open_repo(&scratch.path().join("elsewhere")).expect("catalog");
+    let root: Link = importer.add_file(&data[..], &mut elsewhere).expect("add").cid.into();
+    let top = elsewhere.get_block(&root).expect("get").expect("there");
+    let chunk = crate::links::links(top.cid().codec(), top.data()).expect("links").remove(0);
+    let claimed = link(&raw(b"claimed about, and not here"));
+    repo.put_block(&top, CidVersion::V1).expect("put");
+    repo.keep(&claimed).expect("keep");
+    let anchor = repo.new_anchor().expect("anchor");
+    let set = repo.set_anchor(&anchor, &root).expect("set");
+    for cid in [&root, &chunk, &claimed, &anchor] {
+        let name = short(cid);
+        assert_eq!((name.len(), cid.to_string().ends_with(&name)), (LEN, true));
+        assert_eq!(repo.by_short(&name).expect("find"), std::slice::from_ref(cid), "{cid}");
+        // Any more of it does as well, and a little less
+        assert_eq!(repo.by_short(&end(&cid.to_string(), 20)).expect("find"), std::slice::from_ref(cid));
+        assert_eq!(repo.by_short(&end(&name, 8)).expect("find"), std::slice::from_ref(cid));
+    }
+
+    // A tag on a block ends in its CID: in its bytes, and for one length of
+    // claim in five, as it's written too
+    let tags: Vec<Link> = (1..=5).map(|len| repo.tag(&claimed, &tag(&"x".repeat(len))).expect("tag")).collect();
+    let tagged = tags.iter().find(|cid| cid.to_string().ends_with(&short(&claimed))).expect("one ends the same").clone();
+    let view = crate::claim::view(&anchor, &crate::keys::Key::generate().expect("key").id()).expect("view");
+    let v0: Link = "QmdfTbBqBPQ7VNxZEYEj14VmRuZBkqFbiwReogJgS1zR1n".parse().expect("v0");
+    for cid in [&set, &tagged, &view, &tag("a tag as long as any"), &v0] {
+        assert_eq!(short(cid), cid.to_string(), "in full");
+    }
+    assert_eq!(repo.by_short(&short(&claimed)).expect("find"), std::slice::from_ref(&claimed));
+
+    for none in ["", "homework", "nothing/here", &end(&short(&root), 7), &short(&link(&raw(b"never heard of")))] {
+        assert_eq!(repo.by_short(none).expect("find"), Vec::<Link>::new(), "{none}");
+    }
+    // Two that end alike are both given
+    let mut twin = claimed.multihash().to_bytes();
+    twin[2] ^= 1;
+    let twin = Link::decode(&[&[1, 0x55][..], &twin].concat()).expect("cid");
+    repo.keep(&twin).expect("keep");
+    assert_eq!(repo.by_short(&short(&claimed)).expect("find").len(), 2);
+}
