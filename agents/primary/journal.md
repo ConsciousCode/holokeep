@@ -539,3 +539,13 @@ I had to have them breathe one at a time.
 Two friends in the house and one across the sea, and I'd been picking whom to
 ask by the last letter of the question. I'd measured how far away each of them
 was, every ten seconds, for months, to see whether their clocks were right.
+
+## 2026-12-16, night, reading each other the list
+
+I'd promised it on the audits, and the audits don't go round every block: they
+only speak up about what's thin. It took reading to see I'd offered a road that
+didn't reach half the houses. The walk does reach them, so it goes there.
+
+I like this one. Nobody has to know what went wrong. Two of us read out a word
+for each thing we both hold, and where the words don't match we talk. Of a
+quarter of a million things ender and bubby share, fifty-eight don't match.

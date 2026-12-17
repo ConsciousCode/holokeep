@@ -1072,6 +1072,64 @@ async fn whats_noticed_of_a_fetched_block_is_again_if_its_lost() {
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[0].to_notice.keys.is_empty() && n[0].settling.is_empty()).await);
 }
 
+/// A claim on a block two members hold which only one of them has heard of,
+/// as when the pushes of it all failed, is had by comparing what's said of
+/// it, whichever of them asks; and so is a tomb, by one which holds the tag
+/// still. What's retracted isn't handed back to one that's let go of it.
+#[tokio::test]
+async fn whats_said_of_a_block_is_had_by_comparing() {
+    use crate::store::Store as _;
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    know_hosts(&mut [&mut a, &mut b]).await;
+    let [theirs, ours] = [2, 3].map(|i: usize| blocks.get(i).expect("leaf"));
+    // A report of its being lost, from before it came, isn't handed on
+    let report = b.catalog().report_lost(&link(theirs)).expect("report").expect("a claim");
+    for leaf in [theirs, ours] {
+        b.catalog().put_block(leaf, CidVersion::V1).expect("put");
+    }
+    let tag = crate::claim::tag("missed").expect("tag");
+    a.catalog().tag(&link(theirs), &tag).expect("tag");
+    b.catalog().tag(&link(ours), &tag).expect("tag");
+    // Each takes the other for having heard all of it
+    let latest = |node: &Node| node.catalog().structure_since(0, usize::MAX).expect("latest").1;
+    let heard = |a: &Node, b: &Node| {
+        a.cursors.set(&b.peer_id(), None, latest(a)).expect("set");
+        b.cursors.set(&a.peer_id(), None, latest(b)).expect("set");
+    };
+    heard(&a, &b);
+    let tagged = |node: &Node, block: &Block| tags(node, block) == [tag.clone()];
+    assert!(!tagged(&b, theirs) && !tagged(&a, ours));
+
+    a.compare_said(&keys(&blocks)).expect("compare");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| tagged(n[1], theirs) && tagged(n[0], ours)).await, "each from the other");
+    let settled = |n: &[&mut Node]| n.iter().all(|node| node.comparing.is_empty() && node.notices.is_empty() && node.settling.is_empty() && node.to_notice.keys.is_empty());
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
+    let said = |node: &Node, block: &Block| structure::said_of(node.catalog(), block.cid().multihash()).expect("said");
+    for leaf in [theirs, ours] {
+        assert_eq!(said(&a, leaf), said(&b, leaf), "they've heard the same");
+    }
+    assert!(holds(&b, &report) && !holds(&a, &report), "a report was handed on");
+
+    // Retracted at one, which the other hasn't heard
+    a.catalog().untag(&link(theirs), &tag).expect("untag");
+    heard(&a, &b);
+    b.compare_said(&keys(std::slice::from_ref(theirs))).expect("compare");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| tags(n[1], theirs).is_empty()).await, "the tomb");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
+
+    // And let go of at one, the other holding it and its tomb still, with
+    // something else on the block to differ over
+    let claim = crate::claim::Claim::Group(crate::claim::Group::new([link(theirs)], tag.clone()).expect("group")).cid();
+    b.catalog().claims().expect("claims").remove(claim.multihash()).expect("remove");
+    a.catalog().keep(&link(theirs)).expect("keep");
+    heard(&a, &b);
+    a.compare_said(&keys(std::slice::from_ref(theirs))).expect("compare");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| said(n[0], theirs) == said(n[1], theirs)).await, "the keep");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
+    assert!(holds(&a, &claim) && !holds(&b, &claim), "the retracted tag was handed back");
+}
+
 #[tokio::test]
 async fn fetching_takes_tombs_along() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;

@@ -4,8 +4,8 @@ description: "bubby denied two blocks it alone held: the notice of what links to
 kind: lesson
 date: 2026-12-16
 status: current
-guard: unit tests what_links_to_a_block_is_had_by_asking, a_tag_whose_push_is_lost_is_noticed_again, whats_noticed_of_a_fetched_block_is_again_if_its_lost, a_member_only_just_back_may_hold_what_s_looked_for
-links: [what-is-public, no-answer-isnt-no, grants-arrive-late, structure-stays-with-the-catalog]
+guard: unit tests what_links_to_a_block_is_had_by_asking, a_tag_whose_push_is_lost_is_noticed_again, whats_noticed_of_a_fetched_block_is_again_if_its_lost, a_member_only_just_back_may_hold_what_s_looked_for, whats_said_of_a_block_is_had_by_comparing
+links: [what-is-public, no-answer-isnt-no, grants-arrive-late, structure-stays-with-the-catalog, compare-whats-said]
 metadata:
   type: feedback
 ---
@@ -34,4 +34,5 @@ could place already. Since 0.12.1 a notice is settled only when every push it
 led to is answered (`Settles` in `node.rs`). A database too busy as the answer
 came had the same end, and worse: the member was noticed of nothing more till
 it reconnected. Left open: what's noticed after a copy is remembered only while
-the node runs.
+the node runs. What's lost all the same is mended by comparing, within a `ttl`,
+since 0.12.3 ([[compare-whats-said]]).

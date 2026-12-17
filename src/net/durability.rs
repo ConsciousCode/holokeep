@@ -74,6 +74,11 @@ pub struct Advert {
     /// as they would any advert.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unplaced: bool,
+    /// What's said of each block here (see `structure::said_of`), so a
+    /// holder which has heard otherwise says so. Left out by older builds,
+    /// and when not asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    said: Vec<ByteBuf>,
 }
 
 super::hosts::for_user!(Advert);
@@ -82,13 +87,26 @@ impl Advert {
     /// An advert naming these blocks, each with the copies held here: to
     /// ask who holds them, as answering one does nothing else.
     pub(crate) const fn naming(blocks: Vec<(ByteBuf, Vec<Replica>)>) -> Self {
-        Self { blocks, user: None, unplaced: false }
+        Self { blocks, user: None, unplaced: false, said: Vec::new() }
     }
 
     /// An advert of blocks held here that nothing known here keeps, asking
     /// what links to them.
     pub(crate) const fn unplaced(blocks: Vec<(ByteBuf, Vec<Replica>)>) -> Self {
-        Self { blocks, user: None, unplaced: true }
+        Self { blocks, user: None, unplaced: true, said: Vec::new() }
+    }
+
+    /// An advert of blocks held here with what's said of each, asking
+    /// holders which have heard otherwise. None if none of them's held.
+    pub(crate) fn said(catalog: &Catalog, keys: &[Multihash]) -> Result<Option<Self>> {
+        let mut advert = Self::default();
+        for key in keys {
+            if key.code() != IDENTITY && catalog.has(key.as_ref())? && catalog.visible(key.as_ref())? {
+                advert.blocks.push((ByteBuf::from(key.to_bytes()), catalog.replicas(key.as_ref())?));
+                advert.said.push(super::structure::said_of(catalog, key.as_ref())?);
+            }
+        }
+        Ok((!advert.blocks.is_empty()).then_some(advert))
     }
 
     /// Whether it asks what links to what it names.
@@ -108,12 +126,21 @@ impl Advert {
 pub struct Haves {
     held: Vec<(ByteBuf, Vec<Replica>)>,
     offer: Option<Offer>,
+    /// Which of them this node's heard otherwise of than the advertiser
+    /// (see `Advert::said`): each notices the other of the claims on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    otherwise: Vec<ByteBuf>,
 }
 
 impl Haves {
     /// Where the member would keep a block, and how full it is.
     pub const fn offer(&self) -> Option<&Offer> {
         self.offer.as_ref()
+    }
+
+    /// Which blocks it's heard otherwise of, by multihash.
+    pub(crate) fn otherwise(&self) -> Vec<Vec<u8>> {
+        self.otherwise.iter().map(|key| key.to_vec()).collect()
     }
 
     /// The copies it holds, of each block it holds.
@@ -689,8 +716,10 @@ pub fn choose<'a>(key: &[u8], now: Counts, offers: impl IntoIterator<Item = (&'a
 /// Answer an advert: the copies held here of what it names, noting the
 /// advertiser's copies of those, and where this node would keep a block.
 pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, advert: &Advert) -> Result<Haves> {
-    let (mut held, mut said) = (Vec::new(), Vec::new());
+    let (mut held, mut said, mut otherwise) = (Vec::new(), Vec::new(), Vec::new());
+    let mut heard = advert.said.iter();
     for (key, theirs) in &advert.blocks {
+        let heard = heard.next();
         let Ok(multihash) = decode(key) else {
             continue;
         };
@@ -699,9 +728,14 @@ pub fn answer_advert(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, ad
         }
         said.push((key.as_slice(), Some(theirs.as_slice())));
         held.push((key.clone(), catalog.replicas(multihash.as_ref())?));
+        if let Some(heard) = heard
+            && *heard != super::structure::said_of(catalog, multihash.as_ref())?
+        {
+            otherwise.push(key.clone());
+        }
     }
     sightings.note(peer, said)?;
-    Ok(Haves { held, offer: Some(offered(catalog)?) })
+    Ok(Haves { held, offer: Some(offered(catalog)?), otherwise })
 }
 
 /// Where this node would keep a block it's sent: where space costs it

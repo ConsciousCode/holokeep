@@ -2999,6 +2999,24 @@ impl ClaimStore {
         self.targets(id)?.iter().map(|target| super::owned(target.multihash())).collect()
     }
 
+    /// The claims that stand about a block, by the multihashes they're known
+    /// by, in order: those targeting it, and sets of anchors to it, that
+    /// count for the acting user. Members holding it should have the same,
+    /// so what's on its way out is left out: what's retracted, and reports
+    /// of its being lost.
+    pub fn standing(&self, key: Key<'_>) -> Result<Vec<Vec<u8>>> {
+        Ok(self.db.conn()
+            .prepare_cached(&format!(
+                "SELECT m.multihash FROM (
+                     SELECT t.claim AS id FROM multihashes b JOIN claim_targets t ON t.target = b.id WHERE b.multihash = ?1
+                     UNION SELECT s.id FROM multihashes b JOIN set_claims s ON s.value = b.id WHERE b.multihash = ?1
+                 ) x CROSS JOIN claims c ON c.id = x.id JOIN claim_keys k ON k.claim = c.id JOIN multihashes m ON m.id = k.key
+                 WHERE c.kind NOT IN ('sign', 'tomb', 'lost') AND {LIVE} ORDER BY m.multihash"
+            ))?
+            .query_map([key.to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether any of what a claim's about is a claim here.
     pub fn about_a_claim_here(&self, id: Id) -> Result<bool> {
         Ok(self.db.conn()

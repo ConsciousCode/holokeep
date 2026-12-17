@@ -181,3 +181,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   for guests; and a database busy as an answer came no longer stops a member
   being noticed at all.
 - 20:00: all four on 0.12.0, each one's scan reporting 0 lost.
+- 0.12.3: the user asked why asking what links to held blocks hadn't mended
+  bubby's tags, and said "Ok yes, that works" to fingerprints. Members compare
+  which claims stand on what both hold ([[compare-whats-said]]), on the walk, as
+  an audit doesn't name every block.

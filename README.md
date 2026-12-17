@@ -566,6 +566,7 @@ Checklist:
   - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
   - [x] Proving and checking block access tokens
   - [ ] Sharing protected blocks beyond a vault's meshes, by token, which needs a way in for non-members
+  - [x] A claim that went missing on its way had within a `ttl`, whatever lost it: members compare, in 8 bytes a block, which claims stand on what they both hold, and each notices the other where they differ (`whats_said_of_a_block_is_had_by_comparing`)
   - [x] Claims noticed before what they're about: a notice's blocks are wanted together, so a keep noticed with what it keeps goes with it, and any push takes what links to it along after; a signature is noticed by what it signs, not its key or chain
   - [x] Recovering from the passphrase alone: the vault and root sealed where friends hold them, brought back by a friend's re-invite
 - [ ] Peergos BAT with friends

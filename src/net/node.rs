@@ -428,6 +428,9 @@ pub struct Node {
     /// walked and noticed once, not once for each, and wants are answered
     /// meanwhile.
     to_notice: ToNotice,
+    /// Adverts sent of what's said of blocks here, and for which account
+    /// each was.
+    comparing: HashMap<request_response::OutboundRequestId, u32>,
     /// Members with a notice from their cursor unanswered, for each
     /// account.
     noticing: HashSet<(PeerId, u32)>,
@@ -567,6 +570,9 @@ enum Settles {
     Cursor(i64),
     /// What links to these blocks it took, by multihash.
     Took(Rc<BTreeSet<Vec<u8>>>),
+    /// Nothing: the member had heard otherwise of blocks, as comparing
+    /// them will find again if this is lost.
+    Compared,
 }
 
 /// How long after serving a member something its structure's noticed to
@@ -786,7 +792,7 @@ impl Node {
             granted: None, offered: None,
             guests_noticed: HashMap::new(),
             guest_notices: HashMap::new(), to_notice: ToNotice::default(),
-            guest_pushes: HashMap::new(), settling: HashMap::new(),
+            guest_pushes: HashMap::new(), settling: HashMap::new(), comparing: HashMap::new(),
             ports,
             client_listeners: HashSet::new(),
             clients: HashMap::new(),
@@ -1638,6 +1644,19 @@ impl Node {
         Ok(())
     }
 
+    /// Notice a member of the claims on blocks it's heard otherwise of.
+    fn notice_claims(&mut self, peer: PeerId, uid: u32, keys: &[Vec<u8>]) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let local = self.local(uid)?;
+        for notice in self.catalog.viewing(uid, |catalog| structure::notices_of_claims(catalog, keys.iter().map(Vec::as_slice)))?? {
+            let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
+            self.notices.insert(request, (peer, uid, Settles::Compared));
+        }
+        Ok(())
+    }
+
     /// Push a member what it wants of a notice, which settles it once it's
     /// all answered: now, if it wants nothing.
     fn push_wanted(&mut self, peer: PeerId, uid: u32, wants: &Wants, settles: &Settles) -> Result<()> {
@@ -1679,6 +1698,7 @@ impl Node {
                 self.settling.retain(|_, (to, of, settles)| !(*to == peer && *of == uid && matches!(settles, Settles::Cursor(_))));
             },
             Settles::Took(keys) => self.to_notice.keys.entry((peer, uid)).or_default().extend(keys.iter().cloned()),
+            Settles::Compared => {},
         }
     }
 
@@ -1790,6 +1810,7 @@ impl Node {
         let mut walk = self.sightings.walk()?;
         let page = self.catalog.least_used(&mut walk, size)?;
         self.sightings.set_walk(walk)?;
+        self.compare_said(&page)?;
         if trim_due {
             self.measure()?;
             let spare_bytes: HashSet<Vec<u8>> = spare.iter().map(Multihash::to_bytes).collect();
@@ -1928,6 +1949,35 @@ impl Node {
             }
         }
         Ok(asked)
+    }
+
+    /// Say to members what's said of these blocks here: one holding any
+    /// which has heard otherwise says which, and each notices the other of
+    /// the claims on them. So what went missing on its way is had, whatever
+    /// lost it: bubby lacked tags on 35 blocks it kept, all three others'
+    /// pushes having failed while it was too busy to answer.
+    pub fn compare_said(&mut self, keys: &[Multihash]) -> Result<()> {
+        // A client's are a cache, its member's to see to; and a friend's
+        // vault is opaque
+        if !self.copies_count() || self.members.protected()?.is_some() {
+            return Ok(());
+        }
+        for local in self.locals()? {
+            let members = self.machines_for(&local);
+            if members.is_empty() {
+                continue;
+            }
+            for batch in keys.chunks(durability::ADVERT_BATCH) {
+                let Some(advert) = self.catalog.viewing(local.uid, |catalog| Advert::said(catalog, batch))?? else {
+                    continue;
+                };
+                for peer in &members {
+                    let request = self.swarm.behaviour_mut().adverts.send_request(peer, advert.clone().for_user(local.user_bytes().as_deref()));
+                    self.comparing.insert(request, local.uid);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The mesh's other members, and which of them can't be asked: not
@@ -2631,26 +2681,36 @@ impl Node {
                 return Ok(());
             },
             request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
+                let mut otherwise = None;
                 let haves = match self.serving(&peer, request.user())? {
                     Some(local) => {
                         if request.is_unplaced() {
                             self.notice_backrefs(peer, &request.keys(), &local);
                         }
-                        self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??
+                        let haves = self.catalog.viewing(local.uid, |catalog| durability::answer_advert(catalog, &self.sightings, &peer, &request))??;
+                        otherwise = Some((local.uid, haves.otherwise()));
+                        haves
                     },
                     None => Haves::default(),
                 };
                 // The advertiser may be gone already
                 let _ = self.swarm.behaviour_mut().adverts.send_response(channel, haves);
+                if let Some((uid, keys)) = otherwise {
+                    self.notice_claims(peer, uid, &keys)?;
+                }
                 return Ok(());
             },
             request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response }, .. } => {
                 self.offered(peer, response.offer());
+                if let Some(uid) = self.comparing.remove(&request_id) {
+                    return self.notice_claims(peer, uid, &response.otherwise());
+                }
                 if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     unless_busy(audit.haves(&self.sightings, request_id, response), "noting what a member has")?;
                 }
             },
             request_response::Event::OutboundFailure { request_id, .. } => {
+                self.comparing.remove(&request_id);
                 if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     audit.advert_failed(request_id);
                 }

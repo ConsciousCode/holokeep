@@ -618,7 +618,7 @@ Some notation used in the table:
 | `/holokeep/hosts/1.0.0` | `{hosts: [{user: CID, device: CID, sig: bytes}]}` | same | Say which users each side hosts. |
 | `/holokeep/grants/1.0.0` | `{mesh: CID, have: [CID]}` | `{blocks: [[CID, data]]}` | Share grants (see [[Grants#Sharing grants]]). |
 | `/holokeep/blocks/1.0.0` | `{want: [key], user?}` | `{blocks: [[CID, data]], missing: [key], copies: [[replica]]}` | Fetch blocks. |
-| `/holokeep/adverts/1.0.0` | `{blocks: [[key, [replica]]], user?, unplaced?}` | `{held: [[key, [replica]]], offer: offer \| null}` | "These may be under-replicated", or, with `unplaced`, "what links to these?" |
+| `/holokeep/adverts/1.0.0` | `{blocks: [[key, [replica]]], user?, unplaced?, said?: [bytes]}` | `{held: [[key, [replica]]], offer: offer \| null, otherwise?: [key]}` | "These may be under-replicated"; with `unplaced`, "what links to these?"; or with `said`, "have you heard the same of these?" |
 | `/holokeep/push/1.0.0` | `{blocks: [[CID, data]], copies: [[replica]], user?, guest?}` | `{kept: [[key, [replica]]]}` | Send copies to keep, or claims shared with a guest. |
 | `/holokeep/notices/1.0.0` | `{blocks: [[CID, [key]]], user?, guest?}` | `{want: [CID], unplaced?}` | Give notice of structure and what it links to, or of claims shared with a guest. |
 | `/holokeep/trim/1.0.0` | `{keys: [key], user?}` | `{held: [[key, [replica]]], refused: [key]}` | "I mean to let go of these." |
@@ -697,6 +697,23 @@ holds that nothing it knows of keeps (since 0.11.2). It sends members an advert
 naming them, with `unplaced: true`, and they answer with notices as above. It only
 names blocks that the account itself put or had copied there. Older builds answer
 it as an ordinary advert.
+
+That doesn't cover a block the node does know to be kept, such as a file that's
+in a folder but missing a tag. So nodes also **compare what's said** of the
+blocks they hold (since 0.12.3). As the trickle walks through everything held
+here, once every `ttl`, the node sends members an advert of each page of blocks.
+Its `said` has 8 bytes for each block: the start of the SHA-256 of the
+multihashes, in order, of the claims that stand on it. A member that holds a block
+and works out a different 8 bytes names it in `otherwise`. Each of the two then
+notices the other of the claims it has on that block, and takes what it lacks.
+Where they agree, nothing more is sent.
+
+Signatures, tombs, retracted claims and reports of lost blocks aren't counted in
+those 8 bytes, as nodes collect them at different times. Reports and retracted
+claims aren't noticed either, so a node isn't handed back what it has collected.
+Tombs are, so a member that still counts a retracted claim hears that it was
+retracted. Only claims are compared, not the folders a block is in. Older builds
+ignore `said` and answer without `otherwise`.
 
 A member then asks for what it lacks that links to something it holds, or to
 something else it wants from the same notice. These rules stop that from

@@ -78,6 +78,7 @@ become. Add a line to the right index for each new note.
 - [a-split-machine-is-only-a-machine](decisions/a-split-machine-is-only-a-machine.md): accepted: after `hk device split`, node.key is only a machine, by its /mesh/machine grant; its certificate retracted, its claims re-signed (0.8.0)
 - [quic-proves-the-swarm-key](decisions/quic-proves-the-swarm-key.md): QUIC between members, each end proving the swarm key first; a stranger may learn a peer ID; TCP kept near by
 - [gone-after-a-ttl](decisions/gone-after-a-ttl.md): the lost scan doesn't wait for a member watched away for a whole `ttl`
+- [compare-whats-said](decisions/compare-whats-said.md): members compare which claims stand on what both hold, every `ttl`, and mend what's missing both ways
 - [mixed-signs-stay](decisions/mixed-signs-stay.md): signs mixing live claims with collected ones aren't signed again: 28 MB isn't worth weakening `--until`
 
 ## Lessons

@@ -28,6 +28,13 @@
 //!   the grace period its holder denies having it, and its copy isn't
 //!   counted.
 //!
+//! - The trickle's walk of what's here says to members, a page at a time
+//!   and in a few bytes each, which claims stand on each block
+//!   (`Node::compare_said`). A member holding it which has heard otherwise says so, and
+//!   each notices the other of the claims on it (`notices_of_claims`). So
+//!   one that went missing, however it did, is had within a `ttl`. Other
+//!   structure's left to the asking above, which sees to it once it matters.
+//!
 //! Whichever it is, it's one hop: structure linking to what a member holds, not
 //! what links to that in turn.
 
@@ -37,6 +44,7 @@ use libp2p::{PeerId, StreamProtocol};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use sha2::Digest as _;
 
 use crate::block::Block;
 use crate::cid::{BaseCid, Cid, CidRef};
@@ -48,6 +56,10 @@ use super::durability::Push;
 use super::mesh::Result;
 
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new("/holokeep/notices/1.0.0");
+
+/// How many bytes say what's said of a block: enough that two machines
+/// which have heard differently won't agree by chance.
+const SAID: usize = 8;
 
 /// The most blocks in one notice.
 pub const BATCH: usize = 256;
@@ -183,6 +195,40 @@ pub fn notices_via(catalog: &Catalog, structure: &[Via]) -> Result<Vec<Notice>> 
         notices.push(notice);
     }
     Ok(notices)
+}
+
+/// Which claims stand on a block here, in a few bytes: the same on every
+/// machine of its user's that's heard the same of it.
+pub fn said_of(catalog: &Catalog, key: Key<'_>) -> Result<ByteBuf> {
+    let mut hash = sha2::Sha256::new();
+    for claim in catalog.claims().map(|claims| claims.standing(key)).transpose()?.unwrap_or_default() {
+        hash.update(claim);
+    }
+    Ok(ByteBuf::from(hash.finalize().into_iter().take(SAID).collect::<Vec<u8>>()))
+}
+
+/// Notices of the claims on these blocks, and those about them, in
+/// batches: what one machine's heard, to one which has heard otherwise.
+///
+/// A claim that's retracted isn't noticed, only its tomb is, which the
+/// other wants if it holds the claim still: it may have let go of both.
+/// Reports that a block's lost aren't either, nor are the nodes linking to
+/// it.
+pub fn notices_of_claims<'a>(catalog: &Catalog, keys: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Notice>> {
+    let Some(claims) = catalog.claims() else {
+        return Ok(Vec::new());
+    };
+    let mut said = Vec::new();
+    for (cid, via) in backrefs_via(catalog, keys)? {
+        let gone = match claims.row_of(cid.multihash())? {
+            Some((_, kind)) => kind == "lost" || claims.retracted(&cid)?,
+            None => true,
+        };
+        if !gone {
+            said.push((cid, via));
+        }
+    }
+    notices_via(catalog, &said)
 }
 
 /// The structure here linking to any of these blocks, with the claims

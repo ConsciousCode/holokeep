@@ -352,18 +352,14 @@ git and in the watch.
   settled (0.12.1, [[a-notice-sent-once-was-lost]]): a node stopped in those
   moments loses tags on it, for that member. The guests' half of that fix has
   no test of its own.
-- **Tags lost before 0.12.1 stay lost**: on 2026-12-16 bubby lacked 63 tags, 35
-  of them on blocks it holds and keeps, and pairs of machines between 1 and 52
-  `same` claims. The 63 are two unbroken runs, of 12-14 18:30 and 12-15 06:21;
-  at the second bubby was held up to 22 s at a time, and wants of it timed out at
-  10 s, so pushes from all three members likely failed together (the pushes
-  themselves weren't logged). The `same` ones were mostly signed before the
-  block was copied, so lost with the notice after the copy.
-  `ask_what_links` can't mend them: it asks only of blocks nothing known keeps.
-  Idea put to the user: an advert of an audit carries, for each block, a digest
-  of what links to it here, and a member whose own differs notices it. Leave out
-  retracted claims, tombs and `lost`, or members would give each other back what
-  they've collected. Setting the cursors back once would do just that, so don't.
+- **Claims that went missing are mended by comparing** (0.12.3,
+  [[compare-whats-said]]), within a `ttl` of both machines running it. Counted on
+  2026-12-16 before it ran, blocks both hold whose standing claims differ:
+  ender–miny 57, ender–theseus 93, ender–bubby 58, miny–theseus 71, miny–bubby
+  76, theseus–bubby 129, of 130,000 to 270,000. **Count them again** once it's
+  been round: they should be near none. If some stay, the two are noticing each
+  other for nothing each round. Don't set the cursors back instead: it would hand
+  back what's being collected.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by
