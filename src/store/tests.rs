@@ -5274,3 +5274,58 @@ fn a_connection_keeps_its_statements_prepared() {
     }
     assert!(held >= many, "kept {held} of {many} statements");
 }
+
+/// Anchors are listed by where they're mounted now, or were; and what
+/// nothing keeps by its tops, with the names those have had.
+#[test]
+fn anchors_and_trash_are_listed_by_the_names_theyve_had() {
+    use super::names::Standing;
+    let scratch = Scratch::new("listed");
+    let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let [kept, dropped, inside, never] = [(); 4].map(|()| repo.new_anchor().expect("anchor"));
+    let file = public_tree(&mut repo, &scratch, "file", &[("a", "a file")], &[]);
+    let holds = public_tree(&mut repo, &scratch, "holds", &[], &[("inside", &inside)]);
+    for anchor in [&kept, &inside, &never] {
+        repo.set_anchor(anchor, &file).expect("set");
+    }
+    repo.set_anchor(&dropped, &holds).expect("set");
+    let root = repo.root_anchor().expect("root").expect("a root");
+    let before = public_tree(&mut repo, &scratch, "before", &[], &[("kept", &kept), ("dropped", &dropped)]);
+    repo.set_anchor(&root, &before).expect("set");
+    let after = public_tree(&mut repo, &scratch, "after", &[], &[("kept", &kept)]);
+    repo.set_anchor(&root, &after).expect("set");
+
+    let anchors = repo.anchors_named().expect("named");
+    let names = |anchor: &Link| anchors.iter().find(|(found, ..)| found == anchor).expect("listed").2.clone();
+    assert_eq!(anchors.len(), 4, "all but the root");
+    assert_eq!(names(&kept), [("kept".into(), Standing::Now)].into());
+    assert_eq!(names(&dropped), [("dropped".into(), Standing::Gone)].into());
+    assert_eq!(names(&inside), [("dropped/inside".into(), Standing::Gone)].into(), "gone with what it's in");
+    assert_eq!(names(&never), [].into());
+    // Its name taken by another, it's not what's there
+    let taken = public_tree(&mut repo, &scratch, "taken", &[], &[("kept", &never)]);
+    repo.set_anchor(&root, &taken).expect("set");
+    let anchors = repo.anchors_named().expect("named");
+    let names = |anchor: &Link| anchors.iter().find(|(found, ..)| found == anchor).expect("listed").2.clone();
+    assert_eq!((names(&kept), names(&never)), ([("kept".into(), Standing::Older)].into(), [("kept".into(), Standing::Now)].into()));
+    repo.set_anchor(&root, &after).expect("set");
+
+    // What's held is no trash, however old; what's added and never kept is,
+    // by its top
+    let old: Vec<Link> = repo.trash().expect("trash").tops.into_iter().map(|(cid, _)| cid).collect();
+    let loose = public_tree(&mut repo, &scratch, "loose", &[("b", "loose file"), ("c", "another")], &[]);
+    let trash = repo.trash().expect("trash");
+    assert!(![&before, &after, &file, &holds].into_iter().any(|cid| trash.tops.iter().any(|(top, _)| top == cid)));
+    let new: Vec<Link> = trash.tops.into_iter().map(|(cid, _)| cid).filter(|cid| !old.contains(cid)).collect();
+    assert_eq!(new, [loose], "its files go with it");
+    assert!(trash.blocks >= 3 && trash.bytes > 0);
+
+    // Let go of, an anchor's value is, by the name it had
+    let gone = public_tree(&mut repo, &scratch, "gone", &[("d", "goes")], &[]);
+    repo.set_anchor(&never, &gone).expect("set");
+    repo.drop_anchor(&never).expect("drop");
+    let trash = repo.trash().expect("trash");
+    let (_, names) = trash.tops.iter().find(|(cid, _)| *cid == gone).expect("trash");
+    assert_eq!(names, &[("kept".into(), Standing::Older)].into());
+    assert!(repo.anchors_named().expect("named").iter().all(|(anchor, ..)| *anchor != never));
+}

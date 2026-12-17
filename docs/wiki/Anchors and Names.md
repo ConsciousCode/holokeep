@@ -99,6 +99,22 @@ Because it's computed this way, every device of a user arrives at the same
 root anchor without needing any claim to say which one it is.
 `hk anchor root` prints the root anchor and its current value.
 
+Unlinking an anchor's mount point doesn't let go of the anchor, so one can be
+held without being anywhere you'd come across it. `hk anchor ls` lists every
+anchor held but the root, with its current value and the path it's mounted at,
+and `hk anchor ls --unrooted` lists only those that no path from the root reaches
+now (since 0.12.4). What's after the path says how it stands:
+
+- nothing: it's mounted there now;
+- `replaced since`: it was mounted there, and something else has the name now;
+- `gone since`: it was mounted there, and nothing has the name now;
+- `watched`: it was never mounted, and this is the path on this machine that's
+  [[Importing#Watched: `hk watch`|watched]] onto it.
+
+An anchor with no path was never mounted. A path under `anchors/` is in an anchor
+that was never mounted itself. To get one back, link to it in the mount
+(`ln -s /anchors/<anchor> <name>`); to let go of it, `hk anchor rm <anchor>`.
+
 The root anchor is **kept**. Starting `hk mount` in writable mode, or
 creating a user, adds a keep for it if no counting keep exists. The root,
 like any anchor, holds what it is and was by itself; the keep says how many

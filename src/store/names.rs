@@ -15,9 +15,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{Catalog, Id, Key, Result};
+use super::{Catalog, Id, Key, RefIndex as _, Result};
 use crate::cid::{Cid as _, CidRef as _};
 use crate::model::Link;
+use crate::multihash::Multihash;
 
 /// The most links climbed to an anchor: deeper than any directory is.
 const DEEPEST: usize = 1024;
@@ -35,6 +36,31 @@ pub enum Standing {
 
 /// Names under anchors: each anchor, and the path from it.
 type Under = BTreeSet<(Id, Vec<u8>)>;
+
+/// Every name something's had, and how each stands.
+pub type Names = BTreeMap<PathBuf, Standing>;
+
+/// Those of its names that stand best, and under `anchors/` only where it
+/// has no other.
+fn best(mut found: Names) -> Names {
+    let best = found.values().min().copied();
+    found.retain(|_, standing| Some(*standing) == best);
+    let mounted = |path: &PathBuf| !path.starts_with("anchors");
+    if found.keys().any(mounted) {
+        found.retain(|path, _| mounted(path));
+    }
+    found
+}
+
+/// What nothing keeps, as `Catalog::trash` finds it.
+#[derive(Debug, Default)]
+pub struct Trash {
+    /// The tops of it, which nothing else in it links to, with their names.
+    pub tops: Vec<(Link, Names)>,
+    /// How many blocks there are in all, and their bytes.
+    pub blocks: usize,
+    pub bytes: u64,
+}
 
 struct Climb<'a> {
     catalog: &'a Catalog,
@@ -101,6 +127,14 @@ impl Climb<'_> {
         Ok(found)
     }
 
+    /// The links that mount an anchor, in any version of anything.
+    fn mounts_of(&self, anchor: &Link) -> Result<Vec<Id>> {
+        Ok(self.catalog.db.conn()
+            .prepare_cached("SELECT block FROM unixfs_nodes WHERE type = ?1 AND data = ?2")?
+            .query_map(rusqlite::params![i64::try_from(u64::from(crate::unixfs::DataType::Symlink)).unwrap_or_default(), format!("/anchors/{anchor}").into_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The paths an anchor's been mounted at, from the root; or where
     /// `anchors/` has it, if it's been at none.
     fn paths_of_anchor(&mut self, anchor: Id) -> Result<Rc<BTreeSet<Vec<u8>>>> {
@@ -113,14 +147,7 @@ impl Climb<'_> {
         }
         else if self.within.insert(anchor) {
             let cid = self.cid(anchor)?;
-            let mounts: Vec<Id> = match &cid {
-                Some(cid) => self.catalog.db.conn()
-                    .prepare_cached("SELECT block FROM unixfs_nodes WHERE type = ?1 AND data = ?2")?
-                    .query_map(rusqlite::params![i64::try_from(u64::from(crate::unixfs::DataType::Symlink)).unwrap_or_default(), format!("/anchors/{cid}").into_bytes()], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?,
-                None => Vec::new(),
-            };
-            for mount in mounts {
+            for mount in cid.as_ref().map(|cid| self.mounts_of(cid)).transpose()?.unwrap_or_default() {
                 found.extend(self.paths(mount)?);
             }
             self.within.remove(&anchor);
@@ -145,6 +172,17 @@ impl Climb<'_> {
             paths.extend(self.paths_of_anchor(*anchor)?.iter().map(|path| joined(path, name)));
         }
         Ok(paths)
+    }
+
+    /// Add the names a file or directory's had, and how each stands.
+    fn name(&mut self, node: Id, found: &mut Names) -> Result<()> {
+        let key = self.multihash(node)?;
+        for path in self.paths(node)? {
+            let standing = self.standing(&path, &key);
+            let at = found.entry(PathBuf::from(OsStr::from_bytes(&path))).or_insert(standing);
+            *at = standing.min(*at);
+        }
+        Ok(())
     }
 
     fn multihash(&self, id: Id) -> Result<Vec<u8>> {
@@ -173,36 +211,77 @@ impl Climb<'_> {
 }
 
 impl Catalog {
+    fn climb(&self) -> Result<Climb<'_>> {
+        let root = self.root_anchor()?.map(|root| self.db.lookup(root.multihash())).transpose()?.flatten();
+        Ok(Climb { catalog: self, root, under: HashMap::new(), anchors: HashMap::new(), within: HashSet::new(), now: HashMap::new() })
+    }
+
+    /// Every anchor held but the root, with what it is now and where it's
+    /// mounted: where it was, if it's mounted nowhere now; and nowhere, if it
+    /// never was. One mounted only in an anchor that never was itself is
+    /// named under `anchors/`; a machine's own, under `machines/`. `Older`
+    /// says another anchor, or something else, has the name now.
+    pub fn anchors_named(&self) -> Result<Vec<(Link, Link, Names)>> {
+        let (Some(claims), root) = (&self.claims, self.root_anchor()?) else {
+            return Ok(Vec::new());
+        };
+        let mut climb = self.climb()?;
+        let machines = crate::machine::anchors(self)?;
+        let mut named = Vec::new();
+        for (anchor, value) in claims.anchors()? {
+            if root.as_ref() == Some(&anchor) {
+                continue;
+            }
+            let mut found = Names::new();
+            for mount in climb.mounts_of(&anchor)? {
+                climb.name(mount, &mut found)?;
+            }
+            // In the mount, though nothing in the soup says so
+            found.extend(machines.iter().filter(|(_, machine)| *machine == anchor).map(|(name, _)| (Path::new("machines").join(name), Standing::Now)));
+            named.push((anchor, value, best(found)));
+        }
+        Ok(named)
+    }
+
+    /// What this account put here, or had copied here, that nothing keeps,
+    /// so what may be collected: by its tops, each with the names it's had,
+    /// as `names_of` gives them. Claims are left out, as they're collected
+    /// by rules of their own.
+    pub fn trash(&self) -> Result<Trash> {
+        let all = self.unplaced()?;
+        let among: HashSet<Vec<u8>> = all.iter().map(Multihash::to_bytes).collect();
+        let mut trash = Trash { blocks: all.len(), ..Trash::default() };
+        let mut tops = Vec::new();
+        for key in &all {
+            trash.bytes = trash.bytes.saturating_add(self.held_size(key.as_ref())?.unwrap_or_default());
+            if !self.backrefs(key.as_ref())?.iter().any(|from| among.contains(&from.to_bytes()))
+                && let Some(cid) = self.cid_of(key.as_ref())?
+            {
+                tops.push(cid);
+            }
+        }
+        let names = self.names_of(tops.iter().map(|cid| cid.multihash()))?;
+        trash.tops = tops.into_iter().zip(names).collect();
+        Ok(trash)
+    }
+
     /// Where each of these blocks is in the soup: the paths, from its top,
     /// of the files and directories it's of. Where it's there now, if it
     /// is; else where an older version of what's there had it; else where
     /// something that's gone did. Under `anchors/` only where nothing has
     /// mounted the anchor. None for one that nothing in the soup has had.
-    pub fn names_of<'a>(&self, blocks: impl IntoIterator<Item = Key<'a>>) -> Result<Vec<BTreeMap<PathBuf, Standing>>> {
-        let root = self.root_anchor()?.map(|root| self.db.lookup(root.multihash())).transpose()?.flatten();
-        let mut climb = Climb { catalog: self, root, under: HashMap::new(), anchors: HashMap::new(), within: HashSet::new(), now: HashMap::new() };
+    pub fn names_of<'a>(&self, blocks: impl IntoIterator<Item = Key<'a>>) -> Result<Vec<Names>> {
+        let mut climb = self.climb()?;
         blocks.into_iter()
             .map(|block| {
-                let mut found: BTreeMap<PathBuf, Standing> = BTreeMap::new();
+                let mut found = Names::new();
                 let Some(block) = self.db.lookup(block)? else {
                     return Ok(found);
                 };
                 for whole in climb.wholes(block)? {
-                    let key = climb.multihash(whole)?;
-                    for path in climb.paths(whole)? {
-                        let standing = climb.standing(&path, &key);
-                        let at = found.entry(PathBuf::from(OsStr::from_bytes(&path))).or_insert(standing);
-                        *at = standing.min(*at);
-                    }
+                    climb.name(whole, &mut found)?;
                 }
-                let best = found.values().min().copied();
-                found.retain(|_, standing| Some(*standing) == best);
-                // By its anchor alone only where that's mounted nowhere
-                let mounted = |path: &PathBuf| !path.starts_with("anchors");
-                if found.keys().any(mounted) {
-                    found.retain(|path, _| mounted(path));
-                }
-                Ok(found)
+                Ok(best(found))
             })
             .collect()
     }

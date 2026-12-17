@@ -12,7 +12,7 @@ use holokeep::dag::{BalancedLayout, BlockSink, NullSink};
 use holokeep::import::Importer;
 use holokeep::model::Link;
 use holokeep::cid::{BaseCid, CidRef};
-use holokeep::store::names::Standing;
+use holokeep::store::names::{Names, Standing};
 use holokeep::store::{Compact, Copying, InPlace, Outcome, RefIndex, Catalog};
 
 #[derive(Parser, Debug)]
@@ -1125,6 +1125,17 @@ enum AnchorCommand {
         #[arg(long)]
         lazy: bool,
     },
+    /// List the anchors held, each with what it is now and the path it's
+    /// mounted at, a line for each. If it's mounted nowhere now, that's
+    /// where it last was, and it says `gone since`, or `replaced since` if
+    /// something else has the name now; a path under `anchors/`
+    /// is in an anchor that's never been mounted itself
+    Ls {
+        /// Only those no path from the root anchor reaches now, which are
+        /// held till `hk anchor rm` but easily forgotten
+        #[arg(long)]
+        unrooted: bool,
+    },
     /// Print what an anchor is now, then every value it's had, oldest
     /// first, with when
     Show { anchor: Named },
@@ -1310,6 +1321,12 @@ enum RepoCommand {
     /// How many blocks each volume holds, in each form, and each database's
     /// bytes on disk and free pages
     Stat,
+    /// List what nothing keeps, which is collected in time: each thing with
+    /// when it was condemned, in seconds since the epoch, or `-` if it isn't
+    /// yet, and the paths in the soup it's had, a line for each. It may go
+    /// once it's been condemned for `ttl`, a week unless set, and no member
+    /// keeps it; `hk keep add` holds on to it
+    Trash,
     /// Rebuild the block index from the stores
     Reindex,
     /// Give each database's free pages back to the filesystem. Prints each
@@ -2087,6 +2104,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             }
             Ok(())
         },
+        Command::Repo(RepoCommand::Trash) => trash(&open_repo(args.repo)?),
         Command::Repo(RepoCommand::Compact { dry_run, long }) => compact(&open_repo(args.repo)?, Compact { dry_run, long }),
         Command::Repo(RepoCommand::Reindex) => {
             let blocks = open_repo(args.repo)?.reindex()?;
@@ -5036,6 +5054,67 @@ fn hold_all(dir: Option<&PathBuf>, repo: &Catalog, cids: &[Link]) -> anyhow::Res
     Ok(())
 }
 
+/// Names in the soup as they're listed: each a path, and how it stands if
+/// it isn't what's there now, `older` if something else is.
+fn shown<'a>(names: &'a Names, older: &'a str) -> impl Iterator<Item = String> + 'a {
+    names.iter().map(move |(path, standing)| {
+        let path = path.display().to_string().replace(['\t', '\n', '\r'], "?");
+        let note = match standing {
+            Standing::Now => String::new(),
+            Standing::Older => format!("\t{older}"),
+            Standing::Gone => "\tgone since".to_owned(),
+        };
+        format!("{path}{note}")
+    })
+}
+
+fn list_anchors(repo: &Catalog, unrooted: bool) -> anyhow::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let watches = repo.watches()?;
+    for (anchor, value, names) in repo.anchors_named()? {
+        let rooted = names.iter().any(|(path, standing)| *standing == Standing::Now && !path.starts_with("anchors"));
+        if unrooted && rooted {
+            continue;
+        }
+        if names.is_empty() {
+            let at = watches.iter().find(|watch| watch.anchor == anchor).map(|watch| format!("\t{}\twatched", watch.path.display()));
+            writeln!(out, "{anchor}\t{value}{}", at.unwrap_or_default())?;
+        }
+        for name in shown(&names, "replaced since") {
+            writeln!(out, "{anchor}\t{value}\t{name}")?;
+        }
+    }
+    Ok(out.flush()?)
+}
+
+/// When a block was condemned, if the node has yet.
+#[cfg(feature = "net")]
+fn condemned_at(repo: &Catalog, cid: &Link) -> anyhow::Result<Option<i64>> {
+    Ok(holokeep::net::collect::Condemned::open(repo.db().clone())?.since(cid.multihash())?)
+}
+
+#[cfg(not(feature = "net"))]
+#[allow(clippy::unnecessary_wraps, clippy::missing_const_for_fn)]
+fn condemned_at(_repo: &Catalog, _cid: &Link) -> anyhow::Result<Option<i64>> {
+    Ok(None)
+}
+
+fn trash(repo: &Catalog) -> anyhow::Result<()> {
+    let trash = repo.trash()?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for (cid, names) in &trash.tops {
+        let at = condemned_at(repo, cid)?.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        if names.is_empty() {
+            writeln!(out, "{cid}\t{at}")?;
+        }
+        for name in shown(names, "older version") {
+            writeln!(out, "{cid}\t{at}\t{name}")?;
+        }
+    }
+    eprintln!("{} blocks nothing keeps, of {} bytes", trash.blocks, trash.bytes);
+    Ok(out.flush()?)
+}
+
 fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> anyhow::Result<()> {
     match command {
         AnchorCommand::New => out!("{}", repo.new_anchor()?),
@@ -5074,6 +5153,7 @@ fn anchor(dir: Option<&PathBuf>, mut repo: Catalog, command: AnchorCommand) -> a
             let set = repo.batch(|repo| repo.set_anchor(&anchor, &cid))?;
             out!("{set}");
         },
+        AnchorCommand::Ls { unrooted } => list_anchors(&repo, unrooted)?,
         AnchorCommand::Root => {
             let root = repo.root_anchor()?.ok_or_else(|| anyhow::anyhow!("this account has no key yet, so no root anchor"))?;
             out!("{root}");
@@ -5378,14 +5458,8 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
                 if names.is_empty() {
                     writeln!(out, "{cid}\t{at}")?;
                 }
-                for (path, standing) in names {
-                    let path = path.display().to_string().replace(['\t', '\n', '\r'], "?");
-                    let note = match standing {
-                        Standing::Now => "",
-                        Standing::Older => "\tolder version",
-                        Standing::Gone => "\tgone since",
-                    };
-                    writeln!(out, "{cid}\t{at}\t{path}{note}")?;
+                for name in shown(&names, "older version") {
+                    writeln!(out, "{cid}\t{at}\t{name}")?;
                 }
             }
         },

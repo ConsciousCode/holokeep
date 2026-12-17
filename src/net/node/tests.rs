@@ -1082,6 +1082,9 @@ async fn whats_said_of_a_block_is_had_by_comparing() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;
     one_user(&mut [&mut a, &mut b]);
     know_hosts(&mut [&mut a, &mut b]).await;
+    // A notice still on its way would move the cursors set below back
+    let settled = |n: &[&mut Node]| n.iter().all(|node| node.comparing.is_empty() && node.notices.is_empty() && node.settling.is_empty() && node.to_notice.keys.is_empty());
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
     let [theirs, ours] = [2, 3].map(|i: usize| blocks.get(i).expect("leaf"));
     // A report of its being lost, from before it came, isn't handed on
     let report = b.catalog().report_lost(&link(theirs)).expect("report").expect("a claim");
@@ -1103,7 +1106,6 @@ async fn whats_said_of_a_block_is_had_by_comparing() {
 
     a.compare_said(&keys(&blocks)).expect("compare");
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| tagged(n[1], theirs) && tagged(n[0], ours)).await, "each from the other");
-    let settled = |n: &[&mut Node]| n.iter().all(|node| node.comparing.is_empty() && node.notices.is_empty() && node.settling.is_empty() && node.to_notice.keys.is_empty());
     assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], settled).await);
     let said = |node: &Node, block: &Block| structure::said_of(node.catalog(), block.cid().multihash()).expect("said");
     for leaf in [theirs, ours] {

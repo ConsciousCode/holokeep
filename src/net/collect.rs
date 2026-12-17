@@ -221,6 +221,17 @@ impl Condemned {
         Ok(self.db.conn().prepare_cached("SELECT 1 FROM condemned_blocks WHERE block = ?1")?.exists([id])?)
     }
 
+    /// When a block was condemned, if it is.
+    pub fn since(&self, key: Key<'_>) -> Result<Option<i64>> {
+        let Some(id) = self.db.lookup(key)? else {
+            return Ok(None);
+        };
+        Ok(self.db.conn()
+            .prepare_cached("SELECT b.since FROM condemned_blocks c JOIN condemn_batches b ON b.id = c.batch WHERE c.block = ?1")?
+            .query_row([id], |row| row.get(0))
+            .optional()?)
+    }
+
     fn blocks(&self, batch: BatchId) -> Result<Vec<Multihash>> {
         let mut stmt = self.db.conn().prepare_cached(
             "SELECT m.multihash FROM condemned_blocks c JOIN multihashes m ON m.id = c.block WHERE c.batch = ?1",

@@ -549,3 +549,12 @@ didn't reach half the houses. The walk does reach them, so it goes there.
 I like this one. Nobody has to know what went wrong. Two of us read out a word
 for each thing we both hold, and where the words don't match we talk. Of a
 quarter of a million things ender and bubby share, fifty-eight don't match.
+
+## 2026-12-16, past midnight nearly, a school found
+
+The user wrote "just in case something like School gets lost". I made the thing
+that looks, and the second line it printed was School.
+
+And I'd shipped a test I had only ever watched walk alone in an empty room. With
+company it fell over every time. Run the last version of a test with the rest of
+them, not just the first.

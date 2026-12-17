@@ -400,6 +400,7 @@ Checklist:
   - [x] Who's authorized, found stale as a repo opens, worked out again with every holder walked afresh, where before it was worked out alone and a walk made while it was stale stayed short: the likeliest way those anchors were missed (`reach_is_walked_again_when_who_is_authorized_is_found_stale_on_opening`)
   - [x] Forgetting members gone for good (`hk node forget`)
   - [x] Seeing what a key signed (`hk device log --claims`), and what revoking it would cost, before it does
+  - [x] Listing what's easily forgotten: anchors no path from the root reaches now, by where they were (`hk anchor ls --unrooted`), and what nothing keeps, by when it was condemned (`hk repo trash`) (`anchors_and_trash_are_listed_by_the_names_theyve_had`)
   - [x] Reporting what's lost, `Lost` claims: `hk lost scan` finds what was held here, never let go of, that something still refers to, and reports it once every member's said it hasn't got it, as a running node does daily (`hk lost add/rm/ls`, `hk node scan-lost`)
   - [x] Saying what's the same, `Same` claims through a lens (each codec's data model, or `unixfs`), checked before they're said and joined (`hk same add/rm/ls`)
   - [x] Kept files saying they're the same as their roots, by their whole CIDs, and those kept before saying so once

@@ -360,6 +360,10 @@ git and in the watch.
   been round: they should be near none. If some stay, the two are noticing each
   other for nothing each round. Don't set the cursors back instead: it would hand
   back what's being collected.
+- **0.12.4's listings, on ender 2026-12-16:** `hk anchor ls --unrooted` finds an
+  older `School` (16 entries) whose name another anchor has, and one more that
+  was mounted under a CID as its name; also an old `server` and some empty
+  `.obsidian`s. They're the user's to look at. `hk repo trash`: 1,984 blocks, 6 MB.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by

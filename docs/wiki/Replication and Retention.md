@@ -582,6 +582,13 @@ Condemned blocks aren't audited, and they don't count as held copies when anothe
 member is trimming. To keep something again after its keep was tombed, you need a
 new keep (with `n` + 1).
 
+`hk repo trash` lists what nothing keeps, so what may be collected (since 0.12.4).
+It names only the tops, which nothing else in the list links to: each with when it
+was condemned, in seconds since the epoch, or `-` if it hasn't been yet, and the
+paths it's had in the soup. `hk keep add` holds on to one. It covers what the
+account itself put or had copied here, and leaves claims out, as they have rules
+of their own.
+
 `hk node collect` immediately condemns everything unreferenced and deletes
 whatever is due. `--no-collect` turns collection off.
 
