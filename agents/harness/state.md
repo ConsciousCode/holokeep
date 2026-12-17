@@ -336,14 +336,19 @@ git and in the watch.
   versions, whose tops are unkept, and condemned or yet to be sampled. A block's
   sampled about every 3 days on ender (`Catalog::sample`, 256 a minute over
   1.2 million ids), then waits its grace, and what's under it goes after it.
-- **0.12.0 (schema 25) is to be seen live**: false lost reports and their
+- **0.12.0 (schema 25) is being seen live** (ender's first batch went on time, 20:40 on 12-16; the bulk comes later): false lost reports and their
   tombs, 42% of ender's claims, come due for collection from the evening of
   2026-12-16 and over the week after, about 334,000 claims on ender. Collecting
   goes in turns of half a second, and a collected sign leaves a stub
   (`sign_stubs`) so its key's chain holds ([[a-collected-sign-broke-the-chain]]).
   Signs collected by older builds left gaps that stay, unless a member has them.
-- A push of what a notice asked for may fail after the member's cursor has
-  moved on: a tag on a block already accounted for is then never sent again.
+- What links to a copy just sent is remembered only in memory till it's
+  settled (0.12.1, [[a-notice-sent-once-was-lost]]): a node stopped in those
+  moments loses tags on it, for that member. The guests' half of that fix has
+  no test of its own.
+- Tags lost before 0.12.1 stay lost: on 2026-12-16 bubby lacked 35 tags on
+  blocks it holds, and pairs of machines between 1 and 52 `same` claims. Setting
+  every notice cursor back once would mend it; not done.
 - `looking for what's lost` still holds miny 9 s before the first batch:
   `walk_missed_holders` or `forget_gone_kept`.
 - A node stopped doesn't close its QUIC connections, so members find out by

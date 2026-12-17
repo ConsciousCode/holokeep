@@ -4,7 +4,7 @@ description: "bubby denied two blocks it alone held: the notice of what links to
 kind: lesson
 date: 2026-12-16
 status: current
-guard: unit tests what_links_to_a_block_is_had_by_asking, a_member_only_just_back_may_hold_what_s_looked_for
+guard: unit tests what_links_to_a_block_is_had_by_asking, a_tag_whose_push_is_lost_is_noticed_again, whats_noticed_of_a_fetched_block_is_again_if_its_lost, a_member_only_just_back_may_hold_what_s_looked_for
 links: [what-is-public, no-answer-isnt-no, grants-arrive-late, structure-stays-with-the-catalog]
 metadata:
   type: feedback
@@ -27,6 +27,11 @@ held nothing. An answer with no offer in it is now no answer
 **Why:** both gave "I hold nothing" for "I can't tell", and both were believed.
 
 **How to apply:** what's sent once and not checked needs something that
-notices it never came, at the end that needs it. Left open: a push of what a
-notice asked for may fail after the member's cursor has moved on, which loses
-tags and the like on blocks already accounted for.
+notices it never came, at the end that needs it. And what's answered isn't yet
+done: a member's cursor moved once it had answered a notice, so a push of what
+it asked for, lost after that, was never sent again, nor were tags on blocks it
+could place already. Since 0.12.1 a notice is settled only when every push it
+led to is answered (`Settles` in `node.rs`). A database too busy as the answer
+came had the same end, and worse: the member was noticed of nothing more till
+it reconnected. Left open: what's noticed after a copy is remembered only while
+the node runs.

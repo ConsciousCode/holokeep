@@ -13,18 +13,20 @@
 //!   generations the catalog's database stamps, one for each member: a
 //!   member which was away hears of what it missed when it's back, and a
 //!   new one hears of everything. A cursor moves on only once the member's
-//!   answered.
+//!   answered and every push of what it wanted is too: one lost to a
+//!   dropped connection is noticed again.
 //! - A block sent to a member, as a copy or fetched, takes the structure
 //!   linking to it along, noticed to that member, each with only what it
 //!   links to among what the member took and the rest of the notice: a
 //!   signature over a whole import's claims links to hundreds of
-//!   thousands, and the member would want it for any one.
-//!
+//!   thousands, and the member would want it for any one. That too is
+//!   noticed again if it or a push of it's lost, while the node runs.
 //! - A node asks, once a day, what links to what it holds that nothing it
 //!   knows of keeps (`Node::ask_what_links`), with an advert saying so. A
-//!   notice sent with a block is sent once, so one lost to a dropped
-//!   connection left the block held but unaccounted for: after the grace
-//!   period its holder denies having it, and its copy isn't counted.
+//!   notice sent with a block is lost if this node's stopped before it's
+//!   settled, which would leave the block held but unaccounted for: after
+//!   the grace period its holder denies having it, and its copy isn't
+//!   counted.
 //!
 //! Whichever it is, it's one hop: structure linking to what a member holds, not
 //! what links to that in turn.

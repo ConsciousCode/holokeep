@@ -997,6 +997,81 @@ async fn fetching_takes_tags_along() {
     assert!(until(&mut [&mut a, &mut b], |n| tags(n[1], leaf) == [link(&tag)]).await);
 }
 
+/// Run two nodes until the first has pushed what a notice asked for, then
+/// drop their connection before it's answered, and connect them again.
+async fn drop_a_push(a: &mut Node, b: &mut Node) {
+    let peer = b.peer_id();
+    // Each stepped alone: what the first pushes isn't sent until the other
+    // has its turn
+    let pushed = async {
+        loop {
+            let _ = futures::poll!(Box::pin(a.next()));
+            if !a.settling.is_empty() {
+                return;
+            }
+            let _ = futures::poll!(Box::pin(b.next()));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), pushed).await.expect("pushed nothing");
+    a.swarm.disconnect_peer_id(peer).expect("disconnect");
+    assert!(within(Duration::from_secs(10), &mut [&mut *a, &mut *b], |n| n[0].settling.is_empty() && !n[0].swarm.is_connected(&peer)).await, "still connected");
+}
+
+/// Connect two nodes again.
+async fn reconnect(a: &mut Node, b: &mut Node) {
+    b.dial_members().expect("dial");
+    assert!(until(&mut [&mut *a, &mut *b], |n| connected(n[0], n[1])).await);
+}
+
+/// What's written on a block a member holds already reaches it though the
+/// push of it was lost after the member asked for it: its cursor waits for
+/// the push, where it moved on once the notice was answered.
+#[tokio::test]
+async fn a_tag_whose_push_is_lost_is_noticed_again() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    know_hosts(&mut [&mut a, &mut b]).await;
+    let leaf = blocks.get(2).expect("leaf");
+    b.catalog().put_block(leaf, CidVersion::V1).expect("put");
+    let tag = raw(b"lost on the way");
+    a.catalog().put_block(&tag, CidVersion::V1).expect("put");
+    a.catalog().tag(&link(leaf), &link(&tag)).expect("tag");
+    a.announce().expect("announce");
+    drop_a_push(&mut a, &mut b).await;
+    assert!(tags(&b, leaf).is_empty(), "it wasn't lost");
+    assert!(a.noticing.is_empty());
+
+    reconnect(&mut a, &mut b).await;
+    a.announce().expect("announce");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| tags(n[1], leaf) == [link(&tag)]).await, "never told again");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[0].settling.is_empty() && n[0].noticing.is_empty()).await);
+}
+
+/// So does what links to a block it's fetched, noticed after it, though it
+/// was written long before: no cursor would come to it.
+#[tokio::test]
+async fn whats_noticed_of_a_fetched_block_is_again_if_its_lost() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    know_hosts(&mut [&mut a, &mut b]).await;
+    let leaf = blocks.get(2).expect("leaf");
+    let tag = raw(b"lost after it");
+    a.catalog().put_block(&tag, CidVersion::V1).expect("put");
+    a.catalog().tag(&link(leaf), &link(&tag)).expect("tag");
+    // Past its cursor
+    let peer = b.peer_id();
+    a.cursors.set(&peer, None, a.catalog().structure_since(0, usize::MAX).expect("latest").1).expect("set");
+    assert_eq!(fetch(&mut a, &mut b, link(leaf)).await, (1, vec![]));
+    drop_a_push(&mut a, &mut b).await;
+    assert!(tags(&b, leaf).is_empty(), "it wasn't lost");
+
+    reconnect(&mut a, &mut b).await;
+    a.announce().expect("announce");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| tags(n[1], leaf) == [link(&tag)]).await, "never told again");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[0].to_notice.keys.is_empty() && n[0].settling.is_empty()).await);
+}
+
 #[tokio::test]
 async fn fetching_takes_tombs_along() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;

@@ -681,8 +681,11 @@ aren't read. A signature can sign every claim one import made, hundreds
 of thousands of them, and sending all of those for one file would make
 the member check each one (since 0.8.32).
 
-These notices are sent once, so one lost to a dropped connection leaves the
-member holding a block without knowing what it's part of. After the 7-day grace
+If such a notice, or a push of what the member asked for in answer to it, is
+lost to a dropped connection, the structure is noticed again once the member's
+back (since 0.12.1). That's remembered only while the node runs, so stopping it
+at the wrong moment can still leave the member holding a block without knowing
+what it's part of. After the 7-day grace
 period the member can no longer tell that the block is the account's, so it
 answers that it doesn't hold it, and nobody counts its copy. To repair this, each
 node asks once a day, with its scan for
@@ -711,9 +714,10 @@ everything.
 
 For each served account, a node keeps a **cursor** for every member that hosts
 the account's user: a position in the catalog's generations (see
-[[Storage]]). The cursor only advances when the member answers, and doesn't
-advance for an unplaced answer, so a member that was away hears about what it
-missed. The cursor for the daemon's own account is named by the member's peer
+[[Storage]]). The cursor only advances once the member has answered, and has
+answered every push of what it asked for too (since 0.12.1). It doesn't advance
+for an unplaced answer, or if any of those pushes is lost, so a member that was
+away or cut off hears about what it missed. The cursor for the daemon's own account is named by the member's peer
 ID; for another account, `#` and the account's uid are appended.
 
 When a block is sent to a member (by push, fetch or because it was wanted), the

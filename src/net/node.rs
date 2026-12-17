@@ -36,6 +36,7 @@
 //!   See `clients`.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -419,9 +420,8 @@ pub struct Node {
     /// took in.
     trickling: Option<(AuditId, bool)>,
     cursors: Cursors,
-    /// Notices sent: to whom, for which account, and for one from a
-    /// cursor, where it moves to once answered.
-    notices: HashMap<request_response::OutboundRequestId, (PeerId, u32, Option<i64>)>,
+    /// Notices sent: to whom, for which account, and what they settle.
+    notices: HashMap<request_response::OutboundRequestId, (PeerId, u32, Settles)>,
     /// What's been served to or kept by each member, for each account,
     /// whose structure's to be noticed to it: all at once, when
     /// `noticing_at` comes, so a directory linking to many of them is
@@ -433,6 +433,9 @@ pub struct Node {
     noticing: HashSet<(PeerId, u32)>,
     /// Pushes sent, and for which account each was.
     pushed: HashMap<request_response::OutboundRequestId, u32>,
+    /// Pushes sent of what a notice asked for, till they're answered: to
+    /// whom, for which account, and what's settled once they all are.
+    settling: HashMap<request_response::OutboundRequestId, (PeerId, u32, Settles)>,
     /// The accounts served besides the catalog's own, by uid, and the
     /// keys this node acts for each with.
     others: Vec<(u32, crate::keys::Key)>,
@@ -482,8 +485,9 @@ pub struct Node {
     /// which guest, and what they notice.
     guest_notices: HashMap<request_response::OutboundRequestId, (PeerId, Link, Vec<Vec<u8>>)>,
     /// Pushes of what's shared with guests, unanswered: what's kept of
-    /// them isn't a copy.
-    guest_pushes: HashSet<request_response::OutboundRequestId>,
+    /// them isn't a copy. Each with whom it's to, and for which guest, as
+    /// `guests_noticed` has them.
+    guest_pushes: HashMap<request_response::OutboundRequestId, (PeerId, Vec<u8>)>,
     /// Where this listens for clients, by port, as its transport and gate
     /// know it, and its listeners for them.
     ports: Ports,
@@ -553,6 +557,16 @@ pub struct Node {
 struct ToNotice {
     keys: BTreeMap<(PeerId, u32), BTreeSet<Vec<u8>>>,
     at: Option<tokio::time::Instant>,
+}
+
+/// What a notice settles, once the member's answered it and every push of
+/// what it wanted: till then, if any of them fails, it's noticed again.
+#[derive(Debug, Clone)]
+enum Settles {
+    /// What arrived up to here, which its cursor moves to.
+    Cursor(i64),
+    /// What links to these blocks it took, by multihash.
+    Took(Rc<BTreeSet<Vec<u8>>>),
 }
 
 /// How long after serving a member something its structure's noticed to
@@ -772,7 +786,7 @@ impl Node {
             granted: None, offered: None,
             guests_noticed: HashMap::new(),
             guest_notices: HashMap::new(), to_notice: ToNotice::default(),
-            guest_pushes: HashSet::new(),
+            guest_pushes: HashMap::new(), settling: HashMap::new(),
             ports,
             client_listeners: HashSet::new(),
             clients: HashMap::new(),
@@ -1558,6 +1572,10 @@ impl Node {
         if self.noticing.contains(&(peer, local.uid)) {
             return Ok(());
         }
+        // What a notice didn't settle, as it or a push after it was lost
+        if self.to_notice.keys.contains_key(&(peer, local.uid)) {
+            self.notice_soon();
+        }
         let account = self.cursor_of(local.uid);
         let mut cursor = self.cursors.get(&peer, account)?;
         loop {
@@ -1569,7 +1587,7 @@ impl Node {
             let notice = self.catalog.viewing(local.uid, |catalog| structure::notices(catalog, &arrived))??.into_iter().next();
             if let Some(notice) = notice {
                 let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
-                self.notices.insert(request, (peer, local.uid, Some(latest)));
+                self.notices.insert(request, (peer, local.uid, Settles::Cursor(latest)));
                 self.noticing.insert((peer, local.uid));
                 return Ok(());
             }
@@ -1586,24 +1604,93 @@ impl Node {
             return;
         }
         self.to_notice.keys.entry((peer, local.uid)).or_default().extend(keys.iter().cloned());
+        self.notice_soon();
+    }
+
+    /// Have `notice_pending` done in a moment, if it isn't to be already.
+    fn notice_soon(&mut self) {
         self.to_notice.at.get_or_insert_with(|| tokio::time::Instant::now().checked_add(NOTICE_WAIT).unwrap_or_else(tokio::time::Instant::now));
     }
 
     /// Notice each member of the structure linking to what it's been
-    /// served or has kept since this was last done (see `to_notice`).
+    /// served or has kept since this was last done (see `to_notice`). One
+    /// that's gone meanwhile is noticed when it's back.
     fn notice_pending(&mut self) -> Result<()> {
-        for ((peer, uid), keys) in std::mem::take(&mut self.to_notice).keys {
+        self.to_notice.at = None;
+        let connected = self.connected();
+        let ready: Vec<(PeerId, u32)> = self.to_notice.keys.keys().filter(|(peer, _)| connected.contains(peer)).copied().collect();
+        for (peer, uid) in ready {
             let local = self.local(uid)?;
+            let Some(keys) = self.to_notice.keys.get(&(peer, uid)) else {
+                continue;
+            };
+            // Taken only once they're read: the database may be busy
             let notices = self.catalog.viewing(local.uid, |catalog| {
                 let linking = structure::backrefs_via(catalog, keys.iter().map(Vec::as_slice))?;
                 structure::notices_via(catalog, &linking)
             })??;
+            let keys = Rc::new(self.to_notice.keys.remove(&(peer, uid)).unwrap_or_default());
             for notice in notices {
                 let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
-                self.notices.insert(request, (peer, local.uid, None));
+                self.notices.insert(request, (peer, local.uid, Settles::Took(Rc::clone(&keys))));
             }
         }
         Ok(())
+    }
+
+    /// Push a member what it wants of a notice, which settles it once it's
+    /// all answered: now, if it wants nothing.
+    fn push_wanted(&mut self, peer: PeerId, uid: u32, wants: &Wants, settles: &Settles) -> Result<()> {
+        let local = self.local(uid)?;
+        let pushes = self.catalog.viewing(uid, |catalog| structure::pushes(catalog, wants))??;
+        if pushes.is_empty() {
+            return self.settle(peer, uid, settles);
+        }
+        for push in pushes {
+            let request = self.swarm.behaviour_mut().push.send_request(&peer, push.for_user(local.user_bytes().as_deref()));
+            self.pushed.insert(request, uid);
+            self.settling.insert(request, (peer, uid, settles.clone()));
+        }
+        Ok(())
+    }
+
+    /// Settle what a notice was to, all it led to being answered: a cursor
+    /// moves on, and what's arrived since is noticed.
+    fn settle(&mut self, peer: PeerId, uid: u32, settles: &Settles) -> Result<()> {
+        if let Settles::Cursor(cursor) = settles {
+            // First, as the database may be too busy to move the cursor:
+            // it's noticed again then
+            self.noticing.remove(&(peer, uid));
+            self.cursors.set(&peer, self.cursor_of(uid), *cursor)?;
+            let local = self.local(uid)?;
+            self.announce_as(peer, &local)?;
+        }
+        Ok(())
+    }
+
+    /// Leave what a notice was to settle to be noticed again, at the next
+    /// announce, or when the member's back: it, or a push of what it was
+    /// answered with, was lost. What came of it isn't wanted again.
+    fn unsettle(&mut self, peer: PeerId, uid: u32, settles: Settles) {
+        match settles {
+            Settles::Cursor(_) => {
+                self.noticing.remove(&(peer, uid));
+                // The rest of its pushes settle nothing now
+                self.settling.retain(|_, (to, of, settles)| !(*to == peer && *of == uid && matches!(settles, Settles::Cursor(_))));
+            },
+            Settles::Took(keys) => self.to_notice.keys.entry((peer, uid)).or_default().extend(keys.iter().cloned()),
+        }
+    }
+
+    /// A push of what a notice asked for is answered: the last of them
+    /// settles it.
+    fn settled(&mut self, request: request_response::OutboundRequestId) -> Result<()> {
+        let Some((peer, uid, settles)) = self.settling.remove(&request) else {
+            return Ok(());
+        };
+        let more = matches!(settles, Settles::Cursor(_))
+            && self.settling.values().any(|(to, of, settles)| *to == peer && *of == uid && matches!(settles, Settles::Cursor(_)));
+        if more { Ok(()) } else { self.settle(peer, uid, &settles) }
     }
 
     fn on_notice(&mut self, event: request_response::Event<Notice, Wants>) -> Result<()> {
@@ -1634,36 +1721,29 @@ impl Node {
                     }
                     for push in self.catalog.as_guest(&guest, |catalog| structure::guest_pushes(catalog, &response))?? {
                         let request = self.swarm.behaviour_mut().push.send_request(&peer, push.for_user(Some(&guest.to_bytes())));
-                        self.guest_pushes.insert(request);
+                        self.guest_pushes.insert(request, (peer, guest.to_bytes()));
                     }
                     self.guests_noticed.entry((peer, guest.to_bytes())).or_default().extend(cids);
                     return Ok(());
                 }
-                let Some((peer, uid, cursor)) = self.notices.remove(&request_id) else {
+                let Some((peer, uid, settles)) = self.notices.remove(&request_id) else {
                     return Ok(());
                 };
-                // Not placed there, the cursor stays, and it's noticed again
-                // at the next announce
+                // Not placed there, it's noticed again
                 if response.is_unplaced() {
-                    self.noticing.remove(&(peer, uid));
+                    self.unsettle(peer, uid, settles);
                     return Ok(());
                 }
-                let local = self.local(uid)?;
-                for push in self.catalog.viewing(uid, |catalog| structure::pushes(catalog, &response))?? {
-                    let request = self.swarm.behaviour_mut().push.send_request(&peer, push.for_user(local.user_bytes().as_deref()));
-                    self.pushed.insert(request, uid);
-                }
-                if let Some(cursor) = cursor {
-                    self.cursors.set(&peer, self.cursor_of(uid), cursor)?;
-                    self.noticing.remove(&(peer, uid));
-                    self.announce_as(peer, &local)?;
+                if let Err(e) = self.push_wanted(peer, uid, &response, &settles) {
+                    self.unsettle(peer, uid, settles);
+                    return Err(e);
                 }
             },
             request_response::Event::OutboundFailure { request_id, .. } => {
                 // Noticed again, later
                 self.guest_notices.remove(&request_id);
-                if let Some((peer, uid, Some(_))) = self.notices.remove(&request_id) {
-                    self.noticing.remove(&(peer, uid));
+                if let Some((peer, uid, settles)) = self.notices.remove(&request_id) {
+                    self.unsettle(peer, uid, settles);
                 }
             },
             _ => {},
@@ -2606,11 +2686,16 @@ impl Node {
                 // What links to what's pushed goes after it, copies or
                 // not: claims about it may have been noticed before it
                 // was there to want them for
-                if self.guest_pushes.remove(&request_id) {
+                if self.guest_pushes.remove(&request_id).is_some() {
                     return Ok(());
                 }
                 let kept = response.keys();
-                let uid = self.pushed.remove(&request_id);
+                if let Some(uid) = self.pushed.remove(&request_id) {
+                    let local = self.local(uid)?;
+                    self.notice_backrefs(peer, &kept, &local);
+                }
+                // Whatever noting what was kept comes to
+                let settled = self.settled(request_id);
                 let handed = self.trims.iter().find(|(_, (_, trim))| trim.pushed(request_id)).map(|(&id, _)| id);
                 if let Some((_, trim)) = handed.and_then(|id| self.trims.get_mut(&id)) {
                     trim.kept(request_id, peer, &response);
@@ -2620,17 +2705,20 @@ impl Node {
                 } else {
                     response.sight(&self.catalog, &self.sightings, &peer)?;
                 }
-                if let Some(uid) = uid {
-                    let local = self.local(uid)?;
-                    self.notice_backrefs(peer, &kept, &local);
-                }
+                settled?;
                 if let Some(id) = handed {
                     self.drive_trim(id)?;
                 }
             },
             request_response::Event::OutboundFailure { request_id, .. } => {
                 self.pushed.remove(&request_id);
-                self.guest_pushes.remove(&request_id);
+                // What it was of is noticed again
+                if let Some((peer, uid, settles)) = self.settling.remove(&request_id) {
+                    self.unsettle(peer, uid, settles);
+                }
+                if let Some(to) = self.guest_pushes.remove(&request_id) {
+                    self.guests_noticed.remove(&to);
+                }
                 let handed = self.trims.iter().find(|(_, (_, trim))| trim.pushed(request_id)).map(|(&id, _)| id);
                 if let Some((_, trim)) = handed.and_then(|id| self.trims.get_mut(&id)) {
                     trim.push_failed(request_id);

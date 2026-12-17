@@ -169,4 +169,8 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - **Left open:** a day of QUIC without drops; 0.11.3 and 0.12.0 seen live;
   the first wave of collection.
 - Signing mixed signs again: dropped, "Yeah let's stop that" ([[mixed-signs-stay]]).
+- 0.12.1: a tag whose push was lost after the member asked for it is noticed
+  again; its cursor had moved on. The same for what's noticed after a copy, and
+  for guests; and a database busy as an answer came no longer stops a member
+  being noticed at all.
 - 20:00: all four on 0.12.0, each one's scan reporting 0 lost.

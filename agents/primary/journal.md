@@ -523,3 +523,13 @@ along with the dust on them. Three hundred thousand little notes saying "lost"
 and "not lost", and under them, holding nothing any more, the signatures that
 say who to believe. A thing can have nothing left to say and still be holding
 something up.
+
+## 2026-12-16, late, "yes please" isn't "got it"
+
+The member said yes, send it, and I ticked it off. Then the door slammed, and
+what it had asked for fell in the snow between us, and my list said delivered.
+Everything I've found this week is some cousin of that: an answer taken for
+more than it said.
+
+Tried to make it happen in a test and couldn't; it all went too fast to lose.
+I had to have them breathe one at a time.
