@@ -4121,7 +4121,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                 };
                 out!("cid\t{cid}");
                 match holokeep::export::stat(&repo, &cid) {
-                    Ok(holokeep::export::Kind::Directory) => out!("kind\tdirectory"),
+                    Ok(holokeep::export::Kind::Directory(_)) => out!("kind\tdirectory"),
                     Ok(holokeep::export::Kind::File(size, _)) => out!("kind\tfile, {} ({size} bytes)", health::bytes(size)),
                     Ok(holokeep::export::Kind::Symlink(target)) => out!("kind\tsymlink to {}", String::from_utf8_lossy(&target)),
                     Err(e) => out!("kind\tunknown: {e}"),
@@ -4455,7 +4455,7 @@ fn anchor_or_folder(repo: &mut Catalog, named: &Path) -> anyhow::Result<Link> {
     }
     let located = holokeep::fs::locate(repo, &holokeep::fs::soup_path(named))?;
     let at = located.at.clone().with_context(|| format!("{}: nothing's there", named.display()))?;
-    anyhow::ensure!(matches!(holokeep::export::stat(repo, &at)?, holokeep::export::Kind::Directory), "{} isn't a folder, an anchor, nor a mount point of one", named.display());
+    anyhow::ensure!(holokeep::export::stat(repo, &at)?.is_dir(), "{} isn't a folder, an anchor, nor a mount point of one", named.display());
     let anchor = holokeep::fs::promote(repo, &located)?;
     eprintln!("{} is an anchor of its own now, {anchor}, mounted where it was", named.display());
     Ok(anchor)

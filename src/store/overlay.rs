@@ -16,7 +16,7 @@
 //! them, from their entries, so the anchor's what importing the whole tree
 //! as it now is would make.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -103,6 +103,21 @@ pub type AnchorState = ((i64, u64), Option<Link>, std::rc::Rc<Marks>);
 /// a block, with the size a link to it says, if that's known.
 pub type Base = Option<(Link, Option<u64>)>;
 
+/// The mtime a directory's committed with: when its entries last changed.
+///
+/// If they're other than it had (`was`, and the mtime it said), that's its
+/// work directory's, or now where it has none; else it's what it was, since
+/// what comes and goes, or the rules skip, moves the work directory's too
+/// and isn't worth a version of its own. Only an earlier one than it had
+/// is taken then, as that must have been set, as copying a tree with its
+/// times does last.
+fn dir_time(was: Option<(&BTreeSet<Vec<u8>>, Meta)>, now: &BTreeSet<Vec<u8>>, work: Option<Meta>) -> Meta {
+    match was {
+        Some((names, meta)) if names == now => work.filter(|work| work.mtime < meta.mtime).unwrap_or(meta),
+        _ => work.unwrap_or_else(Meta::now),
+    }
+}
+
 /// What the anchor had at a path, after marks: walking down from the
 /// anchor's value, a mark starting over at the block it names or saying
 /// there's nothing there.
@@ -131,7 +146,7 @@ fn is_dir(src: &impl Fetch, cid: &Link) -> io::Result<bool> {
     if cid.codec() == RAW_CODEC {
         return Ok(false);
     }
-    Ok(export::stat(src, cid)? == export::Kind::Directory)
+    Ok(export::stat(src, cid)?.is_dir())
 }
 
 /// The entries of what the anchor had at a directory, after marks, as
@@ -623,10 +638,21 @@ impl Catalog {
     /// keep whole, and gone from the work directory; a symlink gone, and an
     /// empty directory. The mount shows them from the anchor's value then,
     /// so the work directory holds only what's yet to be committed, and
-    /// what the rules skip. Says whether it was folded.
+    /// what the rules skip. Says whether it was folded. The directory it's
+    /// in is still shown as last changed when it was.
     pub fn fold(&mut self, mount: &Mount, value: &Link, rel: &Path) -> Result<bool> {
         let path = mount.path.join(rel);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let over = path.parent().and_then(|dir| Some((dir, fs::symlink_metadata(dir).ok()?.modified().ok()?)));
+        let folded = self.folded(mount, value, rel, &path)?;
+        if folded && let Some((dir, at)) = over {
+            fs::File::open(dir)?.set_times(fs::FileTimes::new().set_modified(at))?;
+        }
+        Ok(folded)
+    }
+
+    /// As `fold`, of what's at `path`.
+    fn folded(&mut self, mount: &Mount, value: &Link, rel: &Path, path: &Path) -> Result<bool> {
+        let Ok(meta) = fs::symlink_metadata(path) else {
             return Ok(false);
         };
         let base = resolve(&*self, Some(value.clone()), rel, &Marks::new())?;
@@ -636,18 +662,18 @@ impl Catalog {
             // as it'd be imported, with its mode and mtime
             let importer = mount.importer();
             let same = match &base {
-                Some((cid, Some(_))) => match self.unchanged_in_place(&path, &meta, &base, importer.preserve)? {
+                Some((cid, Some(_))) => match self.unchanged_in_place(path, &meta, &base, importer.preserve)? {
                     Some(link) => Link::from(link.cid) == *cid,
-                    None => meta.len() <= FOLD_READ && importer.add_path(&path, &mut crate::dag::NullSink, &mut |_, _| {})?.is_some_and(|link| Link::from(link.cid) == *cid),
+                    None => meta.len() <= FOLD_READ && importer.add_path(path, &mut crate::dag::NullSink, &mut |_, _| {})?.is_some_and(|link| Link::from(link.cid) == *cid),
                 },
                 _ => false,
             };
             if !same {
                 return Ok(false);
             }
-            self.preserve_in_place(&path, true)?;
+            self.preserve_in_place(path, true)?;
             // Moved into the shards, or copied out and still here
-            match fs::remove_file(&path) {
+            match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                 _ => return Ok(true),
             }
@@ -656,14 +682,14 @@ impl Catalog {
             return Ok(false);
         };
         let same = if meta.is_symlink() {
-            export::stat(&*self, &cid)? == export::Kind::Symlink(fs::read_link(&path)?.as_os_str().as_bytes().to_vec())
+            export::stat(&*self, &cid)? == export::Kind::Symlink(fs::read_link(path)?.as_os_str().as_bytes().to_vec())
         } else {
-            meta.is_dir() && is_dir(&*self, &cid)? && fs::read_dir(&path)?.next().is_none()
+            meta.is_dir() && is_dir(&*self, &cid)? && fs::read_dir(path)?.next().is_none()
         };
         if !same {
             return Ok(false);
         }
-        if meta.is_dir() { fs::remove_dir(&path)? } else { fs::remove_file(&path)? }
+        if meta.is_dir() { fs::remove_dir(path)? } else { fs::remove_file(path)? }
         Ok(true)
     }
 
@@ -812,13 +838,18 @@ impl Catalog {
                 // A directory, of what's in the work directory over what
                 // the anchor had, less what's gone
                 let mut entries: BTreeMap<Vec<u8>, Base> = BTreeMap::new();
-                if let Some((dir, _)) = &base
-                    && is_dir(&*self, dir)?
-                {
-                    for entry in export::list(&*self, dir)? {
-                        entries.insert(entry.name, Some((entry.cid, entry.size)));
-                    }
-                }
+                let was = match &base {
+                    Some((dir, _)) if dir.codec() != RAW_CODEC => match export::stat(&*self, dir)? {
+                        export::Kind::Directory(meta) => {
+                            for entry in export::list(&*self, dir)? {
+                                entries.insert(entry.name, Some((entry.cid, entry.size)));
+                            }
+                            Some((entries.keys().cloned().collect::<BTreeSet<_>>(), Meta { mode: None, ..meta }))
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 for (path, _) in marks.range(rel.to_path_buf()..).take_while(|(path, _)| path.starts_with(rel)) {
                     if path.parent() == Some(rel) && path != rel
                         && let Some(name) = path.file_name()
@@ -848,6 +879,7 @@ impl Catalog {
                     }
                 }
                 let mut dir = importer.directory.builder();
+                let mut names = BTreeSet::new();
                 for (name, base) in entries {
                     if !importer.hidden && name.starts_with(b".") {
                         continue;
@@ -866,9 +898,11 @@ impl Catalog {
                         }
                     }
                     if let Some(link) = self.overlay_node(importer, work, &child, base, marks, &ruled)? {
+                        names.insert(name.clone());
                         dir.add_link(name, link, &mut InPlace::new(self))?;
                     }
                 }
+                dir.set_meta(dir_time(was.as_ref().map(|(names, meta)| (names, *meta)), &names, meta.as_ref().map(Meta::of_dir)));
                 Ok(Some(dir.finalize(&mut InPlace::new(self))?))
             },
         }
@@ -895,7 +929,7 @@ mod tests {
         fs::write(path, data).expect("write");
     }
 
-    /// Every file under a directory given the same mtime, so trees written
+    /// A directory and all under it given the same mtime, so trees written
     /// at different times import alike, now that mtimes are kept.
     fn stamp(dir: &Path) {
         let at = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(1_700_000_000)).expect("time");
@@ -904,7 +938,7 @@ mod tests {
         }
     }
 
-    /// Each file under `to` given the mtime its namesake under `from` has.
+    /// `to` and all under it given the mtimes their namesakes by `from` have.
     fn times_as(from: &Path, to: &Path) {
         for entry in walkdir(to) {
             let at = fs::metadata(from.join(entry.strip_prefix(to).expect("under"))).expect("meta").modified().expect("mtime");
@@ -912,14 +946,14 @@ mod tests {
         }
     }
 
-    /// The files under a directory.
+    /// A directory and all the files and directories under it.
     fn walkdir(dir: &Path) -> Vec<PathBuf> {
-        let mut files = Vec::new();
+        let mut paths = vec![dir.to_path_buf()];
         for entry in fs::read_dir(dir).expect("list").flatten() {
             let path = entry.path();
-            if path.is_dir() { files.extend(walkdir(&path)) } else { files.push(path) }
+            if path.is_dir() { paths.extend(walkdir(&path)) } else { paths.push(path) }
         }
-        files
+        paths
     }
 
     /// The names at the top of a directory, sorted.

@@ -565,3 +565,12 @@ I timed the word and not the saying of it. Eight bytes each, sixty microseconds,
 lovely; and at the far end a slow old disk was writing a line in the ledger for
 every one, five hundred at a time, whenever anyone swept the floor. A cheap
 question can have a dear answer, and it's the other one who pays.
+
+## 2026-12-17, noon, what time a folder has
+
+Every folder in the soup claimed to have been changed at 11:17:08. All of them,
+to the nanosecond: the moment the mount woke up and looked around.
+
+A folder changes when a name comes or goes, not when you open a drawer in it and
+put everything back. The fiddly part was the second half: copying a file out to
+be written to disturbs the dust, so I smooth it over after.

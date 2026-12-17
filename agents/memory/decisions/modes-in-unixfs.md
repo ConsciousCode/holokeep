@@ -31,3 +31,17 @@ work file always keeps the owner's read and write: 0400 is kept as 0600.
 The structure tables had to take the metadata: `file_root`, keeping a
 file whole, finds roots only in `unixfs_nodes`, and nodes declined there
 were kept as raw blocks (their links still in `refs`).
+
+**Directories' mtimes** (0.12.6, 2026-12-17) go the same way. Every directory had
+shown when the mount started, whatever was done in it, which the user noticed
+("modifying directories doesn't seem to update their mtimes, I think that would
+help with programs like Obsidian"). The time is on the directory's root:
+
+- It moves when the names in it change. That gives the directory a new block
+  anyway, so saying when costs none.
+- A temporary file that comes and goes moves what's shown and commits nothing,
+  or every editor's save would be a version. So a `touch` forwards alone isn't
+  committed either; one backwards is, as `cp -a` and `rsync -a` do last.
+- Merging takes the latest any side gave it, so it's never in conflict.
+- Copying a file into the work directory puts back the times of the directories
+  over it, since opening a file changes nothing in them.

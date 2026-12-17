@@ -195,3 +195,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   measured the lookup (60 µs) and not the answer.
 - A mutation was left in the source, its test looping for ever and the script
   killed before it could put it back. Caught by looking; the loop's bounded now.
+- 2026-12-17: the user ran `hk-update` (0.12.5 everywhere) and bubby's adverts
+  stopped holding it. They asked for folders' mtimes to move: 0.12.6, kept on each
+  folder's root as files' are ([[modes-in-unixfs]]). I chose that over noting
+  times beside the soup, as it then holds on every machine.

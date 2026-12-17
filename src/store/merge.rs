@@ -31,6 +31,7 @@ use crate::cid::CidRef;
 use crate::dag::{BlockSink, DagLink, DirLayoutBuilder as _, DirLayoutStrategy as _};
 use crate::export::{self, Kind};
 use crate::model::Link;
+use crate::unixfs::Meta;
 
 use super::{Catalog, Result, SetOf};
 
@@ -430,7 +431,7 @@ impl Catalog {
     }
 
     fn is_dir(&self, cid: &Link) -> io::Result<bool> {
-        Ok(matches!(export::stat(self, cid)?, Kind::Directory))
+        Ok(export::stat(self, cid)?.is_dir())
     }
 
     fn entries(&self, dir: Option<&Link>) -> io::Result<Listing> {
@@ -438,6 +439,14 @@ impl Catalog {
             return Ok(BTreeMap::new());
         };
         Ok(export::list(self, dir)?.into_iter().map(|entry| (entry.name, (entry.cid, entry.size))).collect())
+    }
+
+    /// The mtime a directory says, if it's one and says any.
+    fn time_of(&self, dir: Option<&Link>) -> io::Result<Meta> {
+        Ok(match dir.map(|dir| export::stat(self, dir)).transpose()? {
+            Some(Kind::Directory(meta)) => meta,
+            _ => Meta::default(),
+        })
     }
 
     /// A directory's entries, listed once: none where it's not a directory.
@@ -592,7 +601,13 @@ impl Catalog {
             merged.insert(name.clone(), link_of(&(latest.cid.clone(), latest.size)));
             conflicts.insert(here, versions);
         }
-        self.build(merged)
+        // The latest time any side gave it, or what it was if none did
+        let was = self.time_of(was_dir)?;
+        let mut time = None;
+        for head in heads {
+            time = time.max(self.time_of(Some(&head.value))?.mtime.filter(|time| Some(*time) != was.mtime));
+        }
+        self.build(merged, Meta { mode: None, mtime: time.or(was.mtime) })
     }
 
     /// The versions of a name that survive a merge, oldest first: each
@@ -648,13 +663,15 @@ impl Catalog {
         }
     }
 
-    /// A directory of these entries, as the importer builds them.
-    fn build(&self, entries: BTreeMap<Vec<u8>, DagLink>) -> io::Result<DagLink> {
+    /// A directory of these entries, as the importer builds them, of this
+    /// mtime.
+    fn build(&self, entries: BTreeMap<Vec<u8>, DagLink>, meta: Meta) -> io::Result<DagLink> {
         let mut dir = crate::import::Importer::default().directory.builder();
         let mut sink = Putting(self);
         for (name, link) in entries {
             dir.add_link(name, link, &mut sink)?;
         }
+        dir.set_meta(meta);
         dir.finalize(&mut sink)
     }
 
@@ -687,7 +704,7 @@ impl Catalog {
             let within = listed.get(&name).map(|(cid, _)| cid.clone()).filter(|cid| self.is_dir(cid).unwrap_or(false));
             entries.insert(name, self.edit_dir(within.as_ref(), &changes, depth.saturating_add(1))?);
         }
-        self.build(entries)
+        self.build(entries, self.time_of(dir)?)
     }
 
     /// What's at a path of a tree, if anything.

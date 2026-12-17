@@ -157,7 +157,7 @@ ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.m
   or without its 0s, so `name@@/1` still works once there are ten. The entries are the
   versions `hk fs log` lists that had something there.
 - `ls -l name@@/` shows when each was made, in local time: a file's version keeps its
-  own mtime if it has one, and otherwise, like a directory's version, is shown with the
+  own mtime if it has one, and otherwise, like a directory's version that says none, is shown with the
   time its set was made. Every version's ctime is the time its set was made, so
   `ls -lc name@@/` lists when each was saved. (Before 0.8.23 a file version with no
   mtime of its own showed the time the mount started.)
@@ -225,6 +225,13 @@ the soup).
   read and write a file in the work directory, since the mount must, so a mode that
   takes that away (0400, say) is kept as 0600. Only permission bits are kept, never
   setuid, setgid or sticky. A directory's mode, a symlink's, and owners aren't kept.
+- **Directories' mtimes** (since 0.12.6). A directory's mtime is when something in it was last made,
+  removed or renamed, or when it was set with `touch`. Writing to a file in it doesn't
+  move it, nor does opening one to write, though that copies the file into the work
+  directory. The time shown is the work directory's, if it has one for that path, and
+  otherwise the one the directory's block says, so it's the same on every machine once
+  it's committed. A directory that has never changed since 0.12.6 says none, and shows
+  the mount's start time. (Before, every directory did, whatever was done in it.)
 - **Removals** are recorded as **marks** on paths. Each mark that takes away something
   the anchor had is logged with the process that asked for it, by name and pid
   (`<anchor>: <path> marked gone, as <name> (pid <pid>) asked`). Anything the anchor had that it no
@@ -269,7 +276,11 @@ the soup).
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new
   value is what `hk add` would produce from the tree as it is now (including hidden
-  files), but with each file's mode and mtime. A burst of changes, such as an editor saving, produces one set. A file
+  files), but with each file's mode and mtime, and each directory's mtime. A directory's
+  block is given a new mtime only when the names in it are other than they were, or when it's
+  been set to an earlier one, as `cp -a` and `rsync -a` do once they've copied everything. So a temporary file that comes
+  and goes moves the time shown here, but doesn't make a new version, and nor does
+  `touch` alone. A burst of changes, such as an editor saving, produces one set. A file
   that hasn't changed since it was last committed isn't read again. Its fingerprint
   (size, mtime, inode) still matches the one taken when it was imported, and the
   ranges recorded for it then are, in order, the leaves of what the anchor has at

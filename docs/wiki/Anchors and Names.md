@@ -246,7 +246,7 @@ The merge then applies these rules:
 - if every side that changed a name made the same change, there's no
   conflict;
 - a directory changed on more than one side is merged in turn, by the same
-  rules;
+  rules, and its mtime is the latest that any side gave it;
 - anything else changed in different ways is a **conflict**;
 - when one side changes something and another removes it, the change wins.
 

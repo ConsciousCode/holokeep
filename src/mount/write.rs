@@ -23,9 +23,6 @@ use crate::store::{Catalog, Mount};
 
 use super::{At, Inode, Inodes, Soup, errno, store_errno, to_anchor};
 
-/// An empty UnixFS directory, as dag-pb.
-const EMPTY_DIR: &[u8] = &[0x0a, 0x02, 0x08, 0x01];
-
 /// How long an anchor's left quiet, nothing of it open to write, before
 /// what's been written is committed: long enough for an editor's save,
 /// which writes, renames and removes in a burst, to be one.
@@ -1008,6 +1005,22 @@ const fn work_mode(mode: u32) -> u32 {
     mode & 0o777 | 0o600
 }
 
+/// Give a directory of a work directory an mtime.
+fn set_time(path: &Path, at: SystemTime) -> Result<(), Errno> {
+    File::open(path).and_then(|dir| dir.set_times(fs::FileTimes::new().set_modified(at))).map_err(|e| io_errno(&e))
+}
+
+/// The directory of a work directory something's in, and when it was last
+/// changed, before what's done there (see `Soup::over`).
+struct Over(Option<(PathBuf, SystemTime)>);
+
+impl Over {
+    /// Say it's as it was, as what's been done there changed nothing.
+    fn restore(self) -> Result<(), Errno> {
+        self.0.map_or(Ok(()), |(path, at)| set_time(&path, at))
+    }
+}
+
 fn io_errno(e: &io::Error) -> Errno {
     match e.kind() {
         io::ErrorKind::AlreadyExists => Errno::EEXIST,
@@ -1103,6 +1116,57 @@ impl Soup {
         Ok(dir)
     }
 
+    /// When a directory of an anchor was last changed, as it's shown, if
+    /// there's one there.
+    fn changed_at(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Option<SystemTime> {
+        match self.kind_at(catalog, anchor, rel, self.at(catalog, anchor, rel).ok()?).ok()? {
+            Kind::Directory(meta) => Some(meta.time().unwrap_or(self.at)),
+            _ => None,
+        }
+    }
+
+    /// A directory of an anchor in its work directory, made there if it's
+    /// only what the anchor had, with those over it: each still shown as
+    /// last changed when it was, as this changes nothing in them.
+    fn dirs(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<PathBuf, Errno> {
+        let path = self.work_path(anchor, rel).ok_or(Errno::EROFS)?;
+        if fs::symlink_metadata(&path).is_ok() {
+            return Ok(path);
+        }
+        let at = self.changed_at(catalog, anchor, rel);
+        let over = self.over(catalog, anchor, rel)?;
+        match fs::create_dir(&path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(io_errno(&e)),
+            _ => {},
+        }
+        if let Some(at) = at {
+            set_time(&path, at)?;
+        }
+        over.restore()?;
+        Ok(path)
+    }
+
+    /// Make sure the directories over a path of an anchor are in its work
+    /// directory (see [`Self::dirs`]), and say when the one it's in was
+    /// last changed, to put that back if what's done there changes nothing
+    /// anyone sees.
+    fn over(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<Over, Errno> {
+        let Some(parent) = rel.parent() else {
+            // The anchor itself, in the directory of them all
+            Self::parents(&self.work_path(anchor, rel).ok_or(Errno::EROFS)?)?;
+            return Ok(Over(None));
+        };
+        let path = self.dirs(catalog, anchor, parent)?;
+        let at = fs::symlink_metadata(&path).and_then(|meta| meta.modified()).map_err(|e| io_errno(&e))?;
+        Ok(Over(Some((path, at))))
+    }
+
+    /// Note the directory a path of an anchor is in as changed now, as by
+    /// what's only said by marks, which its work directory doesn't see.
+    fn stirred(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<(), Errno> {
+        rel.parent().map_or(Ok(()), |parent| set_time(&self.dirs(catalog, anchor, parent)?, SystemTime::now()))
+    }
+
     /// Make sure the directories over a path of a work directory are
     /// there.
     fn parents(path: &Path) -> Result<(), Errno> {
@@ -1117,6 +1181,17 @@ impl Soup {
     fn materialize(&self, catalog: &Catalog, anchor: &Link, rel: &Path, truncate: bool) -> Result<PathBuf, Errno> {
         self.prepare(catalog, anchor)?;
         let path = self.work_path(anchor, rel).ok_or(Errno::EROFS)?;
+        if !truncate && fs::symlink_metadata(&path).is_ok() {
+            return Ok(path);
+        }
+        let over = self.over(catalog, anchor, rel)?;
+        let made = self.copied_up(catalog, anchor, rel, truncate, path);
+        over.restore()?;
+        made
+    }
+
+    /// As `materialize`, once the directories over it are there.
+    fn copied_up(&self, catalog: &Catalog, anchor: &Link, rel: &Path, truncate: bool, path: PathBuf) -> Result<PathBuf, Errno> {
         if fs::symlink_metadata(&path).is_ok() {
             if truncate {
                 // What was there may be kept whole, moved away, so it's
@@ -1132,10 +1207,9 @@ impl Soup {
         let (cid, _) = Self::base_at(catalog, anchor, rel)?.ok_or(Errno::ENOENT)?;
         let (size, meta) = match export::stat(catalog, &cid).map_err(|e| errno(&e))? {
             Kind::File(size, meta) => (if truncate { 0 } else { size }, meta),
-            Kind::Directory => return Err(Errno::EISDIR),
+            Kind::Directory(_) => return Err(Errno::EISDIR),
             Kind::Symlink(_) => return Err(Errno::EINVAL),
         };
-        Self::parents(&path)?;
         // As big as it is, its chunks copied as they're read and written,
         // and the rest in the background; or copied now, if it's no more
         // than one, which needs nothing written of it to the database, and
@@ -1161,7 +1235,8 @@ impl Soup {
 
     /// Set a file's mode or mtime, as `chmod` and `touch` do: in the work
     /// directory, copied there first if it's only what the anchor had. A
-    /// directory's or symlink's aren't kept, nor what's not an anchor's. An mtime's set once the file's
+    /// directory's mtime is set likewise, but not its mode, nor anything of
+    /// a symlink, nor what's not an anchor's. A file's mtime is set once the file's
     /// all there, so filling it in doesn't move it, and once what it was
     /// committed as is kept, since the mtime is part of what says a file
     /// imported in place is unchanged.
@@ -1180,7 +1255,16 @@ impl Soup {
             match self.at(&catalog, &anchor, &rel)? {
                 Some(At::Work(meta)) if meta.is_file() => {},
                 Some(At::Base(cid, _)) if matches!(export::stat(&*catalog, &cid).map_err(|e| errno(&e))?, Kind::File(..)) => {},
-                Some(_) => return Ok(()),
+                Some(at) => {
+                    if let Some(time) = mtime
+                        && self.kind_at(&catalog, &anchor, &rel, Some(at))?.is_dir()
+                    {
+                        self.prepare(&catalog, &anchor)?;
+                        set_time(&self.dirs(&catalog, &anchor, &rel)?, time)?;
+                        self.committer.touched(&anchor);
+                    }
+                    return Ok(());
+                },
                 None => return Err(Errno::ENOENT),
             }
             if mtime.is_some() {
@@ -1572,7 +1656,7 @@ impl Soup {
         self.prepare(&catalog, &anchor)?;
         self.keep_committed(&catalog, &anchor, &rel, true)?;
         let path = self.work_path(&anchor, &rel).ok_or(Errno::EROFS)?;
-        Self::parents(&path)?;
+        self.over(&catalog, &anchor, &rel)?;
         let new = fs::symlink_metadata(&path).is_err();
         let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).map_err(|e| io_errno(&e))?;
         if new {
@@ -1605,7 +1689,7 @@ impl Soup {
             return self.anchor_at(parent, name, settings.copies);
         }
         self.prepare(&catalog, &anchor)?;
-        fs::create_dir_all(self.work_path(&anchor, &rel.join(name)).ok_or(Errno::EROFS)?).map_err(|e| io_errno(&e))?;
+        fs::create_dir_all(self.dirs(&catalog, &anchor, &rel)?.join(name)).map_err(|e| io_errno(&e))?;
         drop(catalog);
         self.committer.touched(&anchor);
         self.resolve(parent, name)
@@ -1623,10 +1707,7 @@ impl Soup {
         if self.at(&catalog, &at, &rel.join(name))?.is_some() {
             return Err(Errno::EEXIST);
         }
-        let empty: crate::block::Block = crate::block::Block::hash(
-            crate::cid::Cidv1Spec::new(crate::cid::DAG_PB_CODEC, crate::multihash::MultihashFunc::Sha2_256),
-            EMPTY_DIR.into(),
-        );
+        let empty = crate::unixfs::node_block(&[], &crate::unixfs::Data::directory().with_meta(crate::unixfs::Meta::now()));
         catalog.put_block(&empty, CidVersion::V1).map_err(store_errno)?;
         let anchor = catalog.new_anchor().map_err(store_errno)?;
         catalog.set_anchor(&anchor, &empty.cid().clone().into()).map_err(store_errno)?;
@@ -1644,8 +1725,7 @@ impl Soup {
         let (anchor, rel) = self.overlay_of(parent)?;
         let catalog = self.catalog()?;
         self.prepare(&catalog, &anchor)?;
-        let path = self.work_path(&anchor, &rel.join(name)).ok_or(Errno::EROFS)?;
-        Self::parents(&path)?;
+        let path = self.dirs(&catalog, &anchor, &rel)?.join(name);
         std::os::unix::fs::symlink(self.stored(&catalog, target)?, path).map_err(|e| io_errno(&e))?;
         drop(catalog);
         self.committer.touched(&anchor);
@@ -1673,7 +1753,7 @@ impl Soup {
         if self.at(&catalog, &other, &to)?.is_some() {
             return Err(Errno::EEXIST);
         }
-        if self.kind(&catalog, &Inode::Path(anchor.clone(), from.clone(), None))? == Kind::Directory {
+        if self.kind(&catalog, &Inode::Path(anchor.clone(), from.clone(), None))?.is_dir() {
             return Err(Errno::EPERM);
         }
         // A file anchor is linked as itself: a mount point, showing
@@ -1688,6 +1768,7 @@ impl Soup {
         self.keep_committed(&catalog, &other, &to, true)?;
         catalog.clear_overlay_marks(&other, &to).map_err(store_errno)?;
         self.graft(&catalog, (&anchor, &from), (&other, &to), false)?;
+        self.stirred(&catalog, &other, &to)?;
         drop(catalog);
         self.committer.touched(&other);
         self.resolve_kept(new_parent, new_name)
@@ -1713,7 +1794,7 @@ impl Soup {
                 {
                     return catalog.set_overlay_mark(other, to, &Some((cid, tsize.unwrap_or_default()))).map_err(store_errno);
                 }
-                Self::parents(&work_to)?;
+                self.over(catalog, other, to)?;
                 if !meta.file_type().is_symlink() {
                     self.filler.fill(catalog, anchor, from, 0, usize::try_from(meta.len()).unwrap_or(usize::MAX), None).map_err(|e| io_errno(&e))?;
                 }
@@ -1729,12 +1810,14 @@ impl Soup {
                 }
             },
             _ => {
+                let at = self.changed_at(catalog, anchor, from);
+                self.over(catalog, other, to)?;
                 fs::create_dir_all(&work_to).map_err(|e| io_errno(&e))?;
                 for (name, _) in self.overlay_entries(catalog, anchor, from, &None)? {
                     let name = OsStr::from_bytes(&name);
                     self.graft(catalog, (anchor, &from.join(name)), (other, &to.join(name)), moving)?;
                 }
-                Ok(())
+                at.map_or(Ok(()), |at| set_time(&work_to, at))
             },
         }
     }
@@ -1774,6 +1857,7 @@ impl Soup {
         }
         self.prepare(&catalog, &anchor)?;
         Self::gone(&catalog, &anchor, &rel)?;
+        self.stirred(&catalog, &anchor, &rel)?;
         drop(catalog);
         self.committer.touched(&anchor);
         Ok(())
@@ -1790,7 +1874,7 @@ impl Soup {
                 drop(catalog);
                 return self.unlink(parent, name);
             },
-            Kind::Directory => {},
+            Kind::Directory(_) => {},
             _ => return Err(Errno::ENOTDIR),
         }
         if !self.overlay_entries(&catalog, &anchor, &rel, &None)?.is_empty() {
@@ -1803,6 +1887,7 @@ impl Soup {
         }
         self.prepare(&catalog, &anchor)?;
         Self::gone(&catalog, &anchor, &rel)?;
+        self.stirred(&catalog, &anchor, &rel)?;
         drop(catalog);
         self.committer.touched(&anchor);
         Ok(())
@@ -1837,7 +1922,7 @@ impl Soup {
                 return Err(Errno::ENOTEMPTY);
             }
             let replaced = self.kind(&catalog, &Inode::Path(anchor.clone(), to.clone(), None))?;
-            match (source == Kind::Directory, replaced == Kind::Directory) {
+            match (source.is_dir(), replaced.is_dir()) {
                 (false, true) => return Err(Errno::EISDIR),
                 (true, false) => return Err(Errno::ENOTDIR),
                 (true, true) if !self.overlay_entries(&catalog, &anchor, &to, &None)?.is_empty() => return Err(Errno::ENOTEMPTY),
@@ -1876,7 +1961,7 @@ impl Soup {
             inodes.via_moved(&(parent, name.as_bytes().to_vec()), &(new_parent, new_name.as_bytes().to_vec()));
         };
         if fs::symlink_metadata(&work_from).is_ok() {
-            Self::parents(&work_to)?;
+            self.over(&catalog, &anchor, &to)?;
             self.moving(&catalog, &anchor, &from, Some(&to), || {
                 let mut inodes = self.inodes();
                 fs::rename(&work_from, &work_to)?;
@@ -1903,6 +1988,8 @@ impl Soup {
                 Ok(())
             })?;
         }
+        self.stirred(&catalog, &anchor, &from)?;
+        self.stirred(&catalog, &anchor, &to)?;
         drop(catalog);
         self.committer.touched(&anchor);
         Ok(())
@@ -1927,7 +2014,7 @@ impl Soup {
         {
             return Err(Errno::EINVAL);
         }
-        let directory = source == Kind::Directory || self.mount_point_at(&catalog, anchor, from)?;
+        let directory = source.is_dir() || self.mount_point_at(&catalog, anchor, from)?;
         // What it replaces must be what it could: an empty directory for a
         // directory, else a file or symlink
         if self.at(&catalog, other, to)?.is_some() {
@@ -1935,8 +2022,8 @@ impl Soup {
                 return Err(Errno::EEXIST);
             }
             let replaced = self.kind_kept(&catalog, &Inode::Path(other.clone(), to.to_path_buf(), None))?;
-            match (directory, replaced == Kind::Directory || self.mount_point_at(&catalog, other, to)?) {
-                (true, true) if replaced == Kind::Directory && self.overlay_entries(&catalog, other, to, &None)?.is_empty() => self.rmdir(new_parent, new_name)?,
+            match (directory, replaced.is_dir() || self.mount_point_at(&catalog, other, to)?) {
+                (true, true) if replaced.is_dir() && self.overlay_entries(&catalog, other, to, &None)?.is_empty() => self.rmdir(new_parent, new_name)?,
                 (true, true) => return Err(Errno::ENOTEMPTY),
                 (true, false) => return Err(Errno::ENOTDIR),
                 (false, true) => return Err(Errno::EISDIR),
@@ -1947,6 +2034,7 @@ impl Soup {
         self.keep_committed(&catalog, other, to, true)?;
         catalog.clear_overlay_marks(other, to).map_err(store_errno)?;
         self.graft(&catalog, (anchor, from), (other, to), true)?;
+        self.stirred(&catalog, other, to)?;
         self.prepare(&catalog, anchor)?;
         self.keep_committed(&catalog, anchor, from, true)?;
         let work_from = self.work_path(anchor, from).ok_or(Errno::EROFS)?;
@@ -1956,6 +2044,7 @@ impl Soup {
             Err(_) => Ok(()),
         })?;
         Self::gone(&catalog, anchor, from)?;
+        self.stirred(&catalog, anchor, from)?;
         drop(catalog);
         let mut inodes = self.inodes();
         inodes.renamed(anchor, from, (other, to));
@@ -1976,7 +2065,7 @@ impl Soup {
         // What's there, and no symlink, has no mount point over it, as
         // nothing's reached through one in its anchor: so most paths are
         // looked up once
-        if matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None)), Ok(Kind::File(..) | Kind::Directory)) {
+        if matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None)), Ok(Kind::File(..) | Kind::Directory(_))) {
             return Ok(None);
         }
         let mut prefix = PathBuf::new();
@@ -2029,7 +2118,7 @@ impl Soup {
             return Err(Errno::EEXIST);
         }
         if let Some(Inode::Path(anchor, rel, _)) = replaced.map(|ino| self.inode(ino)).transpose()? {
-            if self.kind(&*self.catalog()?, &Inode::Path(anchor.clone(), rel.clone(), None))? == Kind::Directory {
+            if self.kind(&*self.catalog()?, &Inode::Path(anchor.clone(), rel.clone(), None))?.is_dir() {
                 return Err(Errno::EISDIR);
             }
             let catalog = self.catalog()?;

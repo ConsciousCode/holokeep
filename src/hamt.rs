@@ -13,7 +13,7 @@ use std::io;
 
 use crate::dag::{BlockSink, DagLink};
 use crate::multihash::{MultihashDigest, MultihashFunc};
-use crate::unixfs::{self, Data, Link};
+use crate::unixfs::{self, Data, Link, Meta};
 
 /// Kubo's unixfs-v1-2025 profile: entries per HAMT node.
 pub const HAMT_FANOUT: u32 = 256;
@@ -43,8 +43,9 @@ impl Hamt {
         format!("{:X}", self.fanout.saturating_sub(1)).len()
     }
 
-    /// Build a sharded directory from its (name, link) entries.
-    pub fn build(self, entries: BTreeMap<Vec<u8>, DagLink>, sink: &mut impl BlockSink) -> io::Result<DagLink> {
+    /// Build a sharded directory from its (name, link) entries, its mtime
+    /// said on its root.
+    pub fn build(self, entries: BTreeMap<Vec<u8>, DagLink>, meta: Meta, sink: &mut impl BlockSink) -> io::Result<DagLink> {
         if !self.fanout.is_power_of_two() || !(2..=256).contains(&self.fanout) {
             return Err(io::Error::other(format!("unsupported HAMT fanout {}", self.fanout)));
         }
@@ -54,7 +55,7 @@ impl Hamt {
             let hash = name_hash(&name)?;
             root.insert(self, 0, Entry { hash, name, link })?;
         }
-        root.finalize(self, sink)
+        root.finalize(self, meta, sink)
     }
 }
 
@@ -102,7 +103,7 @@ impl Shard {
     }
 
     /// Emit this shard and everything below it, children first.
-    fn finalize(self, hamt: Hamt, sink: &mut impl BlockSink) -> io::Result<DagLink> {
+    fn finalize(self, hamt: Hamt, meta: Meta, sink: &mut impl BlockSink) -> io::Result<DagLink> {
         let pad = hamt.pad();
         let mut bitfield = [0u8; 32];
         let mut named: Vec<(Vec<u8>, DagLink)> = Vec::with_capacity(self.buckets.len());
@@ -117,7 +118,7 @@ impl Shard {
             let _ = write!(name, "{index:0pad$X}");
             let mut name = name.into_bytes();
             let link = match bucket {
-                Bucket::Shard(child) => child.finalize(hamt, sink)?,
+                Bucket::Shard(child) => child.finalize(hamt, Meta::default(), sink)?,
                 Bucket::Entry(entry) => {
                     name.extend_from_slice(&entry.name);
                     entry.link
@@ -135,7 +136,7 @@ impl Shard {
             .iter()
             .map(|(name, link)| Link { hash: &link.cid, name, tsize: link.tsize })
             .collect();
-        let data = Data::hamt_shard(bitfield, Hamt::HASH.into(), u64::from(hamt.fanout));
+        let data = Data::hamt_shard(bitfield, Hamt::HASH.into(), u64::from(hamt.fanout)).with_meta(meta);
         let block = unixfs::node_block(&links, &data);
         let child_tsize = named.iter().map(|(_, l)| l.tsize).sum();
         DagLink::emit(block, child_tsize, 0, sink)
@@ -181,7 +182,7 @@ mod tests {
     #[test]
     fn rejects_bad_fanout() {
         for fanout in [0, 1, 3, 12, 512] {
-            let built = Hamt { fanout }.build(BTreeMap::new(), &mut crate::dag::NullSink);
+            let built = Hamt { fanout }.build(BTreeMap::new(), Meta::default(), &mut crate::dag::NullSink);
             assert!(built.is_err(), "fanout {fanout}");
         }
     }

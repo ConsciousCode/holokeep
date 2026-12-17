@@ -25,7 +25,7 @@ These settings determine the resulting CIDs.
 In this table, the *chunker* is what splits a file into pieces, and the
 *leaves* are the blocks holding those pieces. A *HAMT* is a directory split
 across many blocks, used for very large directories. *Mode* and *mtime* are
-a file's permissions and modification time.
+a file's permissions and modification time; a directory here has only an mtime.
 
 **Modes and mtimes.** What the [[Mount|mount]] commits from a work directory
 keeps each file's mode (its permission bits, 0644 included) and mtime
@@ -37,6 +37,12 @@ CID isn't one `ipfs add` makes, though Kubo reads it. Changing only a mode or
 mtime (`chmod`, `touch`) makes a new root over the same leaves. `hk get`
 writes each file out with the mode and mtime its root has, if any: permission
 bits only, never setuid, setgid or sticky.
+
+Since 0.12.6 the mount also keeps each directory's mtime, written on the
+directory's root the same way (on the root shard alone, if it's a HAMT), and
+`hk get` writes it out once everything in the directory is there. An older
+build reads these directories as any other, but drops the mtime of one it
+commits a change to. When a directory's mtime moves is in [[Mount]].
 
 **Files.** A file that fits in one chunk is just its single raw leaf. A
 larger file is a tree of dag-pb nodes (dag-pb is the encoding UnixFS uses).

@@ -99,6 +99,21 @@ fn a_path_under_cid_or_tags_is_found_too_in_no_anchor_until_a_mount_point() {
     }
 }
 
+/// Every file under a directory, by path, as its CID: the tree but for
+/// when its directories last changed.
+fn tree(catalog: &Catalog, dir: &Link) -> Vec<(PathBuf, Link)> {
+    let mut files = Vec::new();
+    for entry in export::list(catalog, dir).expect("list") {
+        let name = PathBuf::from(String::from_utf8(entry.name).expect("name"));
+        if export::stat(catalog, &entry.cid).expect("stat").is_dir() {
+            files.extend(tree(catalog, &entry.cid).into_iter().map(|(path, cid)| (name.join(path), cid)));
+        } else {
+            files.push((name, entry.cid));
+        }
+    }
+    files
+}
+
 #[test]
 fn a_directory_is_unlinked_in_one_set_and_every_other_name_kept() {
     let scratch = Scratch::new("fs-remove");
@@ -112,8 +127,17 @@ fn a_directory_is_unlinked_in_one_set_and_every_other_name_kept() {
     // As if the tree were imported without them, dotfiles and all
     fs::remove_dir_all(files.join("School")).expect("rm");
     fs::remove_file(files.join("notes/b.md")).expect("rm");
-    assert_eq!(catalog.anchor_value(&vault).expect("value"), Some(add(&mut catalog, &files)));
+    let value = catalog.anchor_value(&vault).expect("value").expect("set");
+    let imported = add(&mut catalog, &files);
+    assert_eq!(tree(&catalog, &value), tree(&catalog, &imported));
     assert!(locate(&catalog, Path::new("/vault/School")).is_err());
+    // What something went from says when, and nothing else does
+    let at = |rel: &str| locate(&catalog, &Path::new("/vault").join(rel)).expect("locate").at.expect("there");
+    let says = |dir: &Link| match export::stat(&catalog, dir).expect("stat") {
+        export::Kind::Directory(meta) => meta.time().is_some(),
+        _ => false,
+    };
+    assert!(says(&value) && says(&at("notes")) && !says(&at(".obsidian")));
     assert!(locate(&catalog, Path::new("/vault/.obsidian/app.json")).is_ok());
 
     // Unlinking the mount point leaves the anchor as it was

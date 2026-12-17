@@ -425,6 +425,7 @@ Checklist:
   - [x] Merging concurrent edits of an anchor: sets name the sets they replace (`prev`), and a fork's heads merge three ways against their common ancestor, name by name, conflicts kept side by side, till the next set settles it
   - [ ] Conflict claims, so conflicts are found without merging
   - [x] Modes and mtimes, kept in UnixFS rather than per path outside the DAG: shown, set by `chmod`, `touch` and a mode to create with, kept on each committed file's root as Kubo's `--preserve-mode` and `--preserve-mtime` write them, rows of their own in `unixfs_nodes`, and written out by `hk get` (`a_files_mode_and_mtime_are_kept_and_shown`, `get_round_trips`)
+  - [x] Directories' mtimes, moved by what's made, removed or renamed in them and not by files written to, kept on each directory's root and merged as the latest (`a_directorys_mtime_is_when_its_entries_last_changed`, `a_merged_directory_was_changed_when_it_last_was`, `replicas_settle_on_every_write`)
   - [x] Names for anchors: the account's root anchor at the top, a directory made there a new anchor it names by symlink, late bound and per account (`hk anchor root`)
   - [x] Merging a joining repo's root names into the user's, as a head of its own
   - [x] Hard links: a second name, in its anchor or another, for what a file or symlink is now, by its block or copied, each written on its own after; to a file anchor, the anchor itself, as a mount point; so `mv` and `cp -a` move trees with them in (the mesh scenario `edits`)

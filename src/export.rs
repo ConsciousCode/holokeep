@@ -44,7 +44,7 @@ pub trait Fetch {
         if cid.codec() == RAW_CODEC {
             return Ok(false);
         }
-        Ok(stat(self, cid)? == Kind::Directory)
+        Ok(stat(self, cid)?.is_dir())
     }
 
     /// A directory's entry by name, as its block and the size it's said to
@@ -309,17 +309,18 @@ fn write_entry(src: &impl Fetch, cid: &Link, dest: &Path, depth: usize) -> io::R
             file.flush()?;
             given_meta(file.get_ref(), meta)
         },
-        (DataType::Directory, Node::Pb { links, .. }) => {
+        (DataType::Directory, Node::Pb { data, links, .. }) => {
             fs::create_dir(dest)?;
             let depth = deeper(depth)?;
             for (cid, name) in links {
                 write_entry(src, &cid, &dest.join(entry_name(&name)?), depth)?;
             }
-            Ok(())
+            given_time(dest, data.meta)
         },
         (DataType::HAMTShard, Node::Pb { data, links, .. }) => {
             fs::create_dir(dest)?;
-            write_shard(src, &data, links, dest, depth)
+            write_shard(src, &data, links, dest, depth)?;
+            given_time(dest, data.meta)
         },
         (DataType::Symlink, Node::Pb { data, .. }) => {
             let target = data.data.unwrap_or_default();
@@ -372,9 +373,17 @@ pub enum Kind {
     /// A file of so many bytes, and its mode and mtime if its root says
     /// them. Blocks of other codecs read as their bytes.
     File(u64, Meta),
-    Directory,
+    /// A directory, and its mtime if its root says one.
+    Directory(Meta),
     /// A symlink, to this target.
     Symlink(Vec<u8>),
+}
+
+impl Kind {
+    /// Whether it's a directory, whatever its mtime.
+    pub const fn is_dir(&self) -> bool {
+        matches!(self, Self::Directory(_))
+    }
 }
 
 /// What's at a CID.
@@ -386,7 +395,7 @@ pub fn stat(src: &impl Fetch, cid: &Link) -> io::Result<Kind> {
         Node::Raw(bytes) => Ok(Kind::File(len(&bytes), Meta::default())),
         Node::Pb { data, links, .. } => match data.data_type {
             DataType::File | DataType::Raw => Ok(Kind::File(file_size(src, &data, &links, 0)?, data.meta)),
-            DataType::Directory | DataType::HAMTShard => Ok(Kind::Directory),
+            DataType::Directory | DataType::HAMTShard => Ok(Kind::Directory(data.meta)),
             DataType::Symlink => Ok(Kind::Symlink(data.data.unwrap_or_default())),
             DataType::Metadata => Err(invalid("UnixFS metadata nodes aren't supported")),
         },
@@ -405,6 +414,12 @@ fn given_meta(file: &File, meta: Meta) -> io::Result<()> {
         file.set_times(fs::FileTimes::new().set_modified(time))?;
     }
     Ok(())
+}
+
+/// A directory written out given the mtime its root says, once all that's
+/// in it is there, as each thing made in it moves it.
+fn given_time(dir: &Path, meta: Meta) -> io::Result<()> {
+    meta.time().map_or(Ok(()), |time| File::open(dir)?.set_times(fs::FileTimes::new().set_modified(time)))
 }
 
 fn len(bytes: &[u8]) -> u64 {
@@ -710,7 +725,7 @@ mod tests {
     fn walk(router: &Catalog, cid: &Link, path: &Path) {
         let meta = fs::symlink_metadata(path).expect("meta");
         match stat(router, cid).expect("stat") {
-            Kind::Directory => {
+            Kind::Directory(_) => {
                 assert!(meta.is_dir(), "{}", path.display());
                 let mut names: Vec<Vec<u8>> = fs::read_dir(path).expect("list").map(|e| e.expect("entry").file_name().as_bytes().to_vec()).collect();
                 names.sort();
@@ -874,6 +889,31 @@ mod tests {
         assert!(get(&router, &shard, &scratch.path().join("shard")).is_err());
 
         assert!(!scratch.path().join("escaped").exists());
+    }
+
+    /// A directory imported with its mtime is written out with it, once
+    /// all that's in it is, whether it's sharded or not.
+    #[test]
+    fn a_directorys_mtime_is_kept_and_written_out() {
+        let scratch = Scratch::new("export-dir-times");
+        let tree = scratch.path().join("t");
+        for i in 0..40 {
+            fs::create_dir_all(tree.join("many")).expect("mkdir");
+            fs::write(tree.join(format!("many/{i}")), b"x").expect("write");
+        }
+        let old = |seconds| std::time::UNIX_EPOCH + std::time::Duration::new(seconds, 7);
+        let touch = |path: &Path, at| File::open(path).expect("open").set_times(fs::FileTimes::new().set_modified(at)).expect("times");
+        touch(&tree.join("many"), old(1_600_000_000));
+        touch(&tree, old(1_700_000_000));
+        let mut router = router();
+        for threshold in [400, usize::MAX] {
+            let importer = Importer { preserve: true, directory: DynamicDirectory { threshold, hamt: Hamt { fanout: 8 } }, ..Importer::default() };
+            let cid = AnyCid::V1(importer.add_path(&tree, &mut router, &mut |_, _| {}).expect("import").expect("root").cid);
+            let dest = scratch.path().join(format!("out-{threshold}"));
+            get(&router, &cid, &dest).expect("get");
+            let modified = |path: &Path| fs::metadata(path).expect("meta").modified().expect("mtime");
+            assert_eq!((modified(&dest), modified(&dest.join("many"))), (old(1_700_000_000), old(1_600_000_000)));
+        }
     }
 
     #[test]

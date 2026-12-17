@@ -362,7 +362,13 @@ git and in the watch.
   back what's being collected.
 - **0.12.3 and 0.12.4 hold bubby up** (0.12.5 mends it): seconds at a time, by
   comparing with every trim and noting 512 copies to its 5,400 rpm disk. See
-  that `a adverts want asked held` is rare again there once it's deployed.
+  that `a adverts want asked held` is rare again there once it's deployed. It
+  is: 5 s in the first 35 minutes on 2026-12-17, none after the tenth. What's
+  left is `a push want asked`, 120 s in a burst: storing copies sent to it.
+- **Folders have mtimes** (0.12.6, [[modes-in-unixfs]]), from the user: "modifying
+  directories doesn't seem to update their mtimes, I think that would help with
+  programs like Obsidian". A folder unchanged since, like a file imported without
+  an mtime, still shows the mount's start, so it seems changed at each restart.
 - The user let go of the old `School`s and `server` on 2026-12-16, and is
   clearing out Unsorted and Downloads. The watch on `~/Downloads` stays: they like
   it as a folder that adds whatever's put in it. Its anchor is mounted nowhere;

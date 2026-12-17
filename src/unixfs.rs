@@ -29,9 +29,10 @@ pub enum DataType {
     HAMTShard = 5,
 }
 
-/// A file's mode and mtime, as UnixFS 1.5 has them: the mode's permission
-/// bits, 0644 when it's left out; the mtime in seconds since the epoch,
-/// and the nanoseconds past them if there are any.
+/// A file's mode and mtime, or a directory's mtime, as UnixFS 1.5 has them.
+///
+/// The mode's permission bits are 0644 when it's left out. The mtime's in
+/// seconds since the epoch, and the nanoseconds past them if there are any.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Meta {
     pub mode: Option<u32>,
@@ -48,6 +49,17 @@ impl Meta {
         use std::os::unix::fs::MetadataExt;
         let nanos = u32::try_from(meta.mtime_nsec()).ok().filter(|&nanos| nanos < 1_000_000_000).unwrap_or_default();
         Self { mode: Some(meta.mode() & 0o7777), mtime: Some((meta.mtime(), nanos)) }
+    }
+
+    /// What's kept of a directory's metadata: its mtime alone.
+    pub fn of_dir(meta: &std::fs::Metadata) -> Self {
+        Self { mode: None, ..Self::of_file(meta) }
+    }
+
+    /// An mtime of now, and no mode.
+    pub fn now() -> Self {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        Self { mode: None, mtime: i64::try_from(since.as_secs()).ok().map(|seconds| (seconds, since.subsec_nanos())) }
     }
 
     /// The mode, or the default if none is said.

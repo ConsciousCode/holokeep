@@ -145,7 +145,7 @@ fn read_unixfs(src: &impl Fetch, target: &Link) -> Result<(Read, Option<Hashed>)
             export::cat(src, target, &mut hashed).map_err(io)?;
             Ok((Read::File(hashed.len, hashed.sha256.clone().finalize().into()), Some(hashed)))
         },
-        Kind::Directory => {
+        Kind::Directory(_) => {
             let mut entries: Vec<(Vec<u8>, Vec<u8>)> = export::list(src, target).map_err(io)?
                 .into_iter()
                 .map(|entry| (entry.name, entry.cid.to_bytes()))

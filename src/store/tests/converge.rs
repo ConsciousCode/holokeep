@@ -22,6 +22,7 @@ use crate::model::Link;
 use crate::store::Catalog;
 use crate::store::merge::View;
 use crate::testutil::Scratch;
+use crate::unixfs::Meta;
 
 const REPLICAS: usize = 3;
 const FILES: [&str; 3] = ["a.txt", "b", "c.md"];
@@ -79,10 +80,23 @@ fn files(repo: &Catalog, dir: &Link) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// A flat directory of these files.
-fn dir(repo: &Catalog, files: &BTreeMap<String, Vec<u8>>) -> Link {
+/// When a directory says it last changed.
+fn time(repo: &Catalog, dir: &Link) -> Meta {
+    match crate::export::stat(repo, dir).expect("stat") {
+        crate::export::Kind::Directory(meta) => meta,
+        kind => panic!("not a directory: {kind:?}"),
+    }
+}
+
+fn changed_at(seconds: u64) -> Meta {
+    Meta { mode: None, mtime: Some((i64::try_from(seconds).expect("time"), 0)) }
+}
+
+/// A flat directory of these files, last changed then.
+fn dir(repo: &Catalog, files: &BTreeMap<String, Vec<u8>>, changed: Meta) -> Link {
     let mut builder = crate::import::Importer::default().directory.builder();
     let mut sink = Sink(repo);
+    builder.set_meta(changed);
     for (name, data) in files {
         let block = raw(data);
         repo.put_block(&block, CidVersion::V1).expect("put");
@@ -127,7 +141,7 @@ fn run(ops: &[Op], skew: &[u64; REPLICAS], order: &[u64]) -> Result<(), TestCase
     let anchor = repo.new_anchor().expect("anchor");
     // Every replica starts from the same set, of nothing: what came of
     // pasts that share nothing, as when a repo joins, is another matter
-    let empty = dir(&repo, &BTreeMap::new());
+    let empty = dir(&repo, &BTreeMap::new(), Meta::default());
     let start = Claim::Set(crate::claim::Set::new([anchor.clone()], empty, 0).expect("set").after(Some(Vec::new())));
     let mut made: Vec<Claim> = vec![start.clone()];
     let start = repo.put_claim(&start).expect("put").to_bytes();
@@ -168,7 +182,10 @@ fn run(ops: &[Op], skew: &[u64; REPLICAS], order: &[u64]) -> Result<(), TestCase
                 now.get(name).and_then(|data| version(data))
             },
         };
-        let built = dir(&repo, &now);
+        // Its time moves as its names do, as the mount commits it
+        let same = now.keys().eq(files(&repo, &view.value).keys());
+        let moved = if same { time(&repo, &view.value) } else { changed_at(u64::try_from(step).expect("step").saturating_mul(10).saturating_add(skew[at])) };
+        let built = dir(&repo, &now, moved);
         // Nothing changed, as the mount sees it: nothing's said
         if built == view.value {
             continue;
@@ -214,7 +231,7 @@ fn run(ops: &[Op], skew: &[u64; REPLICAS], order: &[u64]) -> Result<(), TestCase
     keyed.sort_by_key(|(key, _)| *key);
     for (_, claim) in keyed {
         if let Claim::Set(set) = &claim {
-            dir(&other, &files(&repo, set.value()));
+            dir(&other, &files(&repo, set.value()), time(&repo, set.value()));
         }
         other.put_claim(&claim).expect("put");
     }
@@ -242,3 +259,32 @@ fn one_write() {
     run(&[Op::Write { at: 0, file: 0, content: 1 }], &[0; REPLICAS], &[0]).expect("kept");
 }
 
+
+/// A directory two replicas changed at once was last changed when the later
+/// of them did, whichever's merged into the other; one that only one of
+/// them gave a time has that.
+#[test]
+fn a_merged_directory_was_changed_when_it_last_was() {
+    let merged = |base: Meta, one: Meta, two: Meta| {
+        let scratch = Scratch::new("converge-times");
+        let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("repo");
+        let anchor = repo.new_anchor().expect("anchor");
+        let set = |files: &[&str], changed: Meta, after: Vec<Link>, when: u64| {
+            let files = files.iter().map(|name| ((*name).to_owned(), content(0))).collect();
+            repo.put_claim(&Claim::Set(crate::claim::Set::new([anchor.clone()], dir(&repo, &files, changed), when).expect("set").after(Some(after)))).expect("put")
+        };
+        let start = set(&["a"], base, Vec::new(), 0);
+        set(&["a", "b"], one, vec![start.clone()], 1);
+        set(&["a", "c"], two, vec![start], 2);
+        let value = repo.anchor_value(&anchor).expect("value").expect("merged");
+        assert_eq!(files(&repo, &value).len(), 3);
+        time(&repo, &value)
+    };
+    let (none, was) = (Meta::default(), changed_at(5));
+    assert_eq!(merged(was, changed_at(10), changed_at(20)), changed_at(20));
+    assert_eq!(merged(was, changed_at(20), changed_at(10)), changed_at(20));
+    assert_eq!(merged(was, changed_at(3), was), changed_at(3), "set back by one, and left by the other");
+    assert_eq!(merged(none, changed_at(10), none), changed_at(10));
+    assert_eq!(merged(was, none, none), was, "by builds that say none");
+    assert_eq!(merged(none, none, none), none);
+}

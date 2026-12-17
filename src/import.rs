@@ -35,7 +35,7 @@ pub struct Importer<F = BalancedLayout, D = DynamicDirectory> {
     /// be heeded: these, from the directory, then each `.souprules` found
     /// in it and below, a nearer saying over a farther, as in the mount.
     pub rules: Option<std::sync::Arc<crate::rules::Rules>>,
-    /// Record each file's mode and mtime on its root (`ipfs add
+    /// Record each file's mode and mtime, and each directory's mtime, on its root (`ipfs add
     /// --preserve-mode --preserve-mtime`), which gives it a CID of its own.
     pub preserve: bool,
 }
@@ -192,6 +192,9 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
             if let Some(link) = link {
                 dir.add_link(name.as_bytes().to_vec(), link, sink)?;
             }
+        }
+        if self.preserve {
+            dir.set_meta(crate::unixfs::Meta::of_dir(&fs::metadata(path)?));
         }
         dir.finalize(sink)
     }

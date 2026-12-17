@@ -580,13 +580,13 @@ impl Soup {
     pub(super) fn served_kind(&self, catalog: &Catalog, anchor: &Link, service: &str, rel: &Path) -> Result<Kind, Errno> {
         // The anchor itself, as `Ctx::resolve` says
         if rel.as_os_str().is_empty() {
-            return Ok(Kind::Directory);
+            return Ok(Kind::Directory(crate::unixfs::Meta::default()));
         }
         self.served.know(catalog);
         let place = Place { anchor, service };
         let attr = self.served.getattr(&place, rel)?;
         Ok(match file_type(attr.mode) {
-            FileType::Directory => Kind::Directory,
+            FileType::Directory => Kind::Directory(crate::unixfs::Meta::default()),
             FileType::Symlink => Kind::Symlink(self.served.readlink(&place, rel)?),
             _ => Kind::File(attr.size, crate::unixfs::Meta::default()),
         })

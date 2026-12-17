@@ -4023,7 +4023,7 @@ impl Catalog {
         let mut pending: Vec<(PathBuf, Link, Option<u64>)> = vec![(path.to_path_buf(), root, None)];
         while let Some((at, cid, tsize)) = pending.pop() {
             match crate::export::stat(self, &cid) {
-                Ok(crate::export::Kind::Directory) => {
+                Ok(crate::export::Kind::Directory(_)) => {
                     for entry in crate::export::list(self, &cid).unwrap_or_default() {
                         let name = std::ffi::OsStr::from_bytes(&entry.name);
                         pending.push((at.join(name), entry.cid, entry.size));

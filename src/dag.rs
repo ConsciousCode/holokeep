@@ -229,6 +229,9 @@ pub trait DirLayoutBuilder {
     /// Add a named entry to the directory layout.
     fn add_link(&mut self, name: Vec<u8>, link: DagLink, sink: &mut impl BlockSink) -> io::Result<()>;
 
+    /// Say the directory's mtime, for its root.
+    fn set_meta(&mut self, meta: Meta);
+
     /// Finalize the directory layout, returning the root.
     fn finalize(self, sink: &mut impl BlockSink) -> io::Result<DagLink>;
 }
@@ -262,7 +265,7 @@ impl DirLayoutStrategy for DynamicDirectory {
     type Builder = DynamicDirectoryBuilder;
 
     fn builder(&self) -> Self::Builder {
-        DynamicDirectoryBuilder { strategy: *self, entries: BTreeMap::new() }
+        DynamicDirectoryBuilder { strategy: *self, entries: BTreeMap::new(), meta: Meta::default() }
     }
 }
 
@@ -270,6 +273,8 @@ pub struct DynamicDirectoryBuilder {
     strategy: DynamicDirectory,
     /// Sorted bytewise by name, the order Kubo writes basic directories in.
     entries: BTreeMap<Vec<u8>, DagLink>,
+    /// The directory's mtime, on its root.
+    meta: Meta,
 }
 
 impl DirLayoutBuilder for DynamicDirectoryBuilder {
@@ -278,16 +283,20 @@ impl DirLayoutBuilder for DynamicDirectoryBuilder {
         Ok(())
     }
 
+    fn set_meta(&mut self, meta: Meta) {
+        self.meta = meta;
+    }
+
     fn finalize(self, sink: &mut impl BlockSink) -> io::Result<DagLink> {
         let links: Vec<Link<'_>> = self.entries
             .iter()
             .map(|(name, link)| Link { hash: &link.cid, name, tsize: link.tsize })
             .collect();
-        let block = unixfs::node_block(&links, &Data::directory());
+        let block = unixfs::node_block(&links, &Data::directory().with_meta(self.meta));
         drop(links);
 
         if block.len() > self.strategy.threshold {
-            return self.strategy.hamt.build(self.entries, sink);
+            return self.strategy.hamt.build(self.entries, self.meta, sink);
         }
 
         let child_tsize = self.entries.values().map(|l| l.tsize).sum();
