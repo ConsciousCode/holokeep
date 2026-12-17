@@ -167,4 +167,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   claims went in 117 s of work, no step over 0.13 s, then 501 signs, the
   slowest step 2.2 s.
 - **Left open:** a day of QUIC without drops; 0.11.3 and 0.12.0 seen live;
-  whether to sign mixed signs again (28 MB on ender).
+  the first wave of collection.
+- Signing mixed signs again: dropped, "Yeah let's stop that" ([[mixed-signs-stay]]).
+- 20:00: all four on 0.12.0, each one's scan reporting 0 lost.

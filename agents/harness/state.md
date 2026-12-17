@@ -342,10 +342,6 @@ git and in the watch.
   goes in turns of half a second, and a collected sign leaves a stub
   (`sign_stubs`) so its key's chain holds ([[a-collected-sign-broke-the-chain]]).
   Signs collected by older builds left gaps that stay, unless a member has them.
-- **Not built, the user's to decide**: signing again what's live in the 45 signs
-  on ender that mix a little of it with 487,040 dead names. It'd save about
-  28 MB of 1.56 GB, and what's signed again later is trusted by fewer
-  `--until`s when the key's revoked.
 - A push of what a notice asked for may fail after the member's cursor has
   moved on: a tag on a block already accounted for is then never sent again.
 - `looking for what's lost` still holds miny 9 s before the first batch:
