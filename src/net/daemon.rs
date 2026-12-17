@@ -74,6 +74,10 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// collecting.
 const COLLECT: Duration = Duration::from_mins(1);
 
+/// How long after, if there's more due than it had a turn for: long enough
+/// that the node's mostly free for what else it's asked.
+const COLLECT_MORE: Duration = Duration::from_secs(2);
+
 /// How long after starting to look for what's been lost, and how often after
 /// that: it writes claims that go to members, so it's no hurry.
 const LOST_SCAN_FIRST: Duration = Duration::from_mins(10);
@@ -956,7 +960,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             },
             () = tokio::time::sleep_until(collect), if collecting => {
                 collect_some(&mut node)?;
-                collect = later(COLLECT);
+                collect = later(if node.still_due() { COLLECT_MORE } else { COLLECT });
             },
             () = tokio::time::sleep_until(lost_scan), if scanning && place.is_main() => {
                 let _doing = crate::doing::now("looking for what's lost");

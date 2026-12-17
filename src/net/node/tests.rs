@@ -1669,6 +1669,30 @@ async fn nothing_goes_before_its_grace() {
     assert!(blocks.iter().all(|block| has(&a, block)));
 }
 
+/// A wave of what's due, as after a week off, goes a turn at a time, so
+/// the node answers members between; and none of it's left.
+#[tokio::test]
+async fn a_wave_of_whats_due_goes_in_turns() {
+    let (mut a, _b, _) = Box::pin(holding()).await;
+    a.set_grace(Duration::ZERO).expect("grace");
+    a.set_turn(Duration::ZERO);
+    let loose: Vec<Block> = (0..300u32).map(|n| raw(&n.to_be_bytes())).collect();
+    for block in &loose {
+        a.catalog().put_block(block, CidVersion::V1).expect("put");
+    }
+    for peer in a.members().everyone().expect("members") {
+        a.members().remove(&peer).expect("remove");
+    }
+    let keys: Vec<Multihash> = keys(&loose);
+    a.condemned().condemn(&keys, None).expect("condemn");
+    let mut turns = Vec::new();
+    while turns.is_empty() || a.still_due() {
+        turns.push(a.collect(false).expect("collect").collected);
+    }
+    assert!(turns.len() > 3 && turns.iter().all(|&gone| gone <= collect::STEP), "{turns:?}");
+    assert!(loose.iter().all(|block| !has(&a, block)));
+}
+
 #[tokio::test]
 async fn a_member_away_holds_collection_up() {
     let (mut a, mut b, blocks) = Box::pin(holding()).await;

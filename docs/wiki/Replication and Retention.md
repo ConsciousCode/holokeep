@@ -533,6 +533,15 @@ any member could still send the claim it retracts. When a block goes, the claims
 about it are judged in the same cascade, as what it linked to is; and when a
 claim goes, so are its tombs and signatures.
 
+A signature that's collected leaves a small record of its place in its key's
+chain: its CID, who made it, when, and the signature before it. Without that,
+revoking the key would trust nothing signed before the one that went (see
+[[Keys and Users#Revocation]]).
+
+There can be a great deal to let go of at once, as after a week with the node
+off, so it's done in turns of half a second, about two seconds apart, and the
+node answers members between them.
+
 ### Forgetting history
 
 `hk anchor forget <anchor> --before <at>` discards an anchor's old history:

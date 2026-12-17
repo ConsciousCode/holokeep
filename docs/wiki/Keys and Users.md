@@ -67,6 +67,10 @@ A signature is itself a claim, whose targets are the claims it signs:
   the database's write lock, so an honest key has exactly one chain. If the
   chain forks (two signatures with the same `prev`), a copy of the key is in
   use somewhere, and `hk device list` reports `forked`.
+- **Gaps.** A node is sent only the signatures of what it holds, so its copy of
+  another device's chain can have some missing. `hk device log` lists them as
+  `not here`. Collected signatures leave no gap: their place in the chain is
+  kept (see [[Replication and Retention#Collecting claims]]).
 
 ## Revocation
 
@@ -90,6 +94,11 @@ before it was lost still stands, and nothing it said afterwards does.
 - `--until` names the last signature to accept. If the key's chain has
   forked, it takes a signature for each chain, because a time wouldn't say
   which chain you mean.
+- What's trusted is found by following the chain back from the last signature
+  accepted, which ends at a gap. So `hk device revoke`, `hk device split` and
+  `hk device rotate` first have the running node fetch the missing signatures
+  from members, and warn if any can't be had: then what was signed before the
+  gap isn't trusted.
 - The claims that keep the user's sealed root and root anchor (the user's
   top-level directory) are re-signed in any case, since losing either would
   be harmful.

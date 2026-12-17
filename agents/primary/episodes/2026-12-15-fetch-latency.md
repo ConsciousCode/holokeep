@@ -158,5 +158,13 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.11.3: a member gone a whole `ttl` isn't waited for ([[gone-after-a-ttl]]).
   0.11.2's test of asking what links failed now and then: a notice on its way
   moved the cursor the test had set back, 96 times in 300 under load, 0 since.
-- **Left open:** a day of QUIC without drops; 0.11.3 seen live; collecting lost
-  reports and their tombs, 42% of ender's claims.
+- 0.12.0: the user said yes to clearing lost reports with their tombs
+  ("annihilation"). Collection did it already, from that very evening; I'd told
+  them it never would, and hadn't read it. But a sign collected broke its key's
+  chain, a wave would have held the node for minutes, and each step read every
+  name of a 231,744-claim sign: all three fixed
+  ([[a-collected-sign-broke-the-chain]]). On a copy of ender's catalog, 334,071
+  claims went in 117 s of work, no step over 0.13 s, then 501 signs, the
+  slowest step 2.2 s.
+- **Left open:** a day of QUIC without drops; 0.11.3 and 0.12.0 seen live;
+  whether to sign mixed signs again (28 MB on ender).

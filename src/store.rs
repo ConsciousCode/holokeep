@@ -258,7 +258,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 24;
+pub const SCHEMA: i64 = 25;
 
 /// How long a write waits for another writer, by default, before failing
 /// as busy.
@@ -1247,10 +1247,11 @@ impl Catalog {
             return Err(Error::User(format!("{} has more than one chain of signs, forking at {at}: its key was copied, so revoke it up to a sign rather than a time", crate::keys::peer_id(device))));
         }
         let mut cutoff = None;
-        let mut next = signs.iter().find(|signed| signed.prev.is_none());
+        let after: std::collections::HashMap<Option<Vec<u8>>, &claims::Signed> = signs.iter().map(|signed| (signed.prev.as_ref().map(Link::to_bytes), signed)).collect();
+        let mut next = after.get(&None);
         while let Some(signed) = next.filter(|signed| signed.at <= until) {
             cutoff = Some(signed.sign.clone());
-            next = signs.iter().find(|other| other.prev.as_ref() == Some(&signed.sign));
+            next = after.get(&Some(signed.sign.to_bytes()));
         }
         Ok(cutoff)
     }
@@ -3003,6 +3004,11 @@ impl Catalog {
         }
         if claims.retracted_row(id)? {
             return Ok(true);
+        }
+        // A sign can be of hundreds of thousands, asked about again as each
+        // goes: one claim still here settles it, without reading the rest
+        if claims.about_a_claim_here(id)? {
+            return Ok(false);
         }
         for target in claims.about(id)? {
             if !self.gone(target.as_ref())? {

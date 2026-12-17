@@ -460,6 +460,11 @@ pub struct Node {
     /// Files imported in place found changed, for whoever runs the node
     /// to import again if they're mounted.
     changed: Vec<PathBuf>,
+    /// Whether something's still due to be let go of, the last turn at it
+    /// having run out.
+    still_due: bool,
+    /// How long one turn at it may take.
+    turn: Duration,
     /// Condemnations asked of members and unanswered: whom, and of what.
     condemning: HashMap<request_response::OutboundRequestId, (PeerId, collect::BatchId)>,
     /// The mesh's first grant and its grants, worked out, once it has
@@ -761,7 +766,7 @@ impl Node {
             hosts_said: HashMap::new(),
             heard: HashSet::new(),
             telling: HashMap::new(),
-            condemned, presence,
+            condemned, presence, still_due: false, turn: collect::TURN,
             changed: Vec::new(),
             condemning: HashMap::new(),
             granted: None, offered: None,
@@ -2277,6 +2282,11 @@ impl Node {
         Ok(())
     }
 
+    /// Take turns this long at letting go of what's due instead.
+    pub const fn set_turn(&mut self, turn: Duration) {
+        self.turn = turn;
+    }
+
     /// Whether members are still to say whether they keep what was asked.
     pub fn condemning(&self) -> bool {
         !self.condemning.is_empty()
@@ -2287,47 +2297,63 @@ impl Node {
     /// due, and ask connected members whether they keep what's condemned.
     /// See `collect`.
     pub fn collect(&mut self, all: bool) -> Result<collect::Report> {
-        let mut keys = if all { self.catalog.keys()? } else { self.catalog.sample(durability::FRESH)? };
-        // Claims too, dissolved ones being in no volume to sample
-        keys.extend(self.catalog.claim_sample((!all).then_some(durability::FRESH))?);
-        let mut report = collect::judge(&self.catalog, &self.condemned, &keys, None)?;
-        report.add(&self.collect_due()?);
+        // What's left of the last turn comes before finding more
+        let mut report = if self.still_due && !all {
+            collect::Report::default()
+        } else {
+            let mut keys = if all { self.catalog.keys()? } else { self.catalog.sample(durability::FRESH)? };
+            // Claims too, dissolved ones being in no volume to sample
+            keys.extend(self.catalog.claim_sample((!all).then_some(durability::FRESH))?);
+            collect::judge(&self.catalog, &self.condemned, &keys, None)?
+        };
+        report.add(&self.collect_due(all)?);
         self.ask_condemned()?;
         Ok(report)
     }
 
+    /// Whether the last turn at letting go of what's due left some.
+    pub const fn still_due(&self) -> bool {
+        self.still_due
+    }
+
     /// Let go of what's condemned and due, which nothing here references
     /// still, and condemn what that leaves unreferenced as of when what
-    /// linked to it was: until nothing more's due.
-    fn collect_due(&mut self) -> Result<collect::Report> {
+    /// linked to it was: until nothing more's due, or unless it's to be
+    /// `all`, till it's had its turn (`collect::TURN`).
+    fn collect_due(&mut self, all: bool) -> Result<collect::Report> {
+        let (began, mut stepped) = (Instant::now(), false);
+        self.still_due = false;
         let mut report = collect::Report::default();
         let me = self.peer_id();
         // Members of every mesh this node is in, since what's here may be
         // kept in any of them
         let members: Vec<PeerId> = self.members.everyone()?.into_iter().filter(|&peer| peer != me).collect();
         loop {
-            let due = self.condemned.due(&members)?;
-            if due.is_empty() {
+            let Some((since, mut keys)) = self.condemned.due(&members, 1)?.into_iter().next() else {
+                return Ok(report);
+            };
+            // However slow it is here, a turn does something
+            if !all && stepped && began.elapsed() >= self.turn {
+                self.still_due = true;
                 return Ok(report);
             }
-            let mut gone = Vec::new();
-            for (since, keys) in due {
-                let mut going = Vec::new();
-                for key in keys {
-                    if collect::unreferenced(&self.catalog, key.as_ref())? {
-                        going.push(key.clone());
-                    } else {
-                        report.pardoned = report.pardoned.saturating_add(1);
-                    }
-                    self.condemned.pardon(key.as_ref())?;
+            stepped = true;
+            keys.truncate(collect::STEP);
+            let mut going = Vec::new();
+            for key in keys {
+                if collect::unreferenced(&self.catalog, key.as_ref())? {
+                    going.push(key.clone());
+                } else {
+                    report.pardoned = report.pardoned.saturating_add(1);
                 }
-                let (dropping, children) = self.catalog.collect_all(&going)?;
-                report.collected = report.collected.saturating_add(dropping.dropped.len());
-                report.freed = report.freed.saturating_add(dropping.freed);
-                let orphans = collect::judge(&self.catalog, &self.condemned, &children, Some(since))?;
-                report.condemned = report.condemned.saturating_add(orphans.condemned);
-                gone.extend(dropping.dropped);
+                self.condemned.pardon(key.as_ref())?;
             }
+            let (dropping, children) = self.catalog.collect_all(&going)?;
+            report.collected = report.collected.saturating_add(dropping.dropped.len());
+            report.freed = report.freed.saturating_add(dropping.freed);
+            let orphans = collect::judge(&self.catalog, &self.condemned, &children, Some(since))?;
+            report.condemned = report.condemned.saturating_add(orphans.condemned);
+            let gone = dropping.dropped;
             for key in &gone {
                 if !self.catalog.has(key.as_ref())? {
                     self.sightings.forget(key.as_ref())?;
@@ -2375,7 +2401,7 @@ impl Node {
                     self.condemned.heard(batch, &peer, &response)?;
                     // What that makes due goes now, and what it leaves
                     // unreferenced is asked of at once
-                    self.collect_due()?;
+                    self.collect_due(false)?;
                     if !self.condemning.values().any(|&(asked, _)| asked == peer) {
                         self.ask_condemned()?;
                     }

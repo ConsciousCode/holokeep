@@ -3516,6 +3516,55 @@ fn revoking_a_device_unsigns_what_it_alone_said_after_its_cutoff() {
     assert_eq!(router.devices().expect("devices").iter().filter(|(_, ok)| *ok).count(), 1);
 }
 
+/// A sign collected, for all it signs being gone, leaves its place in its
+/// key's chain: what's before it is trusted still, the next sign follows
+/// the last made rather than forking, and one that comes back is one.
+#[test]
+fn a_collected_sign_keeps_its_place_in_its_chain() {
+    let root = crate::keys::Key::generate().expect("key");
+    let (router, _) = signed_router(&root);
+    let claims = router.claims().expect("claims");
+    let device = crate::keys::Key::generate().expect("key");
+    router.certify(&root, &device.id()).expect("certify");
+    let keep = |name: &[u8]| Claim::Keep(crate::claim::Keep::new([link(&raw(name))]).expect("keep"));
+    let sign = |name: &[u8], prev: Option<Link>, at| {
+        router.put_block(&keep(name).block(), CidVersion::V1).expect("put");
+        let sign = Claim::Sign(crate::claim::Sign::new(&device, [keep(name).cid()], prev, at).expect("sign"));
+        router.put_block(&sign.block(), CidVersion::V1).expect("put");
+        sign
+    };
+    let first = sign(b"first", None, 10).cid();
+    let second = sign(b"second", Some(first), 20);
+    let third = sign(b"third", Some(second.cid()), 30).cid();
+    let last = sign(b"last", Some(third.clone()), 40).cid();
+    let before = claims.signed_only_by(&device.id(), &third).expect("signed");
+    assert_eq!(before.len(), 3);
+
+    // One in the middle goes, and the last
+    for gone in [&second.cid(), &last] {
+        claims.remove(gone.multihash()).expect("remove");
+    }
+    assert!(claims.signed_only_by(&device.id(), &third).expect("signed").contains(&keep(b"first").cid()), "what's before the one gone");
+    assert_eq!(router.cutoff_at(&device.id(), 35).expect("cutoff"), Some(third));
+    assert_eq!(claims.head(&device.id()).expect("head"), Some(last.clone()), "the next follows the last made");
+    assert_eq!(claims.sign_heads(&device.id()).expect("heads"), std::slice::from_ref(&last));
+    assert!(claims.sign_gaps(&device.id()).expect("gaps").is_empty());
+    assert!(router.forks(&device.id()).expect("forks").is_empty());
+    assert_eq!(claims.signs_by(&device.id()).expect("signs").iter().map(|signed| signed.claims).collect::<Vec<_>>(), [1, 0, 1, 0]);
+
+    // Back from a member, it's had once
+    router.put_block(&second.block(), CidVersion::V1).expect("put");
+    assert_eq!(claims.signs_by(&device.id()).expect("signs").len(), 4);
+    assert!(router.forks(&device.id()).expect("forks").is_empty());
+
+    // One never had is a gap, until it comes
+    let missed = Claim::Sign(crate::claim::Sign::new(&device, [keep(b"missed").cid()], Some(last), 50).expect("sign"));
+    sign(b"later", Some(missed.cid()), 60);
+    assert_eq!(claims.sign_gaps(&device.id()).expect("gaps"), [missed.cid()]);
+    router.put_block(&missed.block(), CidVersion::V1).expect("put");
+    assert!(claims.sign_gaps(&device.id()).expect("gaps").is_empty());
+}
+
 /// A revoked machine serves nothing, whoever said it did and whatever's
 /// trusted of what it said, and is no machine by name; another's routes
 /// stand.

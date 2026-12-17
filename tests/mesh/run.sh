@@ -602,6 +602,8 @@ scenario_revoke() {
     block=$(sh_on one 'echo "only kept by leaving" | hk add -q --no-keep -')
     wait_for "leaving to be connected" sh_on one "hk node peers | grep '$peer' | grep -q connected"
     on leaving hk dag fetch "$block" >/dev/null
+    # A sign of what only it holds, so one isn't sent it, before the others
+    sh_on leaving 'hk tag add lone "$(echo "only on leaving" | hk add -q --no-keep -)"' >/dev/null
     keep=$(on leaving hk keep add "$block")
     on leaving hk dag export "$block" --claims -o /tmp/kept.car 2>/dev/null
     podman cp "$run-leaving:/tmp/kept.car" "$run-one:/tmp/kept.car"
@@ -609,9 +611,12 @@ scenario_revoke() {
 
     on one hk device log "$peer" --claims | grep "$keep" | grep "keep" | grep "alone" >/dev/null || fail "the log doesn't say what it signed"
     sign=$(on one hk device log "$peer" | awk -v keep="$keep" 'END { print $1 }')
+    on one hk device log "$peer" 2>&1 >/dev/null | grep -q "not here" || fail "one has all its signs, so there's no gap to mend"
     # Its keep, among what it alone signed, as is the name it gave itself
     on one hk device revoke "$peer" --until 1 --dry-run 2>/dev/null | cut -f1 | grep -qx "$keep" || fail "the dry run doesn't name it"
     on one hk node peers | grep "$peer" >/dev/null || fail "a dry run shouldn't have done anything"
+    # What was missing of its chain was fetched first
+    ! on one hk device log "$peer" 2>&1 >/dev/null | grep -q "not here" || fail "its chain of signs still has a gap"
     ! on one hk device revoke "$peer" --until 1 </dev/null >/dev/null 2>&1 || fail "revoked without being told to lose it"
     on one hk keep ls | grep "$block" >/dev/null || fail "refusing lost it"
     [ -z "$(on one hk device revoke "$peer" --until "$sign" --dry-run 2>/dev/null)" ] || fail "trusting its sign still costs"

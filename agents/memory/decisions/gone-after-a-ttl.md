@@ -22,9 +22,12 @@ every member's out of reach, it's this node that's cut off, and it reports
 nothing.
 
 **Why not looser:** the user asked "is there actually a problem with false
-reports from a spotty neighbor if they get undone anyway?" To the data, no. But
-neither a report nor its tomb is ever collected: 176,962 reports and as many
-tombs on ender, 42% of its 835,345 claims, on 2026-12-16.
+reports from a spotty neighbor if they get undone anyway?" To the data, no. They
+do cost room for a while: a retracted report is collected, and its tomb after
+it, but only after a week, and only once every member's answered. On 2026-12-16
+ender had 176,962 reports and as many tombs, 42% of its 835,345 claims, the
+first of them due that evening. (This note first said they were never
+collected, which was wrong.)
 
-**How to apply:** should reports and their tombs come to be collected once
-settled, false ones cost next to nothing, and this could be loosened.
+**How to apply:** false reports cost a week's room and no more, so this could be
+loosened if it ever waits too long.

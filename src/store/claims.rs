@@ -298,6 +298,18 @@ const AUTH_TABLES: &str = "
              prev INTEGER REFERENCES multihashes (id)
          );
          CREATE INDEX IF NOT EXISTS sign_claims_by ON sign_claims (by);
+         -- What's left of signs collected, by multihash: their place in
+         -- their key's chain, which revoking it follows back from the last
+         -- sign trusted. `id` was its claim's row, for the order they came.
+         CREATE TABLE IF NOT EXISTS sign_stubs (
+             sign INTEGER PRIMARY KEY REFERENCES multihashes (id),
+             id INTEGER NOT NULL,
+             by INTEGER NOT NULL REFERENCES multihashes (id),
+             at INTEGER NOT NULL,
+             prev INTEGER REFERENCES multihashes (id)
+         );
+         CREATE INDEX IF NOT EXISTS sign_stubs_by ON sign_stubs (by, id);
+         CREATE INDEX IF NOT EXISTS sign_stubs_prev ON sign_stubs (prev);
          -- The host's users who keep things here, by uid: the key this
          -- repo signs with for each, and the user's root key, once it has
          -- one. Until then an account's device key is its user.
@@ -660,7 +672,7 @@ pub struct Signed {
     pub prev: Option<Link>,
     /// When it says it was.
     pub at: u64,
-    /// How many claims it signs.
+    /// How many claims it signs: none, once it's collected.
     pub claims: usize,
 }
 
@@ -1372,7 +1384,12 @@ impl ClaimStore {
                 "SELECT m.multihash FROM sign_claims s JOIN claims c ON c.id = s.id JOIN multihashes m ON m.id = c.claim
                  JOIN multihashes b ON b.id = s.by
                  WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = c.claim)
-                 ORDER BY m.multihash",
+                     AND NOT EXISTS (SELECT 1 FROM sign_stubs n WHERE n.by = s.by AND n.prev = c.claim)
+                 UNION
+                 SELECT m.multihash FROM sign_stubs s JOIN multihashes m ON m.id = s.sign JOIN multihashes b ON b.id = s.by
+                 WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = s.sign)
+                     AND NOT EXISTS (SELECT 1 FROM sign_stubs n WHERE n.by = s.by AND n.prev = s.sign)
+                 ORDER BY 1",
             )?
             .query_map([key.multihash().to_bytes()], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1399,15 +1416,36 @@ impl ClaimStore {
         )
     }
 
+    /// The signs a key's other signs follow that aren't here, nor were:
+    /// where its chain breaks off, as a node's sent only the signs of what
+    /// it holds.
+    pub fn sign_gaps(&self, key: &Link) -> Result<Vec<Link>> {
+        let rows: Vec<Vec<u8>> = self.db.conn()
+            .prepare_cached(
+                "SELECT m.multihash FROM (
+                     SELECT prev FROM sign_claims WHERE by = (SELECT id FROM multihashes WHERE multihash = ?1)
+                     UNION SELECT prev FROM sign_stubs WHERE by = (SELECT id FROM multihashes WHERE multihash = ?1)
+                 ) s JOIN multihashes m ON m.id = s.prev
+                 WHERE NOT EXISTS (SELECT 1 FROM claims c WHERE c.claim = s.prev) AND NOT EXISTS (SELECT 1 FROM sign_stubs t WHERE t.sign = s.prev)
+                 ORDER BY m.multihash",
+            )?
+            .query_map([key.multihash().to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|multihash| sign_cid(multihash)).collect()
+    }
+
     /// A key's sign `cutoff` and those before it in its chain, by their
-    /// multihashes' ids.
+    /// multihashes' ids, through those collected.
     fn chain(&self, key: &Link, cutoff: &Link) -> Result<Vec<Id>> {
         let by = self.db.lookup(key.multihash())?;
         let mut current = self.db.lookup(cutoff.multihash())?;
         let mut chain = Vec::new();
         while let Some(id) = current {
             let prev: Option<Option<Id>> = self.db.conn()
-                .prepare_cached("SELECT s.prev FROM claims c JOIN sign_claims s ON s.id = c.id WHERE c.claim = ?1 AND s.by = ?2")?
+                .prepare_cached(
+                    "SELECT s.prev FROM claims c JOIN sign_claims s ON s.id = c.id WHERE c.claim = ?1 AND s.by = ?2
+                     UNION ALL SELECT prev FROM sign_stubs WHERE sign = ?1 AND by = ?2",
+                )?
                 .query_row(params![id, by], |row| row.get(0))
                 .optional()?;
             let Some(prev) = prev else {
@@ -1423,29 +1461,41 @@ impl ClaimStore {
     }
 
     /// The sign a key made last, here: the latest of its signs no other
-    /// of its signs follows.
+    /// of its signs follows, collected or not, or the next would fork the
+    /// chain. Each is asked for alone, so the first found, going back from
+    /// the last, is all that's read.
     pub fn head(&self, key: &Link) -> Result<Option<Link>> {
-        let row: Option<Vec<u8>> = self.db.conn()
-            .prepare_cached(
-                "SELECT m.multihash FROM sign_claims s JOIN claims c ON c.id = s.id JOIN multihashes m ON m.id = c.claim
-                 JOIN multihashes b ON b.id = s.by
-                 WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = c.claim)
-                 ORDER BY c.id DESC LIMIT 1",
-            )?
-            .query_row([key.multihash().to_bytes()], |row| row.get(0))
-            .optional()?;
-        row.map(|multihash| sign_cid(&multihash)).transpose()
+        let last = |sql: &str| -> Result<Option<(Id, Vec<u8>)>> {
+            Ok(self.db.conn().prepare_cached(sql)?.query_row([key.multihash().to_bytes()], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
+        };
+        let here = last(
+            "SELECT c.id, m.multihash FROM sign_claims s JOIN claims c ON c.id = s.id JOIN multihashes m ON m.id = c.claim
+             JOIN multihashes b ON b.id = s.by
+             WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = c.claim)
+                 AND NOT EXISTS (SELECT 1 FROM sign_stubs n WHERE n.by = s.by AND n.prev = c.claim)
+             ORDER BY c.id DESC LIMIT 1",
+        )?;
+        let gone = last(
+            "SELECT s.id, m.multihash FROM sign_stubs s JOIN multihashes m ON m.id = s.sign JOIN multihashes b ON b.id = s.by
+             WHERE b.multihash = ?1 AND NOT EXISTS (SELECT 1 FROM sign_claims n WHERE n.by = s.by AND n.prev = s.sign)
+                 AND NOT EXISTS (SELECT 1 FROM sign_stubs n WHERE n.by = s.by AND n.prev = s.sign)
+             ORDER BY s.id DESC LIMIT 1",
+        )?;
+        here.max(gone).map(|(_, multihash)| sign_cid(&multihash)).transpose()
     }
 
-    /// Every sign a key made that's here, in the order they came.
+    /// Every sign a key made that's here, or was and is collected, in the
+    /// order they came.
     pub fn signs_by(&self, key: &Link) -> Result<Vec<Signed>> {
         type Row = (Vec<u8>, Option<Vec<u8>>, i64, i64);
         let rows: Vec<Row> = self.db.conn()
             .prepare_cached(
-                "SELECT m.multihash, p.multihash, s.at, (SELECT count(*) FROM claim_targets t WHERE t.claim = c.id)
-                 FROM sign_claims s JOIN claims c ON c.id = s.id JOIN multihashes m ON m.id = c.claim
-                 JOIN multihashes b ON b.id = s.by LEFT JOIN multihashes p ON p.id = s.prev
-                 WHERE b.multihash = ?1 ORDER BY c.id",
+                "SELECT m.multihash, p.multihash, s.at, s.claims FROM (
+                     SELECT c.id, c.claim AS sign, g.at, g.prev, (SELECT count(*) FROM claim_targets t WHERE t.claim = c.id) AS claims
+                     FROM sign_claims g JOIN claims c ON c.id = g.id WHERE g.by = (SELECT id FROM multihashes WHERE multihash = ?1)
+                     UNION ALL
+                     SELECT id, sign, at, prev, 0 FROM sign_stubs WHERE by = (SELECT id FROM multihashes WHERE multihash = ?1)
+                 ) s JOIN multihashes m ON m.id = s.sign LEFT JOIN multihashes p ON p.id = s.prev ORDER BY s.id",
             )?
             .query_map([key.multihash().to_bytes()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -2157,6 +2207,8 @@ impl ClaimStore {
         conn.prepare_cached("INSERT INTO claim_keys (claim, key) VALUES (?1, ?2)")?.execute([row, key])?;
         if let Claim::Sign(sign) = claim {
             let prev = sign.prev().map(|prev| self.db.intern(prev.multihash())).transpose()?;
+            // Here again, it speaks for itself
+            conn.prepare_cached("DELETE FROM sign_stubs WHERE sign = ?1")?.execute([id])?;
             conn.prepare_cached("INSERT INTO sign_claims (id, by, at, sig, prev) VALUES (?1, ?2, ?3, ?4, ?5)")?
                 .execute(params![row, self.db.intern(sign.by().multihash())?, i64::try_from(sign.at()).unwrap_or(i64::MAX), sign.sig(), prev])?;
         }
@@ -2893,7 +2945,9 @@ impl Store for ClaimStore {
     fn refs(&self) -> Option<&dyn RefIndex> { Some(self) }
 
     /// A claim goes with its rows, and whatever it said of who's
-    /// authorized or what's public is worked out again.
+    /// authorized or what's public is worked out again. A sign leaves its
+    /// place in its key's chain (`sign_stubs`): without it, revoking the
+    /// key would trust nothing signed before the one gone.
     fn remove(&self, key: Key<'_>) -> Result<Option<u64>> {
         let Some((id, kind)) = self.row_of(key)? else {
             return Ok(Some(0));
@@ -2902,6 +2956,9 @@ impl Store for ClaimStore {
         let bytes = crate::dag::len64(claim.block().data());
         self.db.atomically(|| {
             let authorizing = self.changes_who_is_authorized(&claim)?;
+            self.db.conn()
+                .prepare_cached("INSERT OR REPLACE INTO sign_stubs (sign, id, by, at, prev) SELECT c.claim, c.id, s.by, s.at, s.prev FROM sign_claims s JOIN claims c ON c.id = s.id WHERE s.id = ?1")?
+                .execute([id])?;
             self.db.conn().prepare_cached("DELETE FROM claims WHERE id = ?1")?.execute([id])?;
             let reauthorized = authorizing && self.reauthorize()?;
             self.public_changed(&claim, authorizing)?;
@@ -2940,6 +2997,13 @@ impl ClaimStore {
     /// What a claim's about: its targets, by multihash.
     pub fn about(&self, id: Id) -> Result<Vec<Multihash>> {
         self.targets(id)?.iter().map(|target| super::owned(target.multihash())).collect()
+    }
+
+    /// Whether any of what a claim's about is a claim here.
+    pub fn about_a_claim_here(&self, id: Id) -> Result<bool> {
+        Ok(self.db.conn()
+            .prepare_cached("SELECT 1 FROM claim_targets t CROSS JOIN claim_keys k ON k.key = t.target WHERE t.claim = ?1 LIMIT 1")?
+            .exists([id])?)
     }
 
     /// The claims about a block, anchor or claim, by the multihashes

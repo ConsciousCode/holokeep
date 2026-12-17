@@ -93,10 +93,10 @@ about 24 bytes.
   is more than one head, their values are merged (see
   [[Anchors and Names#Forks and merges]]). Every set remains, even after
   another replaces it, so the anchor's history comes for free.
-- **Tombs take effect on dissolved claims immediately.** A tomb deletes the
-  dissolved claims it targets at once, and prevents them from being stored
-  again. A precipitated claim that it targets stays stored as a block until
-  it's collected, but it stops counting.
+- **Tombs take effect immediately.** A claim that a tomb targets stops counting
+  at once, but stays stored, dissolved or not, until it's collected: revoking
+  the tomb's signer before then brings it back. The tomb goes after it. See
+  [[Replication and Retention#Collecting claims]].
 - **Which claims count.** Once a repo has a user, a claim only *counts*
   (has any effect) if it's signed by a key that the user has authorized. A
   tomb, likewise, only retracts anything if it counts. Unsigned claims, and

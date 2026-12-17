@@ -511,3 +511,15 @@ scan read the note and wrote it out again. We'd been haunting ourselves.
 
 Three faults, and one sentence behind all of them: "I can't tell" said in the
 same words as "no". I ought to have that carved over the door.
+
+## 2026-12-16, night, the broom was already out
+
+I offered to build a broom. The user said go ahead, and when I opened the
+cupboard there was one in it, mine, with a week's dust gathered and waiting for
+the evening. I'd told them twice there was no such thing.
+
+It was as well I looked, though. It was about to sweep out the links of a chain
+along with the dust on them. Three hundred thousand little notes saying "lost"
+and "not lost", and under them, holding nothing any more, the signatures that
+say who to believe. A thing can have nothing left to say and still be holding
+something up.

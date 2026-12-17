@@ -61,6 +61,16 @@ pub const GRACE: Duration = super::durability::TTL;
 /// The most blocks in a batch, and so asked of in one request.
 pub const BATCH: usize = 512;
 
+/// The most blocks let go of between looks at how long it's taken.
+pub const STEP: usize = 64;
+
+/// How long letting go of what's due may hold the node.
+///
+/// It answers nothing else then, and a wave of it can be a hundred thousand
+/// claims, so the rest waits for the next turn: long under what members
+/// wait for a ping.
+pub const TURN: Duration = Duration::from_millis(500);
+
 /// A batch of condemned blocks, as this node knows it.
 pub type BatchId = i64;
 
@@ -250,21 +260,24 @@ impl Condemned {
         Ok(pardoned)
     }
 
-    /// Batches past their grace which every member has answered for, with
-    /// when they were condemned and their blocks.
-    pub fn due(&self, members: &[PeerId]) -> Result<Vec<(i64, Vec<Multihash>)>> {
+    /// The first `most` batches past their grace which every member has
+    /// answered for, with when they were condemned and their blocks.
+    pub fn due(&self, members: &[PeerId], most: usize) -> Result<Vec<(i64, Vec<Multihash>)>> {
         let grace = i64::try_from(self.grace.as_secs()).unwrap_or(i64::MAX);
         let cutoff = now().saturating_sub(grace);
         let rows: Vec<(BatchId, i64, String)> = self.db.conn()
             .prepare_cached(
                 "SELECT b.id, b.since, coalesce(group_concat(a.peer, ' '), '') FROM condemn_batches b
                  LEFT JOIN batch_acks a ON a.batch = b.id
-                 WHERE b.since <= ?1 GROUP BY b.id",
+                 WHERE b.since <= ?1 GROUP BY b.id ORDER BY b.since, b.id",
             )?
             .query_map([cutoff], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut due = Vec::new();
         for (batch, since, acks) in rows {
+            if due.len() >= most {
+                break;
+            }
             let acked: Vec<PeerId> = acks.split(' ').filter_map(|peer| PeerId::from_str(peer).ok()).collect();
             if members.iter().all(|member| acked.contains(member)) {
                 due.push((since, self.blocks(batch)?));
@@ -398,10 +411,10 @@ mod tests {
 
         condemned.heard(batch, &a, &Verdict::default()).expect("heard");
         assert!(condemned.unasked(&a, 10).expect("unasked").is_empty());
-        assert!(condemned.due(&[a, b]).expect("due").is_empty(), "b's yet to answer");
+        assert!(condemned.due(&[a, b], usize::MAX).expect("due").is_empty(), "b's yet to answer");
         let verdict = Verdict { kept: vec![ByteBuf::from(key(2).to_bytes())] };
         assert_eq!(condemned.heard(batch, &b, &verdict).expect("heard"), 1);
-        let due: Vec<Vec<Multihash>> = condemned.due(&[a, b]).expect("due").into_iter().map(|(_, keys)| keys).collect();
+        let due: Vec<Vec<Multihash>> = condemned.due(&[a, b], usize::MAX).expect("due").into_iter().map(|(_, keys)| keys).collect();
         assert_eq!(due, [vec![key(1)]], "b keeps 2, which is pardoned");
         assert!(!condemned.is_condemned(key(2).as_ref()).expect("condemned"));
 
@@ -419,6 +432,6 @@ mod tests {
         // And nothing's due before its grace is up
         let patient = Condemned::open(db).expect("open");
         patient.condemn(&[key(3)], None).expect("condemn");
-        assert!(patient.due(&[]).expect("due").is_empty());
+        assert!(patient.due(&[], usize::MAX).expect("due").is_empty());
     }
 }

@@ -3473,6 +3473,9 @@ fn device(dir: &Path, command: DeviceCommand) -> anyhow::Result<()> {
             for fork in repo.forks(&device)? {
                 eprintln!("forks at {}", fork.map_or_else(|| "its start".to_owned(), |fork| fork.to_string()));
             }
+            for gap in repo.claims().context("this repo keeps no claims")?.sign_gaps(&device)? {
+                eprintln!("not here: {gap}");
+            }
         },
         #[cfg(feature = "net")]
         DeviceCommand::Grant { command, devices, rm } => {
@@ -3582,10 +3585,46 @@ fn change_passphrase(dir: &Path, repo: &mut Catalog) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Have the running daemon fetch the signs missing from a key's chain, till
+/// no more come: each may follow another that's missing too.
+#[cfg(feature = "net")]
+fn fetch_gaps(dir: &Path, claims: &holokeep::store::ClaimStore, key: &Link) -> anyhow::Result<()> {
+    let place = holokeep::net::mesh::Place::main(dir);
+    let mut asked = std::collections::HashSet::new();
+    loop {
+        let ask: Vec<Link> = claims.sign_gaps(key)?.into_iter().filter(|cid| asked.insert(cid.to_bytes())).collect();
+        if ask.is_empty() || holokeep::net::daemon::fetch_blocks(&place, &ask)?.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+/// Fetch the signs missing from a key's chain from members, as a node's
+/// sent only those of what it holds: what's trusted up to a sign is found
+/// by following the chain back from it, which ends where one's missing.
+/// Says so if some are nowhere to be had.
+#[cfg_attr(not(feature = "net"), allow(unused_variables))]
+fn mend_chain(dir: &Path, repo: &Catalog, key: &Link) -> anyhow::Result<()> {
+    let claims = repo.claims().context("this repo keeps no claims")?;
+    #[cfg(feature = "net")]
+    fetch_gaps(dir, claims, key)?;
+    let missing = claims.sign_gaps(key)?;
+    if !missing.is_empty() {
+        eprintln!(
+            "warning: {} of {}'s signs aren't here or on any connected member, so what it signed before them can't be told from what a thief might have: it isn't trusted{}",
+            missing.len(),
+            holokeep::keys::peer_id(key),
+            if cfg!(feature = "net") { " (is `hk node run` running, and is every machine connected?)" } else { "" },
+        );
+    }
+    Ok(())
+}
+
 /// Rotate the user's root key: see `DeviceCommand::Rotate`.
 fn rotate(dir: &Path, repo: &mut Catalog, until: Vec<Link>, change: bool) -> anyhow::Result<()> {
     use holokeep::keys::{self, Cost};
     let (signing, _) = repo.latest_root()?.context("the user isn't named by a first event, so there's no key to rotate to: `hk device recovery` names them so")?;
+    mend_chain(dir, repo, &signing)?;
     let claims = repo.claims().context("this repo keeps no claims")?;
     let cutoffs = if until.is_empty() {
         let heads = claims.sign_heads(&signing)?;
@@ -3621,6 +3660,7 @@ fn split(dir: &Path, repo: &mut Catalog, root: &holokeep::keys::Key, until: Vec<
     let own = keys::own_key(dir, uid);
     anyhow::ensure!(!own.exists(), "this account has a device key of its own already, {}", own.display());
     let machine = repo.signer().context("this repo has no key to sign with")?.id();
+    mend_chain(dir, repo, &machine)?;
     let claims = repo.claims().context("this repo keeps no claims")?;
     let cutoffs = if until.is_empty() {
         let heads = claims.sign_heads(&machine)?;
@@ -3685,6 +3725,7 @@ fn revoke_device(dir: &Path, repo: &Catalog, peer: &str, until: &[String], dry_r
     #[cfg(feature = "net")]
     anyhow::ensure!(holokeep::keys::from_peer_id(&holokeep::net::mesh::node_key(dir)?.public().to_peer_id().to_string()).is_none_or(|machine| machine != device), "a node can't revoke the machine it's on");
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    mend_chain(dir, repo, &device)?;
     let mut trusted = Vec::new();
     if until.is_empty() {
         trusted.extend(repo.cutoff_at(&device, now())?);

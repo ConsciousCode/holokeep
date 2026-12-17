@@ -126,8 +126,7 @@ git and in the watch.
   room measure sums every holding each minute (0.57 s on ender); a second `lost` flake (one not seeing what it just
   fetched) unexplained; a mount commit took 3.5 min after restart holding
   the write lock; tiered volumes (idea); `--fix-versions` not yet run on
-  ender; 174,000 tombs of old
-  lost reports and the reports themselves still aren't collected.
+  ender.
 - **Paths everywhere** (0.8.23 to 0.8.25, [[paths-everywhere]]): `.@@`
   is a directory's own versions (the root's at the top); `..` is lexical
   in `hk fs`; file versions show their set time (ctime always); every
@@ -337,10 +336,16 @@ git and in the watch.
   1,373, theseus 439 and 1,143, miny 163 and 1,021; most are garbage yet to be
   collected, so look at how far bubby's fall. `hk lost ls` should name a
   file for every line ([[a-lost-report-kept-itself-alive]]).
-- **Lost reports and their tombs are never collected**: 42% of ender's claims,
-  almost all from false reports since fixed. Offered to the user 2026-12-16. A
-  member gone a whole `ttl` isn't waited for since 0.11.3
-  ([[gone-after-a-ttl]]).
+- **0.12.0 (schema 25) is to be seen live**: false lost reports and their
+  tombs, 42% of ender's claims, come due for collection from the evening of
+  2026-12-16 and over the week after, about 334,000 claims on ender. Collecting
+  goes in turns of half a second, and a collected sign leaves a stub
+  (`sign_stubs`) so its key's chain holds ([[a-collected-sign-broke-the-chain]]).
+  Signs collected by older builds left gaps that stay, unless a member has them.
+- **Not built, the user's to decide**: signing again what's live in the 45 signs
+  on ender that mix a little of it with 487,040 dead names. It'd save about
+  28 MB of 1.56 GB, and what's signed again later is trusted by fewer
+  `--until`s when the key's revoked.
 - A push of what a notice asked for may fail after the member's cursor has
   moved on: a tag on a block already accounted for is then never sent again.
 - `looking for what's lost` still holds miny 9 s before the first batch:
