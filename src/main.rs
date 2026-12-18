@@ -4197,11 +4197,14 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                 if paths.len() > 1 {
                     out!("path\t{}", path.display());
                 }
-                if let Some(anchor) = &located.anchor {
-                    out!("anchor\t{anchor}");
-                    if !located.rel.as_os_str().is_empty() {
+                // The anchor it is the top of, or the one it's within, and where
+                match &located.anchor {
+                    Some(anchor) if located.rel.as_os_str().is_empty() => out!("anchor\t{anchor}"),
+                    Some(anchor) => {
+                        out!("within\t{anchor}");
                         out!("at\t{}", located.rel.display());
-                    }
+                    },
+                    None => {},
                 }
                 let Some(cid) = located.at else {
                     out!("cid\tnone: the anchor's nothing yet");
@@ -4215,7 +4218,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                     Err(e) => out!("kind\tunknown: {e}"),
                 }
                 if let Some(mounted) = fs::mount_point(&repo, &cid).unwrap_or_default() {
-                    out!("mounts\t{mounted}");
+                    out!("anchor\t{mounted}");
                     out!("which is\t{}", repo.anchor_value(&mounted)?.map_or_else(|| "nothing yet".to_owned(), |value| value.to_string()));
                 }
                 if let Some(claims) = repo.claims() {

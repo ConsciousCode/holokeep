@@ -332,17 +332,19 @@ scenario_edits() {
     # A mount point mv'd into another anchor is its link moving, not the
     # anchor copied and emptied
     sh_on one 'mkdir /soup/moving && echo moved > /soup/moving/f && mkdir /soup/links/into'
-    wait_for "one's new mount point to be committed" sh_on one "hk fs stat /soup/moving | grep -q '^mounts	'"
-    mounted=$(sh_on one 'hk fs stat /soup/moving' | sed -n 's/^mounts\t//p')
+    wait_for "one's new mount point to be committed" sh_on one "hk fs stat /soup/moving | grep -q '^anchor	'"
+    mounted=$(sh_on one 'hk fs stat /soup/moving' | sed -n 's/^anchor\t//p')
+    sh_on one 'hk fs stat /soup/links/linked' | grep -qx 'at	linked' || fail "a path in an anchor isn't said to be where in it"
+    sh_on one 'hk fs stat /soup/links/linked' | grep -q '^within	' || fail "a path in an anchor isn't said to be within it"
     sh_on one 'mv /soup/moving /soup/links/into/' || fail "one couldn't mv a mount point into another anchor"
-    wait_for "the moved mount point to name the same anchor" sh_on one "hk fs stat /soup/links/into/moving | grep -qx 'mounts	$mounted'"
+    wait_for "the moved mount point to name the same anchor" sh_on one "hk fs stat /soup/links/into/moving | grep -qx 'anchor	$mounted'"
     holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied"
     wait_for "two to read through the moved mount point" holds two /soup/links/into/moving/f moved
     # So is one in a directory mv'd between anchors, and a hard link
     # between them names what the file is
     sh_on one 'mkdir /soup/shelf && mv /soup/links/into /soup/shelf/ && ln /soup/links/linked/main /soup/shelf/main' || fail "one couldn't mv a directory or hard link into another anchor"
     sh_on one '! test -e /soup/links/into' || fail "mv left the directory behind"
-    wait_for "the mount point mv'd in a directory to name the same anchor" sh_on one "hk fs stat /soup/shelf/into/moving | grep -qx 'mounts	$mounted'"
+    wait_for "the mount point mv'd in a directory to name the same anchor" sh_on one "hk fs stat /soup/shelf/into/moving | grep -qx 'anchor	$mounted'"
     holds one "/soup/anchors/$mounted/f" moved || fail "the anchor was emptied, moved in a directory"
     wait_for "two to read what was moved and linked" holds two /soup/shelf/into/moving/f moved
     holds two /soup/shelf/main "$(printf 'log\nmore')" || fail "two didn't read the hard link between anchors"

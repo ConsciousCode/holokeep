@@ -184,31 +184,40 @@ ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.m
 - Versions are copied out with `cp` like any other file; copying a whole one inside the
   soup names its block again (see Writing).
 
-## Where else: `name@=`
+## Where it is: `name@^`
 
-A name with `@=` after it is a read-only directory of symlinks, one for each place in
-the soup where what that name is (its block) is too: copies under other names, the
-same file in other folders, and older versions that had it. It's the backlinks of
-the block, followed up to names you can go to. (Since 0.12.10.)
+A name with `@^` after it is a read-only directory of symlinks, one for each folder in
+the soup that holds what that name is (its block): the folder it's in, folders where
+it's copied under any name, and older versions of folders that had it. These are the
+block's backlinks, followed up to places you can go to. (Since 0.12.11; 0.12.10 had
+`name@=`, which linked to each copy rather than each folder.)
 
 ```
-$ ls -l photo.jpg@=/
-photo.jpg          -> ../../Pictures/2019/photo.jpg
-IMG_0412.jpg       -> ../../Unsorted/IMG_0412.jpg
-photo~k2a7qz3m.jpg -> ../../Downloads/photo.jpg@@/3
-c.txt              -> ../../cid/bafy…/c.txt
+$ ls -l IMG_0412.jpg@^/
+Unsorted           -> ../../Unsorted
+2019               -> ../../Pictures/2019
+Downloads~k2a7qz3m -> ../../Downloads@@/3
+q7xk2m4abcde       -> ../../cid/bafy…q7xk2m4abcde
 ```
 
-- Each entry is named as the place names it. Where two places use the same name, the
-  one that's there now keeps it (then one in a mounted path over one under
-  `anchors/`, then the first by path), and the others have `~` and
-  a mark put before the extension, as under `tags/`. The mark is of where the link
-  points, so it stays the same while the place does.
-- A place that has it now links straight there, the name itself included. Where only
-  an older version had it, the link is to that version under `@@/`: `path@@/<n>` if
-  the path's folder is still there, else through the nearest folder that is,
-  `dir@@/<n>/rest`. `file name@=/*` shows which are which. A place where no version
-  that's still there to name had it isn't listed.
+- Each entry is named as the folder is. A folder with no name of its own goes by the
+  short name of its anchor or CID: the top of the soup, the top of an anchor that's
+  mounted nowhere, or a kept folder under `cid/`. Where two folders have the same
+  name, the first keeps it, and the others have `~` and a mark of where the link
+  points after it.
+- The order: folders that have it now, then older versions, then kept loose folders;
+  among those, mounted paths before paths under `anchors/`.
+- A folder that has it now is linked to as it is, so `cd` works. Where only an older
+  version had it, the link is to that version of the folder under `@@/`:
+  `dir@@/<n>` if the folder's own parent is still there, else through the nearest
+  folder above that is, `above@@/<n>/dir`. `file name@^/*` shows which are which. A
+  folder where no version still there had it isn't listed.
+- A folder is listed once, however many ways lead to it. An anchor mounted in two
+  places is one folder, listed at the better path: one that's there now, then one
+  that's mounted rather than under `anchors/`.
+- An entry doesn't say what the copy is called in that folder. The mount gives a
+  file the same inode wherever it is, so
+  `find -L name@^/ -maxdepth 2 -samefile name` finds it.
 - What's in an anchor that's mounted nowhere is under `anchors/<anchor>/…`, and
   what's in a kept folder that no anchor has and nothing links to (what `hk add`
   makes, till it's put somewhere) is under `cid/<cid>/…`: it needn't be in the root
@@ -216,10 +225,10 @@ c.txt              -> ../../cid/bafy…/c.txt
   history whose sets are gone, waiting to be collected, and one folder can have
   hundreds of those.
 - The links are relative, so they work wherever the soup is mounted.
-- `.@=` is the folder it's in, as with `.@@`. It works anywhere a name is looked up,
-  `tags/`, `cid/` and `@@/` included: `tags/beach/PXL_xyz.jpg@=/`, `a@@/2@=/`.
+- `.@^` is the folder it's in, as with `.@@`. It works anywhere a name is looked up,
+  `tags/`, `cid/` and `@@/` included: `tags/beach/PXL_xyz.jpg@^/`, `a@@/2@^/`.
 - Like `name@@`, it's never listed, and only looked up where no file has that name.
-  Finding the places climbs every version of what links to the block, so it can take
+  Finding the folders climbs every version of what links to the block, so it can take
   a moment; what's found is kept for 10 seconds, enough for `ls -l` to ask after each.
 - `hk lost ls` names blocks the same way, and lists one under `cid/` (marked "in no
   anchor") only where it has no other name. An anchor's value now counts as current
@@ -557,13 +566,15 @@ everything that's whole at its next tick (every 250 ms), whatever pace an anchor
 written to often has slowed to (see [[#Committing]]). A file still open with writes not
 yet synced isn't whole, so it waits.
 
-- `hk fs stat <path>…` reports the anchor containing the item and its location within
-  it (`at`), its CID and kind, the anchor that a mount point names and that anchor's
-  current value, and the item's tags. It reads what's been committed, after asking the
-  mount to commit (above). It also accepts `machines/<name>/…`, as
-  `anchors/<anchor>/…` of that machine's anchor, and `cid/<cid>/…` and
-  `tags/<tag>/<name>/…`, which belong to no anchor until a path passes through a mount
-  point, so only then does it report one. `--copies` adds how safe the data there is, as
+- `hk fs stat <path>…` reports the anchor the item is `within` and its location there
+  (`at`), or `anchor` if it's an anchor's top; its CID and kind; for a mount point, the
+  `anchor` it names and that anchor's current value (`which is`); and the item's tags.
+  (Before 0.12.11, `within` was `anchor` and a mount point's anchor was `mounts`.) It
+  reads what's been committed, after asking the mount to commit (above). It also
+  accepts `machines/<name>/…`, as `anchors/<anchor>/…` of that machine's anchor, and
+  `cid/<cid>/…` and `tags/<tag>/<name>/…`, which belong to no anchor until a path
+  passes through a mount point, so only then does it report one. Under `cid/` and
+  `anchors/`, a short name does as well as the whole CID, as in the mount. `--copies` adds how safe the data there is, as
   reported by `hk dag health` (see [[Replication and Retention#Checking]]), and `--ask`
   also asks other members.
 - `hk fs rm <path>…` unlinks each path from the anchor that names it, removing a

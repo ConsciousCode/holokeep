@@ -214,3 +214,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   it on the real soup, read-only, found three things the tests hadn't: the order,
   anchor values called replaced at their mount points, and 197 unkept loose
   ancestors of one folder. Each now has a test that fails without its fix.
+- 0.12.11: `name@^/` replaced `@=` at the user's suggestion: folders, not copies,
+  each once however many mount points reach it ([[parents-are-name-at-caret]]);
+  `hk fs` takes short names under `cid/` and `anchors/`, which it had refused
+  while the mount took them; `hk fs stat` says `within` and `anchor` plainly.

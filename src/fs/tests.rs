@@ -76,7 +76,13 @@ fn a_path_under_cid_or_tags_is_found_too_in_no_anchor_until_a_mount_point() {
     assert!(locate(&catalog, &Path::new("cid").join(value.to_string()).join("School")).is_err(), "nothing to change");
     // Through a mount point it's in that anchor
     let found = find(&catalog, &Path::new("cid").join(root.to_string()).join("vault/School")).expect("find");
-    assert_eq!((found.anchor, found.rel.as_path(), found.at), (Some(vault), Path::new("School"), school.clone()));
+    assert_eq!((found.anchor, found.rel.as_path(), found.at), (Some(vault.clone()), Path::new("School"), school.clone()));
+    // A CID or anchor by its short name, as the mount takes it
+    let short = |cid: &Link| crate::store::short::Short(cid).to_string();
+    assert_eq!(find(&catalog, &Path::new("cid").join(short(&value)).join("School")).expect("by its end").at.as_ref(), school.as_ref());
+    let found = find(&catalog, &Path::new("anchors").join(short(&vault)).join("School")).expect("by its end");
+    assert_eq!((found.anchor.as_ref(), found.at.clone()), (Some(&vault), school.clone()));
+    assert!(find(&catalog, &Path::new("anchors").join(short(&value))).is_err(), "no anchor");
 
     // A tagged CID by the tag's name, or the tag's CID
     let tag = crate::claim::tag("term").expect("tag");

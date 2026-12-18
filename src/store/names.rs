@@ -215,6 +215,30 @@ impl Climb<'_> {
         Ok(())
     }
 
+    /// Every name a block's had, and how each stands, by the place in an
+    /// anchor each is of.
+    fn places(&mut self, block: Key<'_>) -> Result<Vec<Names>> {
+        // By anchor and path in it: one place, whichever of the files a
+        // block's of was there, as each version of a file is another
+        let mut places: BTreeMap<(Id, Vec<u8>), Names> = BTreeMap::new();
+        let Some(block) = self.catalog.db.lookup(block)? else {
+            return Ok(Vec::new());
+        };
+        for whole in self.wholes(block)? {
+            let key = self.multihash(whole)?;
+            for (anchor, name) in self.under(whole, DEEPEST)?.iter() {
+                for path in self.paths_of_anchor(*anchor)?.iter() {
+                    let path = joined(path, name);
+                    let standing = self.standing(&path, &key);
+                    let found = places.entry((*anchor, name.clone())).or_default();
+                    let at = found.entry(PathBuf::from(OsStr::from_bytes(&path))).or_insert(standing);
+                    *at = standing.min(*at);
+                }
+            }
+        }
+        Ok(places.into_values().filter(|found| !found.is_empty()).collect())
+    }
+
     /// Every name a block's had, and how each stands.
     fn everywhere(&mut self, block: Key<'_>) -> Result<Names> {
         let mut found = Names::new();
@@ -336,8 +360,10 @@ impl Catalog {
     }
 
     /// Every name a block's had, as `names_of` finds them, each with how
-    /// it stands: not only those that stand best.
-    pub fn places_of(&self, block: Key<'_>) -> Result<Names> {
-        self.climb()?.everywhere(block)
+    /// it stands: not only those that stand best. One lot for each place
+    /// it's in an anchor, with each path that place has: as many as there
+    /// are mount points of the anchor.
+    pub fn places_of(&self, block: Key<'_>) -> Result<Vec<Names>> {
+        self.climb()?.places(block)
     }
 }

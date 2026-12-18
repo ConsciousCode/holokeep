@@ -151,6 +151,25 @@ pub fn locate(catalog: &Catalog, path: &Path) -> Result<Located> {
     Ok(Located { anchor, rel: found.rel, at: found.at, size: found.size })
 }
 
+/// A CID, or an anchor if `anchor`, as a name under `cid/` or `anchors/`
+/// gives it: in full, or by its short name, as the mount takes it. None
+/// if it's neither, or the end of more than one.
+fn named_or_short(catalog: &Catalog, name: &[u8], anchor: bool) -> Result<Option<Link>> {
+    let Ok(text) = std::str::from_utf8(name) else {
+        return Ok(None);
+    };
+    let wanted = |cid: &Link| !anchor || crate::claim::is_anchor(cid);
+    if let Ok(cid) = text.parse::<Link>() {
+        return Ok(Some(cid).filter(wanted));
+    }
+    let mut found = catalog.by_short(text)?;
+    found.retain(wanted);
+    Ok(match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    })
+}
+
 /// Find what's at any path of the soup, following mount points: one of an
 /// anchor, or one under `cid/<cid>` or `tags/<tag>/<name or CID>`.
 pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
@@ -162,11 +181,10 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
             Component::ParentDir | Component::Prefix(_) => return Err(user(format!("{}: `..` goes above the soup's top", path.display()))),
         }
     }
-    let named_cid = |name: &[u8]| std::str::from_utf8(name).ok().and_then(|name| name.parse::<Link>().ok());
     let (mut anchor, mut node, rest) = match names.first().map(Vec::as_slice) {
         Some(b"anchors") => {
             let name = names.get(1).ok_or_else(|| user("anchors/ itself isn't of an anchor: name one"))?;
-            let anchor = named_cid(name).filter(crate::claim::is_anchor).ok_or_else(|| user(format!("{}: not an anchor", String::from_utf8_lossy(name))))?;
+            let anchor = named_or_short(catalog, name, true)?.ok_or_else(|| user(format!("{}: not an anchor, nor the end of one known here", String::from_utf8_lossy(name))))?;
             (Some(anchor.clone()), catalog.anchor_value(&anchor)?, names.get(2..).unwrap_or_default())
         },
         Some(b"machines") => {
@@ -178,7 +196,7 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
         },
         Some(b"cid") => {
             let name = names.get(1).ok_or_else(|| user("cid/ itself is nothing: name a CID under it"))?;
-            let cid = named_cid(name).ok_or_else(|| user(format!("{}: not a CID", String::from_utf8_lossy(name))))?;
+            let cid = named_or_short(catalog, name, false)?.ok_or_else(|| user(format!("{}: not a CID, nor the end of one known here", String::from_utf8_lossy(name))))?;
             (None, Some(cid), names.get(2..).unwrap_or_default())
         },
         Some(b"tags") => {
@@ -394,28 +412,28 @@ pub fn version_named(versions: &[Version], name: &str) -> Option<Numbered> {
     numbered.into_iter().nth(number.checked_sub(1)?)
 }
 
-/// Where in the versions of a path one of these files or directories
-/// was, by multihash, as `Catalog::wholes_of` gives those a block is of.
+/// The version of the directory a path is in that had one of these files
+/// or directories there, by multihash, as `Catalog::wholes_of` gives those
+/// a block is of.
 ///
-/// That's `path@@/<n>`, as the mount has it, if the path's parent is
-/// still there to look it up in; else through the versions of the
-/// nearest of its directories whose parent is, `dir@@/<n>/rest`. The
+/// That's `dir@@/<n>`, as the mount has it, if the directory's own
+/// parent is still there to look it up in; else through the versions of
+/// the nearest directory above whose parent is, `above@@/<n>/dir`. The
 /// latest such version, or none if no version had one there.
-pub fn version_holding<S: std::hash::BuildHasher>(catalog: &Catalog, path: &Path, wholes: &std::collections::HashSet<Vec<u8>, S>) -> Result<Option<PathBuf>> {
-    let mut rest = PathBuf::new();
-    let mut at = path;
+pub fn folder_holding<S: std::hash::BuildHasher>(catalog: &Catalog, path: &Path, wholes: &std::collections::HashSet<Vec<u8>, S>) -> Result<Option<PathBuf>> {
+    let (Some(mut at), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(None);
+    };
+    let mut rest = PathBuf::from(name);
     while let (Some(parent), Some(name)) = (at.parent(), at.file_name()) {
         if let Ok((anchor, rel)) = logged(catalog, at) {
             for version in numbered(&log(catalog, &anchor, &rel)?).into_iter().rev() {
-                let had = if rest.as_os_str().is_empty() {
-                    Some(version.cid.clone())
-                } else {
-                    find(catalog, &Path::new("cid").join(version.cid.to_string()).join(&rest)).ok().and_then(|found| found.at)
-                };
+                let had = find(catalog, &Path::new("cid").join(version.cid.to_string()).join(&rest)).ok().and_then(|found| found.at);
                 if had.is_some_and(|had| wholes.contains(&had.multihash().to_bytes())) {
                     let mut versioned = name.to_os_string();
                     versioned.push("@@");
-                    return Ok(Some(under(parent.join(versioned).join(&version.name), &rest)));
+                    let found = under(parent.join(versioned).join(&version.name), &rest);
+                    return Ok(found.parent().map(Path::to_path_buf));
                 }
             }
             return Ok(None);

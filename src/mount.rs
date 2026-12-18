@@ -55,7 +55,7 @@ use crate::store::Catalog;
 use crate::store::overlay;
 
 use crate::rules;
-mod same;
+mod parents;
 mod served;
 mod write;
 use write::{Committer, Filler, Handle};
@@ -126,11 +126,11 @@ enum Inode {
     /// what the path's name with `@@` after it names, as in `ClearCase`,
     /// looked up in the directory it's reached through.
     Versions(Link, PathBuf, Via),
-    /// Where else what a name is, is: what the name with `@=` after it
-    /// names, of the block it is (see `same`).
-    Same(Link, Via),
+    /// The directories what a name is, is in: what the name with `@^`
+    /// after it names, of the block it is (see `parents`).
+    Parents(Link, Via),
     /// A symlink of the mount's own, to where it says: an entry of a
-    /// `name@=/`, or a CID or anchor by its short name, to it in full.
+    /// `name@^/`, or a CID or anchor by its short name, to it in full.
     Pointer(Vec<u8>),
 }
 
@@ -252,7 +252,7 @@ impl Inodes {
             Some(Inode::Loose(_)) => 3,
             Some(Inode::Node(_, via)) => via.map_or(2, |(dir, _)| dir),
             Some(Inode::Versions(_, _, via)) => via.map_or(3, |(dir, _)| dir),
-            Some(Inode::Same(_, via)) => via.map_or(ROOT, |(dir, _)| dir),
+            Some(Inode::Parents(_, via)) => via.map_or(ROOT, |(dir, _)| dir),
             Some(Inode::Served(anchor, service, rel, via)) => match rel.parent() {
                 Some(above) if !rel.as_os_str().is_empty() => self.of(Inode::Served(anchor, service, above.to_path_buf(), via)),
                 Some(_) | None => via.map_or(3, |(dir, _)| dir),
@@ -278,7 +278,7 @@ impl Inodes {
             Inode::Path(anchor, rel, via) => [b"p".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Loose(name) => [b"l".as_slice(), name].concat(),
             Inode::Versions(anchor, rel, via) => [b"v".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
-            Inode::Same(block, via) => [b"e".as_slice(), &block.to_bytes(), &Self::via_key(via)].concat(),
+            Inode::Parents(block, via) => [b"e".as_slice(), &block.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Pointer(target) => [b"y".as_slice(), target].concat(),
             Inode::Served(anchor, service, rel, via) => {
                 [b"s".as_slice(), &anchor.to_bytes(), &Self::via_key(via), service.as_bytes(), &[0], rel.as_os_str().as_bytes()].concat()
@@ -297,7 +297,7 @@ impl Inodes {
 
     fn of(&mut self, inode: Inode) -> u64 {
         let key = match &inode {
-            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Same(..) | Inode::Pointer(_) => Self::key(&inode),
+            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Parents(..) | Inode::Pointer(_) => Self::key(&inode),
             Inode::Root => return 1,
             Inode::Cids => return 2,
             Inode::Anchors => return 3,
@@ -435,9 +435,9 @@ pub struct Soup {
     tag_entries: Mutex<HashMap<String, TagEntries>>,
     /// Directory listings open, by handle.
     listings: Arc<Mutex<HashMap<u64, std::sync::Arc<Vec<Entry>>>>>,
-    /// What's in each `name@=/` looked up, by its inode number, and when
-    /// that was worked out (see `same`).
-    places: Mutex<HashMap<u64, (std::time::Instant, same::Places)>>,
+    /// What's in each `name@^/` looked up, by its inode number, and when
+    /// that was worked out (see `parents`).
+    parents: Mutex<HashMap<u64, (std::time::Instant, parents::Parents)>>,
     /// Directories' rules files as last read, by anchor and path.
     rules: Mutex<HashMap<(Vec<u8>, PathBuf), RulesRead>>,
     next_handle: Arc<AtomicU64>,
@@ -572,7 +572,7 @@ impl Soup {
             sizes: Mutex::new(HashMap::new()),
             set_at: Mutex::new(HashMap::new()),
             tag_entries: Mutex::new(HashMap::new()),
-            places: Mutex::new(HashMap::new()),
+            parents: Mutex::new(HashMap::new()),
             listings: Arc::new(Mutex::new(HashMap::new())),
             rules: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
@@ -999,6 +999,19 @@ impl Soup {
         Ok((self.versions_of(catalog, (anchor, of), (dir, name))?, None))
     }
 
+    /// A CID, or an anchor if `anchor`, by its short name (see
+    /// `crate::store::short`): a link to it in full, beside it, so
+    /// `readlink` says it. Nothing if no one, or more than one, ends so.
+    fn short_pointer(catalog: &Catalog, name: &OsStr, anchor: bool) -> Result<Inode, Errno> {
+        let text = name.to_str().ok_or(Errno::ENOENT)?;
+        let mut found = catalog.by_short(text).map_err(store_errno)?;
+        found.retain(|cid| !anchor || crate::claim::is_anchor(cid));
+        match found.as_slice() {
+            [one] => Ok(Inode::Pointer(one.to_string().into_bytes())),
+            _ => Err(Errno::ENOENT),
+        }
+    }
+
     /// A name of `tags/`, if it's there: a tag, or a query of them, as
     /// `crate::tags::shown` writes them.
     fn tag_named(catalog: &Catalog, name: &OsStr) -> Result<Inode, Errno> {
@@ -1296,10 +1309,11 @@ impl Soup {
     }
 
     /// What a name in a directory is, or if there's nothing of that name
-    /// and it ends in `@=`, where else what it names is (see `same`).
+    /// and it ends in `@^`, the directories what it names is in (see
+    /// `parents`).
     fn resolve_with(&self, parent: u64, name: &OsStr, place: bool) -> Result<FileAttr, Errno> {
         match self.resolve_here(parent, name, place) {
-            Err(Errno::ENOENT) => self.same_named(parent, name).map_err(|_| Errno::ENOENT),
+            Err(Errno::ENOENT) => self.parents_named(parent, name).map_err(|_| Errno::ENOENT),
             resolved => resolved,
         }
     }
@@ -1369,9 +1383,9 @@ impl Soup {
             },
             Inode::Loose(_) | Inode::Pointer(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
-            Inode::Same(block, _) => {
-                let places = self.places(&catalog, dir, &block)?;
-                let (_, target) = places.iter().find(|(named, _)| named.as_slice() == name.as_bytes()).ok_or(Errno::ENOENT)?;
+            Inode::Parents(block, _) => {
+                let parents = self.parents_of(&catalog, dir, &block)?;
+                let (_, target) = parents.iter().find(|(named, _)| named.as_slice() == name.as_bytes()).ok_or(Errno::ENOENT)?;
                 Inode::Pointer(target.clone())
             },
             Inode::Path(anchor, rel, via) => {
@@ -1481,9 +1495,9 @@ impl Soup {
                 self.note_set(ino, &versions);
                 with_kinds(versions.into_iter().map(|version| (version.name.clone().into_bytes(), Inode::Node(version.cid, Some((ino, version.name.into_bytes()))))).collect())?
             },
-            Inode::Same(block, _) => {
-                let places = self.places(&catalog, ino, &block)?;
-                places.iter().map(|(name, target)| (name.clone(), Inode::Pointer(target.clone()), Kind::Symlink(target.clone()))).collect()
+            Inode::Parents(block, _) => {
+                let parents = self.parents_of(&catalog, ino, &block)?;
+                parents.iter().map(|(name, target)| (name.clone(), Inode::Pointer(target.clone()), Kind::Symlink(target.clone()))).collect()
             },
             Inode::Loose(_) | Inode::Pointer(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) => return Err(Errno::EIO),
@@ -4215,17 +4229,21 @@ mod tests {
         assert_eq!(read(&soup, &format!("{top}/x@@")), b"real");
     }
 
-    /// A name with `@=` after it is where else what it is, is: a link to
-    /// each place, named as it names it, told apart by a mark where names
-    /// are shared; to the version that had it, under `@@/`, where that's
-    /// older; under `cid/` where it's in no anchor. A CID or anchor by its
-    /// short name is a link to it in full.
+    /// A name with `@^` after it is the directories what it is, is in: a
+    /// link to each, named as it is, or by the short name of its anchor or
+    /// CID where it has none, told apart by a mark where names are shared;
+    /// to the version of it that had it, under `@@/`, where that's older;
+    /// under `cid/` where it's in no anchor. A directory through two mount
+    /// points is one. A CID or anchor by its short name is a link to it in
+    /// full.
     #[test]
-    fn a_name_with_at_equals_after_it_is_where_else_it_is() {
-        let scratch = Scratch::new("mount-same");
+    fn a_name_with_a_caret_after_it_is_the_directories_it_is_in() {
+        let scratch = Scratch::new("mount-parents");
         let (soup, anchor, repo) = writable(&scratch);
         let top = format!("anchors/{anchor}");
         save(&soup, &anchor, "c", b"sea");
+        // Twice in one directory, which is one it's in
+        save(&soup, &anchor, "twice", b"sea");
         save(&soup, &anchor, "a", b"second");
         // Had once by a name that sorts before the others
         save(&soup, &anchor, "0", b"sea");
@@ -4249,45 +4267,52 @@ mod tests {
         drop(catalog);
         // The first mounted at the top, by a name after `anchors`
         soup.symlink(ROOT, OsStr::new("z"), Path::new(&format!("/anchors/{anchor}"))).expect("mount");
+        // And in the other, as the wiki is in an old anchor besides the top
+        let within = ino(&soup, &format!("anchors/{other}")).expect("other").ino.0;
+        soup.symlink(within, OsStr::new("m"), Path::new(&format!("/anchors/{anchor}"))).expect("mount");
         soup.commit();
 
-        // Where it is now, mounted, then under `anchors/`, then where it
-        // was, then in nothing anchored; from five down
+        // Those it's in now, mounted, then under `anchors/`, then where it
+        // was, then in nothing anchored; from five down, and those through
+        // the other mount point not again
         let links = |path: &str| -> Vec<(String, String)> {
             names(&soup, path).into_iter().map(|name| {
                 let target = soup.link(ino(&soup, &format!("{path}/{name}")).expect("entry").ino.0).expect("link");
                 (name, String::from_utf8(target).expect("utf-8"))
             }).collect()
         };
-        let found = links(&format!("{top}/dir/deep/c@="));
+        let short = |cid: &Link| crate::store::short::Short(cid).to_string();
+        let found = links(&format!("{top}/dir/deep/c@^"));
         let up = "../".repeat(5);
-        let marks: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(found.len(), 5, "{found:?}");
-        assert_eq!(found.first().expect("first"), &("c".to_owned(), format!("{up}z/c")));
-        assert_eq!(found.get(1).expect("second").1, format!("{up}z/dir/deep/c"));
-        assert_eq!(found.get(2).expect("third").1, format!("{up}anchors/{other}/c"));
-        assert_eq!(found.get(3).expect("fourth"), &("0".to_owned(), format!("{up}z/0@@/1")));
-        assert_eq!(found.get(4).expect("fifth").1, format!("{up}cid/{loose}/c"));
-        assert!([1, 2, 4].iter().all(|&at| marks.get(at).is_some_and(|name| name.starts_with("c~") && name.len() == 10)), "{marks:?}");
-        for (_, target) in &found {
-            assert_eq!(read(&soup, target.trim_start_matches("../")), b"sea", "{target}");
+        assert_eq!(found.first().expect("first"), &("z".to_owned(), format!("{up}z")));
+        assert_eq!(found.get(1).expect("second"), &("deep".to_owned(), format!("{up}z/dir/deep")));
+        assert_eq!(found.get(2).expect("third"), &(short(&other), format!("{up}anchors/{other}")));
+        let (name, was) = found.get(3).expect("fourth");
+        assert!(name.starts_with("z~") && name.len() == 10 && was.starts_with(&format!("{up}z@@/")), "{name} {was}");
+        assert_eq!(found.get(4).expect("fifth"), &(short(&loose), format!("{up}cid/{loose}")));
+        for (at, (_, target)) in found.iter().enumerate() {
+            let name = if at == 3 { "0" } else { "c" };
+            assert_eq!(read(&soup, &format!("{}/{name}", target.trim_start_matches("../"))), b"sea", "{target}");
         }
-        assert!(!names(&soup, &format!("{top}/dir/deep")).iter().any(|name| name.contains("@=")), "never listed");
-        assert_eq!(links(&format!("{top}/dir/deep/.@=")), [("deep".to_owned(), format!("{up}z/dir/deep"))], "a directory's own");
-        assert_eq!(links("z/.@="), [("z".to_owned(), "../../z".to_owned())], "an anchor's value, where it's mounted, as it is now");
+        assert!(!names(&soup, &format!("{top}/dir/deep")).iter().any(|name| name.contains("@^")), "never listed");
+        assert_eq!(links(&format!("{top}/dir/deep/.@^")), [("dir".to_owned(), format!("{up}z/dir"))], "a directory's own");
+        let root = Catalog::open_repo(&repo).expect("catalog").root_anchor().expect("root").expect("a root");
+        assert_eq!(links("z/.@^"), [(short(&root), "../..".to_owned())], "an anchor's value, where it's mounted, as it is now: in the top");
 
-        // An older version's, through the version that had it
-        assert_eq!(links(&format!("{top}/a@@/1@=")), [("a".to_owned(), format!("{}z/a@@/1", "../".repeat(4)))]);
-        assert_eq!(read(&soup, &format!("{top}/a@@/1")), b"first");
-        assert_eq!(ino(&soup, &format!("{top}/never@=")).err(), Some(Errno::ENOENT));
-        assert_eq!(ino(&soup, &format!("{top}/@=")).err(), Some(Errno::ENOENT));
+        // An older version's, through the version of the directory that had it
+        let found = links(&format!("{top}/a@@/1@^"));
+        let [(name, was)] = found.as_slice() else { panic!("{found:?}") };
+        assert!(name == "z" && was.starts_with(&format!("{}z@@/", "../".repeat(4))), "{name} {was}");
+        assert_eq!(read(&soup, &format!("{}/a", was.trim_start_matches("../"))), b"first");
+        assert_eq!(ino(&soup, &format!("{top}/never@^")).err(), Some(Errno::ENOENT));
+        assert_eq!(ino(&soup, &format!("{top}/@^")).err(), Some(Errno::ENOENT));
 
         // A name that's taken is what it is
-        save(&soup, &anchor, "x@=", b"real");
-        assert_eq!(read(&soup, &format!("{top}/x@=")), b"real");
+        save(&soup, &anchor, "x@^", b"real");
+        assert_eq!(read(&soup, &format!("{top}/x@^")), b"real");
 
         // Short names, to the CID or anchor in full beside them
-        let short = |cid: &Link| crate::store::short::Short(cid).to_string();
         let pointer = |path: &str| soup.link(ino(&soup, path).expect("short").ino.0).expect("link");
         assert_eq!(pointer(&format!("cid/{}", short(&loose))), loose.to_string().into_bytes());
         assert_eq!(pointer(&format!("anchors/{}", short(&anchor))), anchor.to_string().into_bytes());

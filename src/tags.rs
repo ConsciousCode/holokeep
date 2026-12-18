@@ -369,13 +369,8 @@ pub(crate) fn marked(digest: &[u8]) -> String {
 /// A name shared with others, told apart by `mark`, put before its
 /// extension, if it has one.
 fn told_apart(name: &[u8], block: &Link) -> Vec<u8> {
-    told_apart_by(name, &mark(block))
-}
-
-/// A name told apart by a mark put before its extension, if it has one.
-pub(crate) fn told_apart_by(name: &[u8], mark: &str) -> Vec<u8> {
     let (stem, extension) = split(name);
-    [stem, b"~", mark.as_bytes(), extension].concat()
+    [stem, b"~", mark(block).as_bytes(), extension].concat()
 }
 
 /// A name's stem and its extension, from its last `.`, if that's not at
