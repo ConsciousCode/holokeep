@@ -5158,6 +5158,7 @@ fn shown<'a>(names: &'a Names, older: &'a str) -> impl Iterator<Item = String> +
             Standing::Now => String::new(),
             Standing::Older => format!("\t{older}"),
             Standing::Gone => "\tgone since".to_owned(),
+            Standing::Loose => "\tin no anchor".to_owned(),
         };
         format!("{path}{note}")
     })

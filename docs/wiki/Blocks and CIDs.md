@@ -75,6 +75,10 @@ name too, or any other part of the CID's end from 8 characters up.
 - **If several match**, the command refuses, and prints each one in full.
 - **Paths come first.** A name that's a path in the soup is read as that path.
   Anything with a `/` in it is only ever a path.
+- **In the mount**, `cid/<short>` and `anchors/<short>` are symlinks to the full
+  CID (since 0.12.10): see [[Mount]].
+- **Not indexed yet.** Finding one reads every hash the repo knows, up to a second
+  on a million. An index of their ends waits for the next schema change.
 
 Some CIDs have no short name, and are always shown in full. A CIDv0 isn't in
 base32. [[#Identity CIDs]] end in their contents, not in a hash: a claim about a

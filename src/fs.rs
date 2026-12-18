@@ -394,6 +394,44 @@ pub fn version_named(versions: &[Version], name: &str) -> Option<Numbered> {
     numbered.into_iter().nth(number.checked_sub(1)?)
 }
 
+/// Where in the versions of a path one of these files or directories
+/// was, by multihash, as `Catalog::wholes_of` gives those a block is of.
+///
+/// That's `path@@/<n>`, as the mount has it, if the path's parent is
+/// still there to look it up in; else through the versions of the
+/// nearest of its directories whose parent is, `dir@@/<n>/rest`. The
+/// latest such version, or none if no version had one there.
+pub fn version_holding<S: std::hash::BuildHasher>(catalog: &Catalog, path: &Path, wholes: &std::collections::HashSet<Vec<u8>, S>) -> Result<Option<PathBuf>> {
+    let mut rest = PathBuf::new();
+    let mut at = path;
+    while let (Some(parent), Some(name)) = (at.parent(), at.file_name()) {
+        if let Ok((anchor, rel)) = logged(catalog, at) {
+            for version in numbered(&log(catalog, &anchor, &rel)?).into_iter().rev() {
+                let had = if rest.as_os_str().is_empty() {
+                    Some(version.cid.clone())
+                } else {
+                    find(catalog, &Path::new("cid").join(version.cid.to_string()).join(&rest)).ok().and_then(|found| found.at)
+                };
+                if had.is_some_and(|had| wholes.contains(&had.multihash().to_bytes())) {
+                    let mut versioned = name.to_os_string();
+                    versioned.push("@@");
+                    return Ok(Some(under(parent.join(versioned).join(&version.name), &rest)));
+                }
+            }
+            return Ok(None);
+        }
+        rest = under(Path::new(name).to_path_buf(), &rest);
+        at = parent;
+    }
+    Ok(None)
+}
+
+/// A path with another under it, which may be nothing: not with a `/`
+/// after it then, as `join` would put.
+fn under(path: PathBuf, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() { path } else { path.join(rest) }
+}
+
 /// Set each anchor to what it is with marks over it: one set each, of
 /// every head it has.
 fn edit(catalog: &mut Catalog, edits: BTreeMap<Vec<u8>, (Link, Marks)>) -> Result<Vec<(Link, Link)>> {

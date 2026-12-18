@@ -43,6 +43,7 @@ become. Add a line to the right index for each new note.
 - [finding-without-hierarchy](decisions/finding-without-hierarchy.md): cp links by CID, name@@ versions, tag queries , + -, collections as folders of whatever is tagged collections, names per listing, ext: tags at import, explicit derived views
 - [keys-shown-by-name](decisions/keys-shown-by-name.md): listings show key names, `<login>@<host>` for account keys; access still by peer ID
 - [cids-shown-by-their-end](decisions/cids-shown-by-their-end.md): listings show the last 12 characters, taken back by any command; never stored or sent
+- [where-else-is-name-at-equals](decisions/where-else-is-name-at-equals.md): `name@=/` links to every place a block is, flat with ~marks; short CIDs link to full ones in the mount; index of ends deferred
 - [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order
 - [public-pull-not-push](decisions/public-pull-not-push.md): the mesh pushes, Amino pulls; credit, `cooperative`, leases

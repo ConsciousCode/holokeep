@@ -585,3 +585,24 @@ A claim about a block is small enough to live in its own name, and it ends by
 saying which block. So the tag on a thing has the thing's own tail. Two hundred
 thousand of them. I found it by counting again before wiring it in, which is
 the cheap time to find it.
+
+## 2026-12-17, evening, where else
+
+Two today. Keys got names: the device keys made by a split had never been
+named, yet they sign nearly everything, so every log line said a peer ID
+where a person was meant. Then `name@=/`: point at a file and see everywhere
+else it lives.
+
+I offered a tree of paths first, and the user saw what I didn't: a tree
+answers "which of the places I already know about", when the question is
+"where". Flat, named as each place names it, one `ls -l`. Better.
+
+The tests passed, and then the real soup said three things they hadn't. The
+wrong copy kept the bare name. The current wiki called itself old, because
+"what's there" at a mount point was the link and not the anchor, a bug
+`hk lost ls` had all along. And one Downloads folder had 197 loose
+ancestors, every one old history whose sets are gone, waiting for the
+sweep. Only a kept loose folder is a place; the rest is moulted skin.
+
+Look at the real hoard before calling it done. Small tests are tidy rooms,
+and the soup is an attic.

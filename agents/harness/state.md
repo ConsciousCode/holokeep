@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-15
+modified: 2026-12-17
 metadata:
   type: project
 ---
@@ -378,6 +378,12 @@ git and in the watch.
   clearing out Unsorted and Downloads. The watch on `~/Downloads` stays: they like
   it as a folder that adds whatever's put in it. Its anchor is mounted nowhere;
   the soup's `Downloads` is another.
+- **`name@=/`** (0.12.10, [[where-else-is-name-at-equals]]): links to every place
+  a name's block is; `cid/<short>` and `anchors/<short>` link to the full CID.
+  Looking up a short name reads every hash: **index CID ends with the next schema
+  change**, as the user asked. `hk fs` and `hk shell` don't take `@=` yet. An
+  unmounted anchor `…qmmhd4penyyy` holds a second `wiki` (and `.obsidian`), so wiki
+  pages show two places: the user may want to know.
 - **Keys by name in listings** (0.12.9, [[keys-shown-by-name]]): each machine
   names its account key `<login>@<host>` when its daemon restarts on 0.12.9.
 - **Short CIDs in listings** (0.12.8, [[cids-shown-by-their-end]]), and `hk lost ls`

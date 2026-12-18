@@ -7,7 +7,9 @@
 //! of a directory comes to one name; then on from the anchor itself, from
 //! whatever mounts it, to the next; and so to the root. Whether a path
 //! found so is there now is asked of the soup, from the top down, as its
-//! anchors are now.
+//! anchors are now. What climbs to no anchor, to a directory that nothing
+//! links to but a keep, is named from that, under `cid/`: what's in one
+//! nothing keeps is on its way out, as history whose sets are gone.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -32,6 +34,11 @@ pub enum Standing {
     Older,
     /// Nothing's there any more.
     Gone,
+    /// Under `cid/`: in a directory no anchor has had, which nothing links
+    /// to but a keep, as what `hk add` makes is till it's put somewhere. It's always
+    /// there, being named by its CID, but a name of any other standing is
+    /// better.
+    Loose,
 }
 
 /// Names under anchors: each anchor, and the path from it.
@@ -41,10 +48,10 @@ type Under = BTreeSet<(Id, Vec<u8>)>;
 pub type Names = BTreeMap<PathBuf, Standing>;
 
 /// Whether what has these names may be of what's there now: one of them
-/// is, or it has none, so nothing says it isn't.
+/// is, or is loose, or it has none, so nothing says it isn't.
 #[must_use]
 pub fn may_be_now(names: &Names) -> bool {
-    names.is_empty() || names.values().any(|standing| *standing == Standing::Now)
+    names.is_empty() || names.values().any(|standing| matches!(standing, Standing::Now | Standing::Loose))
 }
 
 /// Those of its names that stand best, and under `anchors/` only where it
@@ -77,8 +84,9 @@ struct Climb<'a> {
     anchors: HashMap<Id, Rc<BTreeSet<Vec<u8>>>>,
     /// The anchors being climbed from, which may be mounted in each other.
     within: HashSet<Id>,
-    /// What's at a path now, by its multihash.
-    now: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    /// What's at a path now, by multihash: at a mount point, the link and
+    /// what its anchor is.
+    now: HashMap<Vec<u8>, Option<Vec<Vec<u8>>>>,
 }
 
 /// A path with a name after it, either of which may be nothing.
@@ -125,7 +133,12 @@ impl Climb<'_> {
         }
         let mut found: Under = self.set_on(node)?.into_iter().map(|anchor| (anchor, Vec::new())).collect();
         if let Some(deeper) = depth.checked_sub(1) {
-            for (parent, name) in self.links_to(node)? {
+            let parents = self.links_to(node)?;
+            // A top of its own, named from under `cid/`
+            if parents.is_empty() && found.is_empty() {
+                found.insert((node, Vec::new()));
+            }
+            for (parent, name) in parents {
                 found.extend(self.under(parent, deeper)?.iter().map(|(anchor, path)| (*anchor, joined(path, &name))));
             }
         }
@@ -143,7 +156,8 @@ impl Climb<'_> {
     }
 
     /// The paths an anchor's been mounted at, from the root; or where
-    /// `anchors/` has it, if it's been at none.
+    /// `anchors/` has it, if it's been at none. For a top that's no anchor,
+    /// where `cid/` has it, if it's kept.
     fn paths_of_anchor(&mut self, anchor: Id) -> Result<Rc<BTreeSet<Vec<u8>>>> {
         if let Some(found) = self.anchors.get(&anchor) {
             return Ok(found.clone());
@@ -158,8 +172,17 @@ impl Climb<'_> {
                 found.extend(self.paths(mount)?);
             }
             self.within.remove(&anchor);
-            if found.is_empty() && let Some(cid) = cid {
-                found.insert(format!("anchors/{cid}").into_bytes());
+            match cid {
+                Some(cid) if found.is_empty() => {
+                    found.insert(format!("anchors/{cid}").into_bytes());
+                },
+                Some(_) => {},
+                None => {
+                    let key = super::decode_key("names", &self.multihash(anchor)?)?;
+                    if self.catalog.claims.as_ref().map(|claims| claims.kept(key.as_ref())).transpose()?.unwrap_or_default() {
+                        found.extend(self.catalog.cid_of(key.as_ref())?.map(|top| format!("cid/{top}").into_bytes()));
+                    }
+                },
             }
             // Found from within another's climb, it may be short of those
             // through it
@@ -192,6 +215,18 @@ impl Climb<'_> {
         Ok(())
     }
 
+    /// Every name a block's had, and how each stands.
+    fn everywhere(&mut self, block: Key<'_>) -> Result<Names> {
+        let mut found = Names::new();
+        let Some(block) = self.catalog.db.lookup(block)? else {
+            return Ok(found);
+        };
+        for whole in self.wholes(block)? {
+            self.name(whole, &mut found)?;
+        }
+        Ok(found)
+    }
+
     fn multihash(&self, id: Id) -> Result<Vec<u8>> {
         Ok(self.catalog.db.conn().prepare_cached("SELECT multihash FROM multihashes WHERE id = ?1")?.query_row([id], |row| row.get(0))?)
     }
@@ -205,12 +240,17 @@ impl Climb<'_> {
     }
 
     fn standing(&mut self, path: &[u8], whole: &[u8]) -> Standing {
+        if path.starts_with(b"cid/") {
+            return Standing::Loose;
+        }
         let catalog = self.catalog;
         let now = self.now.entry(path.to_vec()).or_insert_with(|| {
-            crate::fs::find(catalog, Path::new(OsStr::from_bytes(path))).ok().and_then(|found| found.at).map(|cid| cid.multihash().to_bytes())
+            let at = crate::fs::find(catalog, Path::new(OsStr::from_bytes(path))).ok().and_then(|found| found.at)?;
+            let value = crate::fs::mount_point(catalog, &at).ok().flatten().and_then(|anchor| catalog.anchor_value(&anchor).ok().flatten());
+            Some([Some(at), value].into_iter().flatten().map(|cid| cid.multihash().to_bytes()).collect())
         });
         match now {
-            Some(now) if now == whole => Standing::Now,
+            Some(now) if now.iter().any(|now| now == whole) => Standing::Now,
             Some(_) => Standing::Older,
             None => Standing::Gone,
         }
@@ -279,17 +319,25 @@ impl Catalog {
     /// mounted the anchor. None for one that nothing in the soup has had.
     pub fn names_of<'a>(&self, blocks: impl IntoIterator<Item = Key<'a>>) -> Result<Vec<Names>> {
         let mut climb = self.climb()?;
-        blocks.into_iter()
-            .map(|block| {
-                let mut found = Names::new();
-                let Some(block) = self.db.lookup(block)? else {
-                    return Ok(found);
-                };
-                for whole in climb.wholes(block)? {
-                    climb.name(whole, &mut found)?;
-                }
-                Ok(best(found))
-            })
-            .collect()
+        blocks.into_iter().map(|block| Ok(best(climb.everywhere(block)?))).collect()
+    }
+
+    /// The files and directories a block's of, by multihash: itself, and
+    /// those it's a piece of, as names are found for.
+    pub fn wholes_of(&self, block: Key<'_>) -> Result<HashSet<Vec<u8>>> {
+        let climb = self.climb()?;
+        let mut wholes = HashSet::from([block.to_bytes()]);
+        if let Some(id) = self.db.lookup(block)? {
+            for whole in climb.wholes(id)? {
+                wholes.insert(climb.multihash(whole)?);
+            }
+        }
+        Ok(wholes)
+    }
+
+    /// Every name a block's had, as `names_of` finds them, each with how
+    /// it stands: not only those that stand best.
+    pub fn places_of(&self, block: Key<'_>) -> Result<Names> {
+        self.climb()?.everywhere(block)
     }
 }

@@ -16,6 +16,13 @@ machines/<name>/…   each machine's machine anchor, as its shell
 (An *anchor* is a permanent identity whose value changes; a *CID* is the name of a
 block by its hash. See [[Data Soup]].)
 
+A short name (the last 12 characters of a CID, as listings show it: see
+[[Blocks and CIDs#Short names]]) works under `cid/` and `anchors/` as a symlink to the
+whole CID beside it, so `readlink ~/soup/cid/q7xk2m4abcde` says the CID in full, and
+`cd ~/soup/cid/q7xk2m4abcde` goes there. A short name that matches nothing, or more
+than one CID, isn't there. Finding one reads every hash the repo knows, about half a
+second on a million; the kernel then keeps it for a second. (Since 0.12.10.)
+
 UnixFS (the IPFS file format) directories appear as directories, files as files, and
 symlinks as symlinks, except for mount points (below). A block with any other codec
 reads as its raw bytes. Another account's blocks are treated as nonexistent. Anchors
@@ -176,6 +183,47 @@ ClearCase's version-extended names: `Mount.md@@/` holds each version of `Mount.m
   looked up when no file of that name exists, so a real file named `x@@` is that file.
 - Versions are copied out with `cp` like any other file; copying a whole one inside the
   soup names its block again (see Writing).
+
+## Where else: `name@=`
+
+A name with `@=` after it is a read-only directory of symlinks, one for each place in
+the soup where what that name is (its block) is too: copies under other names, the
+same file in other folders, and older versions that had it. It's the backlinks of
+the block, followed up to names you can go to. (Since 0.12.10.)
+
+```
+$ ls -l photo.jpg@=/
+photo.jpg          -> ../../Pictures/2019/photo.jpg
+IMG_0412.jpg       -> ../../Unsorted/IMG_0412.jpg
+photo~k2a7qz3m.jpg -> ../../Downloads/photo.jpg@@/3
+c.txt              -> ../../cid/bafy…/c.txt
+```
+
+- Each entry is named as the place names it. Where two places use the same name, the
+  one that's there now keeps it (then one in a mounted path over one under
+  `anchors/`, then the first by path), and the others have `~` and
+  a mark put before the extension, as under `tags/`. The mark is of where the link
+  points, so it stays the same while the place does.
+- A place that has it now links straight there, the name itself included. Where only
+  an older version had it, the link is to that version under `@@/`: `path@@/<n>` if
+  the path's folder is still there, else through the nearest folder that is,
+  `dir@@/<n>/rest`. `file name@=/*` shows which are which. A place where no version
+  that's still there to name had it isn't listed.
+- What's in an anchor that's mounted nowhere is under `anchors/<anchor>/…`, and
+  what's in a kept folder that no anchor has and nothing links to (what `hk add`
+  makes, till it's put somewhere) is under `cid/<cid>/…`: it needn't be in the root
+  to be found. A folder like that which nothing keeps is left out: it's usually old
+  history whose sets are gone, waiting to be collected, and one folder can have
+  hundreds of those.
+- The links are relative, so they work wherever the soup is mounted.
+- `.@=` is the folder it's in, as with `.@@`. It works anywhere a name is looked up,
+  `tags/`, `cid/` and `@@/` included: `tags/beach/PXL_xyz.jpg@=/`, `a@@/2@=/`.
+- Like `name@@`, it's never listed, and only looked up where no file has that name.
+  Finding the places climbs every version of what links to the block, so it can take
+  a moment; what's found is kept for 10 seconds, enough for `ls -l` to ask after each.
+- `hk lost ls` names blocks the same way, and lists one under `cid/` (marked "in no
+  anchor") only where it has no other name. An anchor's value now counts as current
+  where the anchor is mounted; before 0.12.10 it was always called replaced.
 
 ## Extended attributes and tags
 

@@ -356,7 +356,11 @@ fn fits(name: &[u8]) -> bool {
 /// What tells a block apart from others of its name: the start of its
 /// hash, in lowercase base32 as CIDs are, 8 letters and digits.
 fn mark(block: &Link) -> String {
-    let digest = block.digest_ref();
+    marked(block.digest_ref())
+}
+
+/// A mark of a digest: the start of it, 8 characters of base32.
+pub(crate) fn marked(digest: &[u8]) -> String {
     let mut mark = multibase::Base::Base32Lower.encode(digest.get(..5).unwrap_or(digest));
     mark.truncate(8);
     mark
@@ -365,8 +369,13 @@ fn mark(block: &Link) -> String {
 /// A name shared with others, told apart by `mark`, put before its
 /// extension, if it has one.
 fn told_apart(name: &[u8], block: &Link) -> Vec<u8> {
+    told_apart_by(name, &mark(block))
+}
+
+/// A name told apart by a mark put before its extension, if it has one.
+pub(crate) fn told_apart_by(name: &[u8], mark: &str) -> Vec<u8> {
     let (stem, extension) = split(name);
-    [stem, b"~", mark(block).as_bytes(), extension].concat()
+    [stem, b"~", mark.as_bytes(), extension].concat()
 }
 
 /// A name's stem and its extension, from its last `.`, if that's not at

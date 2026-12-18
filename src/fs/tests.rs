@@ -208,6 +208,9 @@ fn a_block_is_named_by_the_paths_its_file_has_now() {
     let (a, b, piece) = (leaves(&catalog, "vault/notes/a.md").remove(0), leaves(&catalog, "vault/notes/b.md").remove(0), leaves(&catalog, "vault/notes/big.txt").remove(2));
     assert_eq!(names(&catalog, &a), one("vault/notes/a.md", Standing::Now));
     assert_eq!(names(&catalog, &piece), one("vault/notes/big.txt", Standing::Now));
+    // An anchor's value is where it's mounted, as it is now
+    let value = catalog.anchor_value(&vault).expect("value").expect("set");
+    assert_eq!(names(&catalog, &value), one("vault", Standing::Now));
 
     // Of older versions, and of what's gone, with another beside them as it was
     write(&files.join("notes/a.md"), "another a");
@@ -231,12 +234,17 @@ fn a_block_is_named_by_the_paths_its_file_has_now() {
     set(&mut catalog, &files);
     assert_eq!(names(&catalog, &piece), [("kept/safe/copy.txt".to_owned(), Standing::Now), ("kept/safe/notes/big.txt".to_owned(), Standing::Now)]);
 
-    // An anchor mounted nowhere is under `anchors/`, and what's in none has no name
+    // An anchor mounted nowhere is under `anchors/`, and what's in none
+    // under `cid/`, by the CID of what has it that nothing links to
     let loose = catalog.new_anchor().expect("anchor");
     let alone = scratch.path().join("alone");
     write(&alone.join("c.txt"), "alone");
     let value = add(&mut catalog, &alone);
-    assert!(names(&catalog, &leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0)).is_empty());
+    let c = leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0);
+    assert!(names(&catalog, &c).is_empty(), "on its way out, kept by nothing");
+    catalog.keep(&value).expect("keep");
+    assert_eq!(names(&catalog, &c), one(&format!("cid/{value}/c.txt"), Standing::Loose));
+    assert!(names(&catalog, &value).is_empty(), "a top is no name of itself");
     catalog.set_anchor(&loose, &value).expect("set");
     assert_eq!(names(&catalog, &leaves(&catalog, &format!("cid/{value}/c.txt")).remove(0)), one(&format!("anchors/{loose}/c.txt"), Standing::Now));
     // Nor is it said to be there where it's somewhere mounted as well
