@@ -208,3 +208,9 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   Counting again over every kind of hash found claims ending as their blocks do.
 - 0.12.9: listings show keys by name ([[keys-shown-by-name]]). Device keys made
   by splitting had never been named, and they sign nearly everything now.
+- 0.12.10 (session b6ebcb71-b473-4354-9509-33398b151b0d): `name@=/` in the mount
+  ([[where-else-is-name-at-equals]]), and `cid/<short>` linking to the full CID.
+  The user turned my tree of paths into a flat listing named like `tags/`. Trying
+  it on the real soup, read-only, found three things the tests hadn't: the order,
+  anchor values called replaced at their mount points, and 197 unkept loose
+  ancestors of one folder. Each now has a test that fails without its fix.
