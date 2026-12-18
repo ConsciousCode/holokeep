@@ -29,3 +29,10 @@ The rest of the earlier note stands: older versions included through
 `@@/`, unrooted places under `anchors/` and kept loose folders under
 `cid/`, short names as symlinks, and the index of CID ends deferred to the
 next schema change.
+
+**Only in the mount, for now** (the user, 2026-12-18). `hk fs` takes
+neither `@^` nor `@@`. Teaching its path lookup both was put off: "the
+moving parts argument is compelling", though "the lack of symmetry could
+be surprising, so maybe we can keep our eyes peeled for new more general
+machinery that could implement both." So a change that gives the mount and
+`fs::find` one path lookup is the time to bring them.
