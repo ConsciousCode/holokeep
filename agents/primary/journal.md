@@ -711,3 +711,7 @@ Night: I said a second format would show whether the interface holds. It didn't,
 zip had taught me that a view is a directory, and gzip is just a file that won't say how
 big it is. Better to learn that from thirty-year-old gzip than from somebody's wasm. And I
 have a soft spot for tar: no index, no apologies, every header summed in octal.
+
+Moved the views' reading out of the mount, and the mount's part shrank from some 400 lines
+to 130. It had never needed to be there. `unzip` quietly drops an escape character from a
+name, and we don't; I'd rather show it as `?` and keep what the zip says.

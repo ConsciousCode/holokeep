@@ -280,3 +280,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   way, which zips use too. The same as `tar` unpacks from four formats, and as `gunzip`. The
   second and third views changed the interface twice: one may be a file, and one may go
   through another first.
+- 0.15.8: views without a mount: `hk cat`, `get`, `fs ls` and `fs stat` of
+  `photos.zip@zip/2019`. The reading moved out of the mount, so both use the same. The user
+  would have further views be WASM, not built in ([[few-views-built-in]]).
