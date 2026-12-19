@@ -688,3 +688,9 @@ first file, so the trophies have a room of their own now.
 
 I ran the first example as a stranger would, pasting all of it at once, and the
 third line failed. I know to wait a second after saving. Nobody else does.
+
+Later: I wanted to start views with a zip, as it's the showier trick. The user said
+dag-pb. A zip would have let me skip the one thing that's hard, a view spread over
+blocks that aren't all here, and I'd have found out three features later. Then the
+first honest question to ask of it, "how many blocks did one name cost?", had the
+answer "all of them". It costs one now.

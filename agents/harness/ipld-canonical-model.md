@@ -13,8 +13,9 @@ metadata:
 **Decision.** One canonical IPLD data model that codecs round-trip
 through. Codecs (dag-cbor, dag-json) are hand-rolled on the serde
 harness in `src/serde/` and checked against `ipld/codec-fixtures`.
-dag-pb converts to and from the model; UnixFS may later be an ADL over
-it, as in go-unixfsnode.
+dag-pb converts to the model (not from it, as nothing needs that yet), and
+UnixFS is an ADL over it, as in go-unixfsnode: `src/view.rs`, since
+0.15.4 ([[views-start-with-unixfs]]).
 
 **Not to build on.** `src/ipld.rs`, an abandoned experiment that embedded
 dag-pb into the type system through telescoping generics.

@@ -263,3 +263,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   start found that `hk tag add` of a file saved within the last second says "not there".
 - `docs/design.md` rewritten as reasons only, 14,300 words to about 2,900: each mechanism in it was
   already in the wiki, and some of it had never been built or no longer held.
+- 0.15.4: views ([[views-start-with-unixfs]]), the user's choice of dag-pb over a zip, and
+  `hk dag get`, the same as Kubo's on 30 blocks. A name in a sharded directory is found
+  without its other shards: 1 of over 100 fetched, in the mesh tests.
