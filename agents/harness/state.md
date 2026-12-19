@@ -3,7 +3,7 @@ name: state
 description: "where holokeep stands now: what's built, and what's known not done yet (Amino phase two, shared-volume unmarking, superblock refresh, and more)"
 kind: state
 date: 2026-12-01
-modified: 2026-12-17
+modified: 2026-12-18
 metadata:
   type: project
 ---
@@ -386,8 +386,10 @@ git and in the watch.
   committed can't take one (ENOTSUP), so `cp -a` loses xattrs. Imports say
   `hk.mtime` (0.13.2), the earliest shown, and 1970 where none's known; some 44,500 files
   added before have none till their originals are added again, or `Takeout/takeout.db`
-  (`files.mtime` by sha256) is used. **Next, agreed**: `derive` claims, and the trial of
-  bringing up related notes unasked. **To talk over**: an inventory and cues for what's
+  (`files.mtime` by sha256) is used. **Tags by name and type** (0.13.3) are
+  given to what's made, renamed or changed in the mount or a watched folder; what was
+  there before needs `scripts/tag-backfill.py --apply`. **Next, agreed**: `derive` claims.
+  **Proposed**: bringing up related notes unasked, by words first ([[recall-is-pushed]]). **To talk over**: an inventory and cues for what's
   forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
   since a point".
 - **`name@^/`** (0.12.11, [[parents-are-name-at-caret]], replacing 0.12.10's

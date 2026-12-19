@@ -231,3 +231,15 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   mesh found old contents keeping their tags, from asking in a batch
   ([[a-batch-s-claims-dont-count-yet]]). On a copy of ender's catalog a note takes
   about 0.15 s and a search about 3 s; `png`, with 23,560 found, took 7 s.
+- 0.13.1: `hk note` only writes, its text one argument, and `hk attr ls|get` read.
+- 0.13.2: files keep the mtime they were imported with, as `hk.mtime`; 1970 where
+  no one knows.
+- 0.13.3: `ext:` and `mime:` tags for what's made, renamed or changed in the mount
+  or a watched folder, after the user's `unzip` came out untagged; `hk add` gives
+  `mime:` too. `file` takes about 2 ms a text file, so four run at once: 1,695 small
+  files took 2 s to add, and 0.5 s without sniffing.
+- A test of the lost scan failed once under load: it waited for a report to change,
+  not for the scan to end, so the next scan wasn't started. The test was wrong, not
+  the scan.
+- The trial of recall ([[recall-is-pushed]]): word matching does about as well as any
+  of six embedding models alone, and a little better with one beside it.

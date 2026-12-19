@@ -85,6 +85,13 @@ metadata:
    `mimetype:type/*` and `mimetype:type/subtype` (json being text/plain
    and application/json both); sniffing "should only go as far as `file`
    does, so some `magic` and if it doesn't know it just doesn't tag".
+   Since 0.13.3 both are given to what's made, renamed or changed in the
+   mount or a watched folder, not only by `hk add`: the user had unzipped
+   files and found no tags. "It might be a good idea for dirent mutations to
+   check if an extension should be added and newly created files are sniffed
+   with `file`" (2026-12-18). A rename keeps the old name's `ext:`; new
+   contents get a new type and not the old one's. It's done after the
+   commit, so `file` never runs while the catalog is held for writing.
 6. Bind mounts of subpaths, then 9P servers in `machines/*/root`.
    Bind mounts shelved (2026-12-09): a symlink to a path in an anchor
    "persists in the DAG, so it's slightly different from a bind mount
