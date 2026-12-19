@@ -258,3 +258,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   a variable of `main` had a function's name ([[a-script-checked-only-by-compiling]]).
 - 0.15.3: `hk tag add|rm` take a list, `music,live`. A thin client's `--cid` had been taken
   as a tag's name. Ideas for a shell and for WASM ([[wasm-compiled-once]]) put in `IDEAS.md`.
+- The README split: 24,500 words to about 2,300, the rest moved to `docs/design.md`,
+  `docs/roadmap.md` and `docs/commands.md`, checked line by line by script. Trying its quick
+  start found that `hk tag add` of a file saved within the last second says "not there".

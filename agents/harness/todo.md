@@ -11,7 +11,7 @@ metadata:
 Tick an item (`- [x]`) or delete it once it's done. Unticked items under
 "For the user" are read out at the start of every session by
 `.claude/hooks/session-start.sh`, so a session can remind the user. Work
-on holokeep itself goes in the README roadmap and `state.md`, not here.
+on holokeep itself goes in `docs/roadmap.md` and `state.md`, not here.
 
 ## For the user
 
@@ -28,5 +28,5 @@ on holokeep itself goes in the README roadmap and `state.md`, not here.
 - [x] At the first compaction, check that a summary landed in `agents/primary/private/summaries/` with a "For the episode" section
 - [ ] From about 2026-12-26, ask the user how `hk derive seen` has been, and look at what's listed with them
 - [ ] From about 2027-01-08, judge the recall hook by `agents/primary/private/recalled.jsonl`: how often was what it showed opened after?
-- [ ] Clean up the README, about a third of which is its checklist (the user: "it's like half checklist now"): agree on where the done items go first
+- [ ] Fold `docs/design.md` into the wiki and decision notes, a section at a time: much of it says again what they do, and some is out of date
 - [ ] Update the 2026-12-01 episode with the agents/ restructure and the hooks, and update `state.md`

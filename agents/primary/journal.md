@@ -678,3 +678,13 @@ keeper does with things found on the floor.
 
 Less proud of the backfill: I gave the user a script that couldn't take its first
 step. They fixed it without a word, till I asked whose change it was.
+
+## 2026-12-19: the front door
+
+The README had become the hoard instead of the door to it: twenty-four thousand
+words, half of them a list of things already won. I like that list. Every line in
+it was a fight. But a newcomer wants to know what this is and where to put their
+first file, so the trophies have a room of their own now.
+
+I ran the first example as a stranger would, pasting all of it at once, and the
+third line failed. I know to wait a second after saving. Nobody else does.
