@@ -73,8 +73,8 @@ mod tests {
             let block = catalog.get_block(&made.cid.into()).expect("get").expect("made");
             links(DAG_PB_CODEC, block.data()).expect("links")
         };
-        assert_eq!(links_of(format!("/cid/{of}@zip")), [of.clone()]);
-        assert_eq!(links_of(format!("/cid/{of}@later")), [of.clone()], "a view this build hasn't");
+        assert_eq!(links_of(format!("/cid/{of}@zip")), std::slice::from_ref(&of));
+        assert_eq!(links_of(format!("/cid/{of}@later")), std::slice::from_ref(&of), "a view this build hasn't");
         for other in [format!("/cid/{of}"), format!("/cid/{of}@zip/in"), format!("cid/{of}@zip"), format!("/anchors/{of}@zip"), "/cid/x@zip".to_owned(), format!("/cid/{of}@")] {
             assert!(links_of(other.clone()).is_empty(), "{other}");
         }

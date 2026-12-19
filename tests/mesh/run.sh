@@ -342,6 +342,9 @@ with zipfile.ZipFile(sys.stdout.buffer, "w") as z:
     wait_for "two to read the view one linked" sh_on two '[ "$(ls /soup/wiki/opened)" = "$(printf "as-is\ndir")" ] && tail -c 11 /soup/wiki/opened/dir/packed | grep -qx "packed end"'
     sh_on two 'rmdir /soup/wiki/opened' || fail "two couldn't remove the view"
     wait_for "one to see the view go" sh_on one '! test -e /soup/wiki/opened'
+    # A gzipped tar one saves is opened on two, through both
+    sh_on one 'cd /tmp && mkdir -p packed && seq 100000 > packed/numbers && tar czf /soup/wiki/some.tgz packed' || fail "one couldn't save a tar"
+    wait_for "two to open one's tar" sh_on two '[ "$(tail -n 1 /soup/wiki/some.tgz@tar/packed/numbers)" = 100000 ]'
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'

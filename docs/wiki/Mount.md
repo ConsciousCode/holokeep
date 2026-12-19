@@ -237,7 +237,8 @@ q7xk2m4abcde       -> ../../cid/bafy…q7xk2m4abcde
 ## What's inside a file: `name@zip`
 
 A file's name with `@` and a view's name after it is the file opened up by that
-[[Views|view]], as a read-only directory. So far there's one that opens files, `zip`:
+[[Views|view]], read-only. There are three, `zip`, `tar` and `gzip` (the last two since
+0.15.7):
 
 ```
 $ ls photos.zip@zip/
@@ -245,6 +246,8 @@ $ ls photos.zip@zip/
 $ cp photos.zip@zip/2019/IMG_0412.jpg .
 $ grep -r TODO backup.zip@zip/src
 $ ls outer.zip@zip/inner.zip@zip/       # a zip in a zip
+$ ls src.tar.gz@tar/                    # a tar, gzipped or not
+$ less server.log.gz@gzip               # one file, so not a directory
 ```
 
 - **A view asked for by name is always tried**, whatever the file is called or looks
@@ -262,7 +265,7 @@ $ ls outer.zip@zip/inner.zip@zip/       # a zip in a zip
 - It works anywhere a file is: `cid/<cid>@zip/`, `notes.zip@@/1@zip/`, `tags/…`.
 - Nothing in a view is written to the soup. Copy a file out to keep it there.
 
-What the `zip` view shows is in [[Views#Zips]].
+What each view shows is in [[Views#Zips]], [[Views#Tars]] and [[Views#Gzip]].
 
 ### Linking a view: `hk view`
 
@@ -278,6 +281,9 @@ What the `zip` view shows is in [[Views#Zips]].
   as it tries to delete each file inside first, and those are read-only.
 - The file and the new name are both paths in the soup. The file can't be inside another
   view yet (`outer.zip@zip/inner.zip`).
+
+`tar` and `gzip` can be linked the same way: `hk view gzip server.log.gz server.log` is a
+file, removed with `rm`.
 
 It's stored as a UnixFS symlink with one of two targets, which the mount shows as the
 view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor:

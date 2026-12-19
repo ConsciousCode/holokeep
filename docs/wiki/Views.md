@@ -72,8 +72,8 @@ hk dag get --as unixfs <cid> a/b        # through a lens: a directory's names
 Some files hold others. A view of one goes on top of the file's bytes, wherever they
 come from, and what it finds is bytes as well, so views can go through one another.
 In the [[Mount#What's inside a file: name@zip|mount]] they're `name@<view>/`, and
-`name@/` lists those that look likely, by what files they read begin with. There's one
-so far, `zip`. Using them outside the mount, as with `hk dag get`, isn't yet implemented.
+`name@/` lists those that look likely, by what files they read begin with. There are
+three: `zip`, `tar` and `gzip`. Using them outside the mount, as with `hk dag get`, isn't yet implemented.
 
 ### Zips
 
@@ -83,7 +83,8 @@ so far, `zip`. Using them outside the mount, as with `hk dag get`, isn't yet imp
   (bzip2, LZMA, zstd, encrypted) are listed, and reading one fails with
   "Operation not supported".
 - A deflated member can only be inflated from its start. Reading one in order is
-  fast; going back by more than 4 MiB starts it again.
+  fast. Going back begins at the last of some points kept on the way, at most 64 of
+  them, rather than at the start (since 0.15.7).
 - A deflated member's checksum is checked when its end is read. A stored one's isn't,
   as its bytes are part of a block, which is checked by its CID.
 - Modes and symlinks are shown if the zip says them, without write, setuid or
@@ -95,4 +96,30 @@ so far, `zip`. Using them outside the mount, as with `hk dag get`, isn't yet imp
   for Linux. Of two members with the same name, the later is shown.
 - A zip with over 1,048,576 names, or 128 MiB of them, isn't opened.
 
-Source: `src/view.rs`, `src/view/zip.rs`, `src/mount/views.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).
+### Tars
+
+- **A gzipped tar is opened as a tar**: `src.tar.gz@tar` is the same as
+  `src.tar.gz@gzip@tar`, as `tar xf` does it. Tars packed any other way (bzip2, xz,
+  zstd) can't be opened yet.
+- A tar has no list of what's in it, so listing one reads every header in it. In a
+  plain tar, what's between them is skipped. A gzipped one has to be inflated whole,
+  and so fetched whole, the first time it's opened: about a second for each 250 MB that's
+  in it. The list is then kept while the mount runs.
+- The old format, POSIX's (ustar and pax) and GNU's are read, with long names, sizes
+  and times. A tar is only opened if its first header's checksum is right.
+- A hard link is the file it links to. One to a file that isn't before it in the tar is
+  left out, as are devices and pipes.
+- A file stored without its holes (a sparse file) is listed, and reading it fails with
+  "Operation not supported".
+- Names are treated as in a zip, and there may be as many.
+
+### Gzip
+
+- What's in it is one file, so `name@gzip` is a file. Several run together, as `cat`
+  makes them, are one file too. Anything after the last is ignored, as `gzip` does.
+- Gzip doesn't say how long what's in it is, so it's inflated whole the first time its
+  size is asked for, as `ls -l` does.
+- Its mtime is what the header says, if it says one.
+- Each checksum is checked when that part's end is read.
+
+Source: `src/view.rs`, `src/view/zip.rs`, `src/view/tar.rs`, `src/view/gzip.rs`, `src/view/inflate.rs`, `src/view/tree.rs`, `src/mount/views.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).

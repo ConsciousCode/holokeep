@@ -1,6 +1,6 @@
 [package]
 name = "holokeep"
-version = "0.15.6"
+version = "0.15.7"
 edition = "2024"
 
 [[bin]]
@@ -57,7 +57,9 @@ rpassword = "7"
 zeroize = "1"
 fuser = { version = "0.18", default-features = false, optional = true }
 libc = { version = "0.2.191", optional = true }
+crc32fast = "1.5.4"
 flate2 = "1.1.10"
+miniz_oxide = "0.9.1"
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde", "display"] }
 
 [lints]

@@ -769,11 +769,12 @@ impl Soup {
     /// the link. A directory is one of that place's own too.
     fn placed(&self, catalog: &Catalog, dir: u64, name: &[u8], inode: Inode) -> Result<(Inode, Kind), Errno> {
         let kind = self.kind_kept(catalog, &inode)?;
-        self.placed_as(catalog, dir, name, inode, kind)
+        self.placed_as(catalog, (dir, name), inode, kind, true)
     }
 
-    /// As `placed`, of an inode whose kind, as it's kept, is known.
-    fn placed_as(&self, catalog: &Catalog, dir: u64, name: &[u8], inode: Inode, kind: Kind) -> Result<(Inode, Kind), Errno> {
+    /// As `placed`, of an inode whose kind, as it's kept, is known. One
+    /// that's only `listed` needn't have its size, if that's long to find.
+    fn placed_as(&self, catalog: &Catalog, (dir, name): (u64, &[u8]), inode: Inode, kind: Kind, listed: bool) -> Result<(Inode, Kind), Errno> {
         let via = Some((dir, name.to_vec()));
         match kind {
             Kind::Symlink(target) => match self.mount_point(catalog, dir, &target, via)? {
@@ -787,8 +788,14 @@ impl Soup {
                     let kind = self.kind(catalog, &mounted)?;
                     Ok((mounted, kind))
                 },
-                None => Ok(self.view_linked(catalog, dir, &target, Some((dir, name.to_vec())))?
-                    .map_or_else(|| (inode, Kind::Symlink(self.shown(target))), |view| (view, Kind::Directory(Meta::default())))),
+                None => match self.view_linked(catalog, dir, &target, Some((dir, name.to_vec())))? {
+                    Some(view @ Inode::View(_, inside, ..)) if listed && inside.is_file() => Ok((view, Kind::File(0, Meta::default()))),
+                    Some(view) => {
+                        let kind = self.kind_kept(catalog, &view)?;
+                        Ok((view, kind))
+                    },
+                    None => Ok((inode, Kind::Symlink(self.shown(target)))),
+                },
             },
             Kind::Directory(_) => Ok((
                 match inode {
@@ -1514,7 +1521,7 @@ impl Soup {
             None => self.kind_kept(&catalog, &inode)?,
         };
         let (inode, kind) = if place {
-            self.placed_as(&catalog, dir, name.as_bytes(), inode, kind)?
+            self.placed_as(&catalog, (dir, name.as_bytes()), inode, kind, false)?
         } else {
             let shown = match kind {
                 Kind::Symlink(target) => Kind::Symlink(self.shown(target)),
@@ -4481,6 +4488,49 @@ mod tests {
         // One replaced is opened as it is now
         save(&soup, &anchor, "report.docx", &zip(&[("other", b"", 0, 0)]));
         assert_eq!(names(&soup, &format!("{top}/report.docx@zip")), ["other"]);
+    }
+
+    /// A gzipped tar opens as the tar it is, or a step at a time; and gzip
+    /// alone is a file, which can be linked too.
+    #[test]
+    fn a_tar_is_opened_through_gzip_and_gzip_is_a_file() {
+        use crate::view::{Inside, gzip::tests::gzip, tar::tests::tar};
+        let scratch = Scratch::new("mount-view-tar");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = format!("anchors/{anchor}");
+        let packed = tar(&[("src/main.c", b'0', b"int main;", ""), ("src/link", b'2', b"", "main.c")]);
+        save(&soup, &anchor, "src.tgz", &gzip(&packed));
+        save(&soup, &anchor, "log.gz", &gzip(b"a line"));
+        save(&soup, &anchor, "src.tar", &packed);
+        for path in ["src.tgz@tar", "src.tgz@gzip@tar", "src.tar@tar"] {
+            assert_eq!(read(&soup, &format!("{top}/{path}/src/main.c")), b"int main;", "{path}");
+            assert_eq!(names(&soup, &format!("{top}/{path}/src")), ["link", "main.c"]);
+        }
+        let link = ino(&soup, &format!("{top}/src.tgz@tar/src/link")).expect("link");
+        assert_eq!((link.kind, soup.link(link.ino.0).expect("readlink")), (FileType::Symlink, b"main.c".to_vec()));
+        for (name, suggested) in [("src.tgz", vec!["tar", "gzip"]), ("log.gz", vec!["gzip"]), ("src.tar", vec!["tar"])] {
+            assert_eq!(names(&soup, &format!("{top}/{name}@")).into_iter().collect::<BTreeSet<_>>(), suggested.into_iter().map(str::to_owned).collect(), "{name}");
+        }
+        let log = ino(&soup, &format!("{top}/log.gz@gzip")).expect("log");
+        assert_eq!((log.kind, log.size, log.perm), (FileType::RegularFile, 6, 0o444));
+        assert_eq!(read(&soup, &format!("{top}/log.gz@gzip")), b"a line");
+        for nothing in ["log.gz@tar", "log.gz@zip", "a@gzip", "src.tar@gzip", "log.gz@gzip/x"] {
+            assert!(ino(&soup, &format!("{top}/{nothing}")).is_err(), "{nothing}");
+        }
+
+        let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        let mut link = |inside, file: &str, name: &str| crate::fs::link_view(&mut catalog, inside, Path::new(&format!("{top}/{file}")), Path::new(&format!("{top}/{name}")));
+        link(Inside::Tar, "src.tgz", "unpacked").expect("link");
+        link(Inside::Gzip, "log.gz", "log").expect("link");
+        assert!(link(Inside::Tar, "log.gz", "not").is_err());
+        assert_eq!(read(&soup, &format!("{top}/unpacked/src/main.c")), b"int main;");
+        assert_eq!(read(&soup, &format!("{top}/log")), b"a line");
+        let dir = ino(&soup, &top).expect("top").ino.0;
+        let kinds: Vec<FileType> = soup.list(dir).expect("list").into_iter().filter(|(name, ..)| name == b"log" || name == b"unpacked").map(|(_, _, kind)| kind).collect();
+        assert_eq!(kinds, [FileType::RegularFile, FileType::Directory]);
+        soup.unlink(dir, OsStr::new("log")).expect("a file is removed as one");
+        soup.commit();
+        assert!(ino(&soup, &format!("{top}/log")).is_err());
     }
 
     /// A view linked by `hk view` is a directory of its own, of the contents

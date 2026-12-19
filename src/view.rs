@@ -20,10 +20,12 @@
 //! nothing kept from the first.
 
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use crate::cid::{BaseCid as _, DAG_PB_CODEC, RAW_CODEC};
 use crate::export::{self, Fetch, Kind};
 use crate::model::{self, Ipld, Link};
+use crate::unixfs::Meta;
 
 /// The name of the lens which reads UnixFS.
 pub const UNIXFS: &str = "unixfs";
@@ -73,6 +75,12 @@ pub trait Bytes {
             offset = offset.saturating_add(crate::dag::len64(&piece));
         }
     }
+}
+
+impl<T: Bytes + ?Sized> Bytes for &T {
+    fn size(&self) -> io::Result<u64> { (**self).size() }
+    fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> { (**self).read_at(offset, size) }
+    fn write_to(&self, out: &mut dyn Write) -> io::Result<()> { (**self).write_to(out) }
 }
 
 /// A map which may be many blocks'. Its keys are bytes, as names in a
@@ -203,18 +211,35 @@ impl<S: Fetch> Map for Directory<'_, S> {
     }
 }
 
+pub mod gzip;
+mod inflate;
+pub mod tar;
+mod tree;
 pub mod zip;
+
+pub use inflate::Reading;
+pub use tree::{Found, Tree};
 
 /// A view of what's inside a file's bytes, such as a zip's members: what
 /// `name@zip` asks for by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inside {
     Zip,
+    Tar,
+    Gzip,
+}
+
+/// What a view finds in some bytes.
+pub enum Opened {
+    /// Files and directories.
+    Tree(Tree),
+    /// One file, and what's said of it.
+    File(Meta),
 }
 
 impl Inside {
     /// Every one there is.
-    pub const ALL: [Self; 1] = [Self::Zip];
+    pub const ALL: [Self; 3] = [Self::Zip, Self::Tar, Self::Gzip];
 
     /// The one with this name.
     pub fn named(name: &[u8]) -> Option<Self> {
@@ -225,30 +250,84 @@ impl Inside {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Zip => "zip",
+            Self::Tar => "tar",
+            Self::Gzip => "gzip",
         }
     }
 
-    /// Whether it can open some bytes.
+    /// Whether what it finds is one file, rather than a directory of them.
+    pub const fn is_file(self) -> bool { matches!(self, Self::Gzip) }
+
+    /// The view some bytes are gone through before this one: gzip, for a
+    /// tar that's gzipped, as nearly all are, and as `tar` itself does.
+    pub fn first(self, src: &dyn Bytes) -> io::Result<Option<Self>> {
+        Ok(if self == Self::Tar && Self::Gzip.begun(src)? { Some(Self::Gzip) } else { None })
+    }
+
+    /// What it finds in some bytes, or none if they aren't what it reads.
+    pub fn open(self, src: &dyn Bytes) -> io::Result<Option<Opened>> {
+        Ok(match self {
+            Self::Zip => zip::open(src)?.map(Opened::Tree),
+            Self::Tar => tar::open(src)?.map(Opened::Tree),
+            Self::Gzip => gzip::open(src)?.map(Opened::File),
+        })
+    }
+
+    /// Whether it can open some bytes, gone through another first or not.
     pub fn opens(self, src: &dyn Bytes) -> io::Result<bool> {
-        match self {
-            Self::Zip => Ok(zip::Archive::open(src)?.is_some()),
-        }
+        Ok(match self.first(src)? {
+            Some(_) => self.open(&gunzipped(Box::new(src), Arc::default()))?,
+            None => self.open(src)?,
+        }.is_some())
     }
 
-    /// What files it reads begin with, any of these. It's only what it's
-    /// suggested for: asked for by name, it tries whatever it's given.
-    pub const fn begins(self) -> &'static [&'static [u8]] {
+    /// What files it reads have in them, any of these, and where. It's only
+    /// what it's suggested for: asked for by name, it tries whatever it's
+    /// given.
+    const fn begins(self) -> &'static [(usize, &'static [u8])] {
         match self {
             Self::Zip => &zip::BEGINS,
+            Self::Tar => &tar::BEGINS,
+            Self::Gzip => &gzip::BEGINS,
         }
+    }
+
+    /// Whether some bytes begin as what it reads does.
+    fn begun(self, src: &dyn Bytes) -> io::Result<bool> {
+        let most = self.begins().iter().map(|(at, begins)| at.saturating_add(begins.len())).max().unwrap_or_default();
+        let start = src.read_at(0, most)?;
+        Ok(self.begins().iter().any(|&(at, begins)| start.get(at..).is_some_and(|start| start.starts_with(begins))))
     }
 
     /// Those suggested for some bytes, by how they begin.
     pub fn suggested(src: &dyn Bytes) -> io::Result<Vec<Self>> {
-        let most = Self::ALL.iter().flat_map(|inside| inside.begins()).map(|begins| begins.len()).max().unwrap_or_default();
-        let start = src.read_at(0, most)?;
-        Ok(Self::ALL.into_iter().filter(|inside| inside.begins().iter().any(|begins| start.starts_with(begins))).collect())
+        let mut suggested = Vec::new();
+        for inside in Self::ALL {
+            let begun = match inside.first(src)? {
+                // What won't inflate is no tar
+                Some(_) => match inside.begun(&gunzipped(Box::new(src), Arc::default())) {
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => false,
+                    begun => begun?,
+                },
+                None => inside.begun(src)?,
+            };
+            if begun {
+                suggested.push(inside);
+            }
+        }
+        Ok(suggested)
     }
+}
+
+/// What's in some gzip, as bytes.
+pub fn gunzipped<'a>(src: Box<dyn Bytes + 'a>, reading: Arc<Reading>) -> impl Bytes + 'a {
+    gzip::Contents { src, reading }
+}
+
+/// Exactly this many bytes.
+fn exactly(src: &dyn Bytes, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let read = src.read_at(offset, len)?;
+    if read.len() == len { Ok(read) } else { Err(invalid("an archive cut short".to_owned())) }
 }
 
 /// What a symlink that's a view of something is of, and the view's name:

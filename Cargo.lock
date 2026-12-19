@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "holokeep"
-version = "0.15.6"
+version = "0.15.7"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1341,6 +1341,7 @@ dependencies = [
  "bytes",
  "chacha20poly1305",
  "clap",
+ "crc32fast",
  "digest 0.11.3",
  "ed25519-dalek",
  "flate2",
@@ -1353,6 +1354,7 @@ dependencies = [
  "libc",
  "libp2p",
  "libp2p-stream",
+ "miniz_oxide",
  "multibase",
  "multihash-codetable",
  "murmur3",

@@ -30,8 +30,7 @@ use crate::export::Kind;
 use crate::model::Link;
 use crate::store::Catalog;
 use crate::unixfs::Meta;
-use crate::view::zip::{Archive, Contents, Found, Reading};
-use crate::view::{Bytes, Inside, Lens, Node};
+use crate::view::{Bytes, Found, Inside, Lens, Node, Opened, Reading, gunzipped};
 
 /// What's between a name and a view's.
 const VIEW: u8 = b'@';
@@ -90,7 +89,7 @@ impl Source {
 /// none of it is ever stale, only bounded.
 #[derive(Default)]
 pub(super) struct Viewed {
-    archives: Mutex<HashMap<Vec<u8>, Arc<Archive>>>,
+    opened: Mutex<HashMap<Vec<u8>, Arc<Opened>>>,
     reading: Recent<Vec<u8>, Reading>,
     /// Stretches of the files views are of, by block and place.
     stretches: Recent<(Link, u64), [u8]>,
@@ -193,7 +192,7 @@ impl Soup {
         let inode = match inside {
             None => Inode::Views(source, via),
             Some(inside) => {
-                self.archive(&*self.catalog()?, &source)?.ok_or(Errno::ENOENT)?;
+                self.opened(&*self.catalog()?, &source, inside)?.ok_or(Errno::ENOENT)?;
                 Inode::View(source, inside, Vec::new(), via)
             },
         };
@@ -252,56 +251,104 @@ impl Soup {
         let mut bytes: Box<dyn Bytes + 'a> = Box::new(Stretched { src: whole, block: source.block.clone(), kept: &self.viewed.stretches });
         let mut so_far = Source { block: source.block.clone(), steps: Vec::new() };
         for (inside, path) in &source.steps {
-            let Some(archive) = self.archive_in(&so_far, &*bytes)? else {
+            (so_far, bytes) = self.first(*inside, so_far, bytes)?;
+            let Some(opened) = self.opened_in(&so_far, *inside, &*bytes)? else {
                 return Ok(None);
             };
-            let Some(Found::File(member)) = archive.at(path) else {
-                return Ok(None);
+            let within = so_far.within(*inside, path.clone());
+            bytes = match &*opened {
+                Opened::File(_) if path.is_empty() => Box::new(gunzipped(bytes, self.viewed.reading(within.key()))),
+                Opened::File(_) => return Ok(None),
+                Opened::Tree(tree) => match tree.at(path) {
+                    Some(Found::File(member)) => member.open(bytes, self.viewed.reading(within.key())),
+                    _ => return Ok(None),
+                },
             };
-            so_far = so_far.within(*inside, path.clone());
-            bytes = Box::new(Contents { src: bytes, member: member.clone(), reading: self.viewed.reading(so_far.key()) });
+            so_far = within;
         }
         Ok(Some(bytes))
     }
 
-    /// What's in a source read as an archive, if it's one.
-    fn archive(&self, catalog: &Catalog, source: &Source) -> Result<Option<Arc<Archive>>, Errno> {
-        if let Some(archive) = self.archive_kept(source) {
-            return Ok(Some(archive));
-        }
-        self.bytes_of(&Cached(catalog), source)?.map_or(Ok(None), |bytes| self.archive_in(source, &*bytes))
+    /// A source and its bytes once gone through whatever the view goes
+    /// through first, as a gzipped tar's does gzip.
+    fn first<'a>(&self, inside: Inside, source: Source, bytes: Box<dyn Bytes + 'a>) -> Result<(Source, Box<dyn Bytes + 'a>), Errno> {
+        Ok(match inside.first(&*bytes).map_err(|e| errno(&e))? {
+            Some(first) => {
+                let source = source.within(first, Vec::new());
+                let reading = self.viewed.reading(source.key());
+                (source, Box::new(gunzipped(bytes, reading)))
+            },
+            None => (source, bytes),
+        })
     }
 
-    fn archive_kept(&self, source: &Source) -> Option<Arc<Archive>> {
-        self.viewed.archives.lock().unwrap_or_else(PoisonError::into_inner).get(&source.key()).cloned()
-    }
-
-    /// As `archive`, of a source whose bytes these are.
-    fn archive_in(&self, source: &Source, bytes: &dyn Bytes) -> Result<Option<Arc<Archive>>, Errno> {
-        if let Some(archive) = self.archive_kept(source) {
-            return Ok(Some(archive));
+    /// What a view finds in a source, if it can read it.
+    fn opened(&self, catalog: &Catalog, source: &Source, inside: Inside) -> Result<Option<Arc<Opened>>, Errno> {
+        if let Some(opened) = self.opened_kept(source, inside) {
+            return Ok(Some(opened));
         }
-        let Some(archive) = Archive::open(bytes).map_err(|e| errno(&e))?.map(Arc::new) else {
+        let src = Cached(catalog);
+        let Some(bytes) = self.bytes_of(&src, source)? else {
             return Ok(None);
         };
-        let mut kept = self.viewed.archives.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.values().map(|archive| archive.names()).sum::<usize>().saturating_add(archive.names()) > NAMES_KEPT {
+        let (through, bytes) = self.first(inside, source.clone(), bytes)?;
+        let opened = self.opened_in(&through, inside, &*bytes)?;
+        // By what it was asked for as too, so it's found without its bytes
+        if let Some(opened) = &opened
+            && through != *source
+        {
+            self.keep_opened(source, inside, opened);
+        }
+        Ok(opened)
+    }
+
+    fn opened_kept(&self, source: &Source, inside: Inside) -> Option<Arc<Opened>> {
+        self.viewed.opened.lock().unwrap_or_else(PoisonError::into_inner).get(&source.within(inside, Vec::new()).key()).cloned()
+    }
+
+    fn keep_opened(&self, source: &Source, inside: Inside, opened: &Arc<Opened>) {
+        let names = |opened: &Opened| match opened {
+            Opened::Tree(tree) => tree.names(),
+            Opened::File(_) => 1,
+        };
+        let mut kept = self.viewed.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.values().map(|opened| names(opened)).sum::<usize>().saturating_add(names(opened)) > NAMES_KEPT {
             kept.clear();
         }
-        kept.insert(source.key(), Arc::clone(&archive));
-        drop(kept);
-        Ok(Some(archive))
+        kept.insert(source.within(inside, Vec::new()).key(), Arc::clone(opened));
+    }
+
+    /// As `opened`, of a source whose bytes these are, gone through what's
+    /// first.
+    fn opened_in(&self, source: &Source, inside: Inside, bytes: &dyn Bytes) -> Result<Option<Arc<Opened>>, Errno> {
+        if let Some(opened) = self.opened_kept(source, inside) {
+            return Ok(Some(opened));
+        }
+        let Some(opened) = inside.open(bytes).map_err(|e| errno(&e))?.map(Arc::new) else {
+            return Ok(None);
+        };
+        self.keep_opened(source, inside, &opened);
+        Ok(Some(opened))
     }
 
     /// What's at a path in a view of a source.
     pub(super) fn view_kind(&self, catalog: &Catalog, (source, inside): (&Source, Inside), path: &[u8]) -> Result<Kind, Errno> {
         // A directory, whatever's in it: not read to say so, as a linked
         // view is listed beside files nobody's opened
-        if path.is_empty() {
+        if path.is_empty() && !inside.is_file() {
             return Ok(Kind::Directory(Meta::default()));
         }
-        let archive = self.archive(catalog, source)?.ok_or(Errno::ENOENT)?;
-        Ok(match kind_of(&archive.at(path).ok_or(Errno::ENOENT)?) {
+        let opened = self.opened(catalog, source, inside)?.ok_or(Errno::EIO)?;
+        let tree = match &*opened {
+            Opened::Tree(tree) => tree,
+            Opened::File(_) if !path.is_empty() => return Err(Errno::ENOTDIR),
+            Opened::File(meta) => {
+                let src = Cached(catalog);
+                let bytes = self.bytes_of(&src, &source.within(inside, Vec::new()))?.ok_or(Errno::EIO)?;
+                return Ok(Kind::File(bytes.size().map_err(|e| errno(&e))?, *meta));
+            },
+        };
+        Ok(match kind_of(&tree.at(path).ok_or(Errno::ENOENT)?) {
             (FileType::Directory, _, meta) => Kind::Directory(meta),
             (FileType::Symlink, size, _) if size > TARGET_MOST => return Err(Errno::ENAMETOOLONG),
             (FileType::Symlink, size, _) => Kind::Symlink(self.view_read(&source.within(inside, path.to_vec()), 0, usize::try_from(size).unwrap_or_default())?),
@@ -331,9 +378,12 @@ impl Soup {
         match inode {
             Inode::View(source, inside, path, via) => {
                 // One linked may be of an anchor that's no longer such a file
-                let archive = self.archive(&catalog, &source)?.ok_or(Errno::ENOTDIR)?;
+                let opened = self.opened(&catalog, &source, inside)?.ok_or(Errno::ENOTDIR)?;
+                let Opened::Tree(tree) = &*opened else {
+                    return Err(Errno::ENOTDIR);
+                };
                 let mut inodes = self.inodes();
-                Ok(archive.list(&path).into_iter().map(|(name, found)| {
+                Ok(tree.list(&path).into_iter().map(|(name, found)| {
                     let path = if path.is_empty() { name.to_vec() } else { [path.as_slice(), b"/", name].concat() };
                     (name.to_vec(), inodes.of(Inode::View(source.clone(), inside, path, via.clone())), kind_of(&found).0)
                 }).collect())

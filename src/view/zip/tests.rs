@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::io::Write as _;
 
+use super::super::tree::Found;
 use super::*;
 
 /// A member to be put in a zip: its path, content, how it's packed (0 or
@@ -20,7 +21,7 @@ fn zipped(puts: &[Put], long: bool) -> Vec<u8> {
     let (time, date) = ((5u16 << 11) | (6 << 5) | 4, (41u16 << 9) | (3 << 5) | 4);
     for &(name, data, method, mode) in puts {
         let packed = if method == 8 { deflated(data) } else { data.to_vec() };
-        let mut crc = Crc::new();
+        let mut crc = flate2::Crc::new();
         crc.update(data);
         let name_len = u16::try_from(name.len()).expect("name").to_le_bytes();
         let at = crate::dag::len64(&out);
@@ -58,7 +59,7 @@ struct Noted {
     missing: RefCell<Option<u64>>,
 }
 
-impl Bytes for &Noted {
+impl Bytes for Noted {
     fn size(&self) -> io::Result<u64> { Ok(crate::dag::len64(&self.data)) }
     fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> {
         let start = usize::try_from(offset).expect("offset").min(self.data.len());
@@ -75,24 +76,32 @@ fn noted(data: Vec<u8>) -> Noted {
     Noted { data, ..Noted::default() }
 }
 
-fn open(src: &Noted) -> Archive {
-    Archive::open(&src).expect("read").expect("a zip")
+fn open(src: &Noted) -> Tree {
+    super::open(src).expect("read").expect("a zip")
 }
 
-fn contents<'a>(src: &'a Noted, archive: &Archive, path: &str) -> Contents<'a> {
+fn contents<'a>(src: &'a Noted, archive: &Tree, path: &str) -> Contents<'a> {
     let Some(Found::File(member)) = archive.at(path.as_bytes()) else {
         panic!("no file at {path}");
     };
-    Contents { src: Box::new(src), member: member.clone(), reading: Arc::default() }
+    Contents { src: Box::new(src), size: member.size, at: packed(member), reading: Arc::default() }
 }
 
-fn all(contents: &Contents) -> io::Result<Vec<u8>> {
+/// Where a zip has a member.
+fn packed(member: &Member) -> Packed {
+    let Kept::Zip(at) = &member.kept else {
+        panic!("not a zip's");
+    };
+    at.clone()
+}
+
+fn all(contents: &dyn Bytes) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     contents.write_to(&mut out)?;
     Ok(out)
 }
 
-fn listed(archive: &Archive, path: &str) -> Vec<String> {
+fn listed(archive: &Tree, path: &str) -> Vec<String> {
     archive.list(path.as_bytes()).into_iter().map(|(name, _)| String::from_utf8_lossy(name).into_owned()).collect()
 }
 
@@ -116,11 +125,15 @@ fn a_zip_is_its_members_by_path() {
         assert_eq!(all(&contents(&src, &archive, "a.txt")).expect("read"), b"hello");
         assert_eq!(all(&contents(&src, &archive, "dir/b")).expect("read"), b"packed packed packed");
         assert_eq!(all(&contents(&src, &archive, "made/up/c")).expect("read"), b"");
-        let a = contents(&src, &archive, "a.txt").member;
+        let file = |path: &[u8]| match archive.at(path) {
+            Some(Found::File(member)) => member.clone(),
+            _ => panic!("no file"),
+        };
+        let a = file(b"a.txt");
         assert_eq!((a.size, a.meta.mode, a.symlink), (5, Some(0o755), false));
         // date -u -d '2021-03-04 05:06:08' +%s
         assert_eq!(a.meta.mtime, Some((1_614_834_368, 0)));
-        assert!(contents(&src, &archive, "link").member.symlink);
+        assert!(file(b"link").symlink);
         assert!(archive.at(b"nothing").is_none() && archive.at(b"a.txt/under").is_none());
     }
 }
@@ -139,24 +152,24 @@ fn days_are_those_of_the_calendar() {
 #[test]
 fn what_isn_t_a_zip_is_none_and_a_broken_one_an_error() {
     for data in [b"".as_slice(), b"hello", &vec![b'P'; 70_000], b"PK\x05\x06"] {
-        assert!(Archive::open(&&noted(data.to_vec())).expect("read").is_none());
+        assert!(super::open(&noted(data.to_vec())).expect("read").is_none());
     }
     let good = zip(&[("a", b"hello", 0, 0)]);
     let mut empty = zip(&[]);
     assert!(listed(&open(&noted(empty.clone())), "").is_empty());
     empty.extend_from_slice(b"more");
-    assert!(Archive::open(&&noted(empty)).expect("read").is_some(), "with a little after it");
+    assert!(super::open(&noted(empty)).expect("read").is_some(), "with a little after it");
     // Put after something else, as a program to unpack it
     let src = noted([b"#!/bin/sh\n".as_slice(), &good].concat());
     assert_eq!(all(&contents(&src, &open(&src), "a")).expect("read"), b"hello");
     // Without its beginning, and cut at every length, it's never a panic
-    assert!(Archive::open(&&noted(good[20..].to_vec())).is_err());
+    assert!(super::open(&noted(good[20..].to_vec())).is_err());
     for cut in 0..good.len() {
-        let _ = Archive::open(&&noted(good[..cut].to_vec()));
+        let _ = super::open(&noted(good[..cut].to_vec()));
         let mut changed = good.clone();
         changed[cut] ^= 0xff;
         let src = noted(changed);
-        if let Ok(Some(archive)) = Archive::open(&&src)
+        if let Ok(Some(archive)) = super::open(&src)
             && let Some(Found::File(_)) = archive.at(b"a")
         {
             let _ = all(&contents(&src, &archive, "a"));
@@ -187,7 +200,7 @@ fn only_what_s_asked_for_is_read() {
     assert_eq!(read(), 40, "its header and those bytes");
 
     let packed = contents(&src, &archive, "packed");
-    let whole = usize::try_from(packed.member.packed).expect("size");
+    let whole = usize::try_from(packed.at.len).expect("size");
     assert_eq!(all(&packed).expect("read"), big);
     let once = read();
     assert!(once < whole * 2, "{once} read of {whole}");
@@ -212,18 +225,18 @@ fn a_read_that_stopped_part_way_is_made_again() {
 fn a_member_that_isn_t_what_it_says_is_an_error() {
     let src = noted(zip(&[("a", &noise(1000), 8, 0)]));
     let archive = open(&src);
-    let said = |change: fn(&mut Member)| {
+    let said = |change: fn(&mut Contents)| {
         let mut contents = contents(&src, &archive, "a");
-        change(&mut contents.member);
+        change(&mut contents);
         all(&contents).map_err(|e| e.kind())
     };
     assert!(said(|_| ()).is_ok());
-    assert_eq!(said(|member| member.crc ^= 1), Err(io::ErrorKind::InvalidData));
+    assert_eq!(said(|member| member.at.crc ^= 1), Err(io::ErrorKind::InvalidData));
     assert_eq!(said(|member| member.size = u64::MAX), Err(io::ErrorKind::InvalidData), "longer than it is");
     assert_eq!(said(|member| member.size = 10), Err(io::ErrorKind::InvalidData), "shorter");
-    assert_eq!(said(|member| member.header = 3), Err(io::ErrorKind::InvalidData));
-    assert_eq!(said(|member| member.encrypted = true), Err(io::ErrorKind::Unsupported));
-    assert_eq!(said(|member| member.method = 93), Err(io::ErrorKind::Unsupported));
+    assert_eq!(said(|member| member.at.header = 3), Err(io::ErrorKind::InvalidData));
+    assert_eq!(said(|member| member.at.encrypted = true), Err(io::ErrorKind::Unsupported));
+    assert_eq!(said(|member| member.at.method = 93), Err(io::ErrorKind::Unsupported));
 }
 
 /// A member's bytes are bytes like any other, so a zip in one is read the
@@ -233,9 +246,9 @@ fn a_zip_in_a_zip_is_read_through_both() {
     let inner = zip(&[("deep", b"down here", 8, 0)]);
     let src = noted(zip(&[("inner.zip", &inner, 8, 0)]));
     let outer = contents(&src, &open(&src), "inner.zip");
-    let archive = Archive::open(&outer).expect("read").expect("a zip");
+    let archive = super::open(&outer).expect("read").expect("a zip");
     let Some(Found::File(member)) = archive.at(b"deep") else {
         panic!("nothing deep");
     };
-    assert_eq!(all(&Contents { src: Box::new(outer), member: member.clone(), reading: Arc::default() }).expect("read"), b"down here");
+    assert_eq!(all(&*member.open(Box::new(outer), Arc::default())).expect("read"), b"down here");
 }

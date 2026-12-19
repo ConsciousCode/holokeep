@@ -179,7 +179,7 @@ enum Command {
     /// changed or removed. Of a file that's an anchor, it's of whatever
     /// that is now. `rmdir` or `hk fs rm` takes it away
     View {
-        /// How to open it: zip
+        /// How to open it: zip, tar (gzipped or not), or gzip
         view: String,
         /// The file, by its path in the soup
         file: PathBuf,
