@@ -49,6 +49,7 @@ become. Add a line to the right index for each new note.
 - [new-files-are-read-later](decisions/new-files-are-read-later.md): a new file is noted and read in the background, for its type and words; the index is settled, not queued
 - [derive-is-of-what-it-was](decisions/derive-is-of-what-it-was.md): what was made from what, not carried over an edit, so it can be told as stale; keeps and runs nothing
 - [a-derive-is-signed-of-one-file-read](decisions/a-derive-is-signed-of-one-file-read.md): `hk derive run` watches a command through the mount, and signs only where what wrote a file read one
+- [wasm-compiled-once](decisions/wasm-compiled-once.md): WASM from the soup compiled once, cached by CID, engine and CPU; only what this machine compiled is loaded (proposed)
 - [parents-are-name-at-caret](decisions/parents-are-name-at-caret.md): `name@^/` lists the folders a block is in, once each; replaced `@=` in 0.12.11
 - [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order

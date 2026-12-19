@@ -256,3 +256,5 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.15.2: `hk shell` with no machine watches the user's own shell, and `hk derive seen`
   lists what it made, to sign or forget. The user found `tag-backfill.py` couldn't run:
   a variable of `main` had a function's name ([[a-script-checked-only-by-compiling]]).
+- 0.15.3: `hk tag add|rm` take a list, `music,live`. A thin client's `--cid` had been taken
+  as a tag's name. Ideas for a shell and for WASM ([[wasm-compiled-once]]) put in `IDEAS.md`.
