@@ -266,3 +266,8 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.15.4: views ([[views-start-with-unixfs]]), the user's choice of dag-pb over a zip, and
   `hk dag get`, the same as Kubo's on 30 blocks. A name in a sharded directory is found
   without its other shards: 1 of over 100 fetched, in the mesh tests.
+- 0.15.5: `name@zip/` and `name@/` in the mount ([[views-are-asked-for-by-name]]), the
+  user's answer to my `@/` that would have picked a view. The same as `unzip`'s on four
+  archives; 50,000 small files went from 155 s to 4.4 s once stretches of the archive
+  were kept. A mesh step that failed at random was the script's
+  ([[grep-q-failed-what-matched]]).

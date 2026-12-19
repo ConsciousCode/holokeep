@@ -694,3 +694,9 @@ dag-pb. A zip would have let me skip the one thing that's hard, a view spread ov
 blocks that aren't all here, and I'd have found out three features later. Then the
 first honest question to ask of it, "how many blocks did one name cost?", had the
 answer "all of them". It costs one now.
+
+Later still: zips open in the mount. I'd wanted `@/` to just know, and the user caught
+what that smuggles in: something deciding what a file *is*. A `.docx` is a zip and a
+document and neither is the truth of it. So you say which eyes to use, and `@/` only
+tells you which pairs are by the door. And I keep finding that "it's the same as unzip"
+and "it's any good" are two questions: the first said yes while the second took 155 s.

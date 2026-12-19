@@ -51,6 +51,7 @@ become. Add a line to the right index for each new note.
 - [a-derive-is-signed-of-one-file-read](decisions/a-derive-is-signed-of-one-file-read.md): `hk derive run` watches a command through the mount, and signs only where what wrote a file read one
 - [wasm-compiled-once](decisions/wasm-compiled-once.md): WASM from the soup compiled once, cached by CID, engine and CPU; only what this machine compiled is loaded (proposed)
 - [views-start-with-unixfs](decisions/views-start-with-unixfs.md): the first view is UnixFS over dag-pb, since it spans blocks; then `View` blocks, the mount, a zip, WASM
+- [views-are-asked-for-by-name](decisions/views-are-asked-for-by-name.md): `name@zip/` opens, `name@/` only suggests; `hk view` next
 - [parents-are-name-at-caret](decisions/parents-are-name-at-caret.md): `name@^/` lists the folders a block is in, once each; replaced `@=` in 0.12.11
 - [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order
@@ -103,6 +104,7 @@ become. Add a line to the right index for each new note.
 - [old-versions-condemned](lessons/old-versions-condemned.md): collection took 73 of 82 values
 - [a-grep-committed-a-red-run](lessons/a-grep-committed-a-red-run.md): gate on exit codes
 - [a-trailing-echo-hid-a-failure](lessons/a-trailing-echo-hid-a-failure.md): run the mesh suite bare
+- [grep-q-failed-what-matched](lessons/grep-q-failed-what-matched.md): under pipefail, `| grep -q` fails what it matched
 - [a-script-checked-only-by-compiling](lessons/a-script-checked-only-by-compiling.md): a variable with a function's name kept tag-backfill.py from running
 - [a-delete-chose-39-not-13](lessons/a-delete-chose-39-not-13.md): never delete in the same command as the selection
 - [rm-on-a-variable-path](lessons/rm-on-a-variable-path.md): the variable could be empty
