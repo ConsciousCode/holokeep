@@ -103,9 +103,26 @@ This is done for (since 0.13.3; before, only `hk add` gave `ext:` tags, and noth
   sniffed afresh, so the new contents have the type they are now.
 
 Only tags that are missing are given, and only to what's new under its name, so a tag
-taken off with `hk tag rm` stays off till the file is renamed or changed. The tags
-follow a moment after the commit, as `file` isn't run while the catalog is held for
-writing. A machine with no `file` command gives `ext:` tags alone.
+taken off with `hk tag rm` stays off till the file is renamed or changed. A machine
+with no `file` command gives `ext:` tags alone.
+
+`ext:` tags are given at once. Finding a file's type means reading it, so each new file
+is only noted as unread, in the same transaction that adds it, and the node reads it in
+the background soon after (since 0.14.0). If the node is stopped it carries on when it
+next runs. Where no node is running, `hk add` and `hk watch add` read what they added
+before they finish. A thin client, or another account on the machine, reads its own
+files as it adds them.
+
+## Words
+
+As the node reads a text file (one with the tag `mime:text/*`), it indexes the words in
+its first 64 KiB, so `hk find` can find it by them (see [[Claims]]). It also checks,
+when it starts and every ten minutes, for text files it holds but hasn't indexed, such
+as those another machine added, and forgets the words of files that are gone or no
+longer tagged as text. A file that was only trimmed from this machine keeps its words.
+
+The index is `words.db` in the repo. It's about a third the size of the text it covers,
+and can be deleted: the node makes it again.
 
 `scripts/tag-backfill.py` gives the same tags to what was in the soup before that: it
 walks the mounted soup and looks at each committed file. It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone

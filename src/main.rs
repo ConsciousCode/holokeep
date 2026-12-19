@@ -117,8 +117,9 @@ enum Command {
     Attr(AttrCommand),
     /// Find what's in the soup by words: each in its path, in a note or
     /// anything else said of it, or in a tag it has, whatever its case, and
-    /// one at least in its own name or said of it. What's mounted nowhere is
-    /// looked through too
+    /// one at least in its own name or said of it. Then the text files that
+    /// have every word in their first 64 KiB, the hundred that have them most,
+    /// best first; several words given as one are looked for in a row. What's mounted nowhere is looked through too
     Find {
         #[arg(required = true)]
         words: Vec<String>,
@@ -2117,8 +2118,8 @@ fn run(args: Args) -> anyhow::Result<()> {
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
-            let mut repo = open_repo(args.repo)?;
-            let added = repo.batch_breathing(|repo| {
+            let (mut repo, dir) = (open_repo(args.repo.clone())?, repo_dir(args.repo)?);
+            repo.batch_breathing(|repo| {
                 let added = if nocopy {
                     add(&importer, &path, quiet, &mut InPlace::new(repo))?
                 } else {
@@ -2128,9 +2129,9 @@ fn run(args: Args) -> anyhow::Result<()> {
                     repo.keep_as(&added.root, copies)?;
                 }
                 added.mtimes.iter().try_for_each(|(cid, mtime)| repo.say_mtime(cid, *mtime))?;
-                anyhow::Ok(added)
+                anyhow::Ok(holokeep::tags::reading::note_new(repo, &added.files)?)
             })?;
-            Ok(holokeep::tags::sniff::tag_files(&mut repo, &added.files)?)
+            read_if_no_node(&mut repo, &dir)
         },
         Command::Cat { cid } => {
             let cid = cid.block(args.repo.as_ref())?;
@@ -4384,6 +4385,7 @@ fn find(repo: Option<PathBuf>, words: &[String]) -> anyhow::Result<()> {
         let note = repo.attrs_of(found.is.multihash())?.remove(Attr::NOTE).unwrap_or_default();
         match note.first().and_then(|(_, attr)| attr.value()) {
             Some(note) => writeln!(out, "{}\t{}", found.path.display(), one_line(&note.to_string()))?,
+            None if found.in_text.is_some() => writeln!(out, "{}\t(in its text)", found.path.display())?,
             None => writeln!(out, "{}", found.path.display())?,
         }
     }
@@ -5618,8 +5620,20 @@ fn overlay(repo: Option<PathBuf>, command: OverlayCommand) -> anyhow::Result<()>
     }
 }
 
+/// Read what's just been added, where no node runs to do it in the
+/// background.
+fn read_if_no_node(repo: &mut Catalog, dir: &Path) -> anyhow::Result<()> {
+    use holokeep::running::{Role, for_repo};
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if !for_repo(dir, home.as_deref()).iter().any(|running| running.role == Role::Node) {
+        holokeep::tags::reading::read_all(repo)?;
+    }
+    Ok(())
+}
+
 fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
-    let mut repo = open_repo(repo)?;
+    let dir = repo_dir(repo)?;
+    let mut repo = open_repo(Some(dir.clone()))?;
     match command {
         WatchCommand::Add { path, quiet, hidden, chunker, max_file_links, no_keep } => {
             let importer = importer(&chunker, max_file_links, hidden)?;
@@ -5645,9 +5659,9 @@ fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
                 } else {
                     out!("watching {} on {}", mount.path.display(), mount.anchor);
                 }
-                anyhow::Ok(())
+                anyhow::Ok(holokeep::tags::reading::note_new(repo, &files)?)
             })?;
-            Ok(holokeep::tags::sniff::tag_files(&mut repo, &files)?)
+            read_if_no_node(&mut repo, &dir)
         },
         WatchCommand::Ls { files, path } => {
             let path = path.map(|path| std::fs::canonicalize(&path).unwrap_or(path));

@@ -284,3 +284,63 @@ fn what_s_new_is_told_only_from_what_s_held() {
     let elsewhere: Link = "bafybeif4hekdjhgrtrwe7j5z6znyki4ghzla2eutcy7nwksdcfcdshamra".parse().expect("cid");
     assert!(names(Some(&elsewhere)).is_empty(), "not held here");
 }
+
+/// What's added is noted at once and read later, once; its words are found
+/// while it's text, held or linked to; and other text held here is taken up.
+#[test]
+fn what_s_new_is_read_once_and_its_words_found() {
+    use super::reading::{note_new, read_some, settle};
+    use std::sync::atomic::AtomicBool;
+    let scratch = crate::testutil::Scratch::new("tags-reading");
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let dir = scratch.path().join("dir");
+    std::fs::create_dir(&dir).expect("mkdir");
+    let files: [(&str, &[u8]); 4] = [("pie.txt", b"Rhubarb and custard, rhubarb again\n"), ("jam.md", b"one rhubarb\n"), ("data.bin", b"\0\x01rhubarb"), ("later", b"rhubarb, tagged elsewhere\n")];
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data).expect("write");
+    }
+    let mut added: Vec<(std::path::PathBuf, Link)> = Vec::new();
+    let importer = crate::import::Importer::default();
+    let root = importer.add_path(&dir, &mut catalog, &mut |path, link| if path.is_file() { added.push((path.to_path_buf(), link.cid.clone().into())) }).expect("import").expect("root");
+    catalog.keep(&root.cid.into()).expect("keep");
+    let of = |name: &str| added.iter().find(|(path, _)| path.ends_with(name)).expect("added").1.clone();
+    let (pie, jam, later) = (of("pie.txt"), of("jam.md"), of("later"));
+    let first: Vec<_> = added.iter().filter(|(_, cid)| *cid != later).cloned().collect();
+
+    catalog.batch(|catalog| note_new(catalog, &first)).expect("note");
+    assert_eq!(catalog.unread(10).expect("unread").len(), 3);
+    let mut words = catalog.words().expect("open").expect("a repo's");
+    let found = |words: &crate::store::words::Words, asked: &str, most| words.with_all(&asked.split(' ').map(str::to_owned).collect::<Vec<_>>(), most).expect("found");
+    let key = |cid: &Link| crate::cid::CidRef::multihash(cid).to_bytes();
+    assert!(found(&words, "rhubarb", 9).is_empty(), "not read yet");
+    assert_eq!(read_some(&mut catalog, &mut words).expect("read"), 3);
+    assert_eq!(read_some(&mut catalog, &mut words).expect("read"), 0, "once");
+    assert_eq!(found(&words, "RHUBARB", 9), [key(&pie), key(&jam)], "what has it most first, and only text");
+    assert_eq!(found(&words, "rhubarb", 1), [key(&pie)]);
+    assert_eq!(found(&words, "custard rhubarb", 9), [key(&pie)], "every word");
+    let phrase = |asked: &str| words.with_all(&[asked.to_owned()], 9).expect("found");
+    assert_eq!((phrase("rhubarb and custard"), phrase("custard and rhubarb")), (vec![key(&pie)], Vec::new()), "in a row");
+    assert!(found(&words, "rhub", 9).is_empty() && found(&words, "\"-*", 9).is_empty(), "whole words, and no operators");
+    assert_eq!(found(&words, "custard,OR", 9).len(), 0, "a word like any other");
+
+    // Tagged by another machine, as what this one's had from it would be
+    let text = crate::claim::tag("mime:text/*").expect("tag");
+    catalog.tag(&later, &text).expect("tag");
+    let stop = AtomicBool::new(false);
+    assert_eq!(settle(&catalog, &mut words, &stop).expect("settle"), (1, 0));
+    assert_eq!(settle(&catalog, &mut words, &stop).expect("settle"), (0, 0), "in step");
+    assert_eq!(found(&words, "elsewhere", 9), [key(&later)]);
+    // Trimmed, it's still in its directory here; no longer text, it goes
+    assert_eq!(catalog.lose(crate::cid::CidRef::multihash(&later)).expect("lose"), 1);
+    assert_eq!(settle(&catalog, &mut words, &stop).expect("settle"), (0, 0));
+    catalog.untag(&pie, &text).expect("untag");
+    assert_eq!(settle(&catalog, &mut words, &stop).expect("settle"), (0, 1));
+    assert_eq!(found(&words, "rhubarb", 9).len(), 2);
+    // A file deleted is made again
+    drop(words);
+    for file in ["words.db", "words.db-wal", "words.db-shm"] {
+        let _ = std::fs::remove_file(scratch.path().join("repo").join(file));
+    }
+    let mut words = catalog.words().expect("open").expect("a repo's");
+    assert_eq!(settle(&catalog, &mut words, &stop).expect("settle"), (1, 0), "what's held here");
+}

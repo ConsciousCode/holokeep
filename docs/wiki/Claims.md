@@ -153,13 +153,19 @@ hk attr ls <path>                  # everything said of it
 hk attr get <name> <path>          # one thing said of it, whole
 hk attr set <name> <path> <value>
 hk find <word>…                    # what's in the soup with every word in its
-                                   # path, notes or tags
+                                   # path, notes or tags, or in its text
+hk find "two words"                # words in a row
 ```
 
 `hk find` looks through everything in the soup as it is now, including anchors
 and kept folders that are mounted nowhere. Every word must match, and at least
 one must match the thing itself rather than only a folder above it. What
 matches by a note is listed first.
+
+After those come text files that have every word in their first 64 KiB, marked
+`(in its text)`: the hundred that have them most, best first. In text a word must match
+whole, so `rhub` doesn't find `rhubarb`, though it does in a name. Each machine finds
+only the text it has indexed itself (see [[Importing]]).
 
 ## Same
 

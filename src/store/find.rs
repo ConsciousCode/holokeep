@@ -1,18 +1,16 @@
 //! Finding what's in the soup now by words: in its path, in what's said
-//! of it (`attrs`), and in its tags.
+//! of it (`attrs`), in its tags, and in its text (`words`).
 //!
 //! It looks through everything there is now, from the root anchor down,
 //! then through what's mounted nowhere: anchors, and what's kept loose,
 //! which `anchors/` and `cid/` have. So what's been forgotten is found
 //! like anything else.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::rc::Rc;
-
-use rusqlite::OptionalExtension as _;
 
 use super::{Catalog, Id, Result, decode_key, names};
 use crate::cid::{Cid as _, CidRef as _};
@@ -27,7 +25,14 @@ pub struct Found {
     pub is: Link,
     /// Whether a note, or anything else said of it, has one of the words.
     pub noted: bool,
+    /// Where it came among those that have the words only in their text,
+    /// the best 0.
+    pub in_text: Option<usize>,
 }
+
+/// How many files are found by their text alone: those that have the words
+/// the most, as a common word is in most of them.
+const IN_TEXT: usize = 100;
 
 /// A word, and what's said to have it, by a note or such, and by a tag.
 struct Word {
@@ -55,6 +60,8 @@ enum To {
 struct Search<'a> {
     catalog: &'a Catalog,
     words: Vec<Word>,
+    /// What has every word in its text, and where it came among them.
+    texts: HashMap<Id, usize>,
     /// What's been looked in, so what's mounted nowhere else is known.
     seen: HashSet<Id>,
     found: Vec<Found>,
@@ -65,7 +72,7 @@ impl Search<'_> {
     /// of it alone: in its own name, or said of it. A folder's name says
     /// where everything in it is, not what each thing is.
     /// Says whether a note has one, if so.
-    fn matches(&self, path: &[u8], name: &[u8], ids: &[Id]) -> Option<bool> {
+    fn named(&self, path: &[u8], name: &[u8], ids: &[Id]) -> Option<bool> {
         let lower = |bytes: &[u8]| String::from_utf8_lossy(bytes).to_lowercase();
         let (path, name) = (lower(path), lower(name));
         let noted = |word: &Word| ids.iter().any(|id| word.noted.contains(id));
@@ -74,12 +81,17 @@ impl Search<'_> {
         all.then(|| self.words.iter().any(noted))
     }
 
-    fn to(&self, target: Id) -> Result<To> {
-        let node: Option<(i64, Option<Vec<u8>>)> = self.catalog.db.conn()
-            .prepare_cached("SELECT type, data FROM unixfs_nodes WHERE block = ?1")?
-            .query_row([target], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        let Some((kind, data)) = node else {
+    /// As `named`, or else whether its text has every word: whether a note
+    /// has one, and where it came among those whose text does.
+    fn matches(&self, path: &[u8], name: &[u8], ids: &[Id]) -> Option<(bool, Option<usize>)> {
+        self.named(path, name, ids).map(|noted| (noted, None))
+            .or_else(|| ids.iter().find_map(|id| self.texts.get(id)).map(|&place| (false, Some(place))))
+    }
+
+    /// What a link is to, by the type of what it's to and, if that's a
+    /// symlink, where it goes.
+    fn to(&self, kind: Option<i64>, data: Option<Vec<u8>>) -> Result<To> {
+        let Some(kind) = kind else {
             return Ok(To::Other);
         };
         match u64::try_from(kind).ok().and_then(|kind| DataType::try_from(kind).ok()) {
@@ -106,28 +118,32 @@ impl Search<'_> {
         self.seen.extend(std::iter::once(top).chain(within.iter().copied()));
         let mut ahead = vec![Ahead { node: top, path, within: Rc::new(within) }];
         while let Some(Ahead { node, path, within }) = ahead.pop() {
-            let links: Vec<(Vec<u8>, Id, Vec<u8>)> = self.catalog.db.conn()
-                .prepare_cached("SELECT name, target, prefix FROM unixfs_links WHERE node = ?1 ORDER BY idx DESC")?
-                .query_map([node], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            for (name, target, prefix) in links {
+            let links = self.catalog.db.conn()
+                .prepare_cached(
+                    "SELECT l.name, l.target, l.prefix, n.type, CASE n.type WHEN ?2 THEN n.data END
+                     FROM unixfs_links l LEFT JOIN unixfs_nodes n ON n.block = l.target
+                     WHERE l.node = ?1 ORDER BY l.idx DESC",
+                )?
+                .query_map(rusqlite::params![node, i64::try_from(u64::from(DataType::Symlink)).unwrap_or_default()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?
+                .collect::<rusqlite::Result<Vec<(Vec<u8>, Id, Vec<u8>, Option<i64>, Option<Vec<u8>>)>>>()?;
+            for (name, target, prefix, kind, data) in links {
                 // A shard of the same directory
                 if name.is_empty() {
                     ahead.push(Ahead { node: target, path: path.clone(), within: Rc::clone(&within) });
                     continue;
                 }
                 let at = if path.is_empty() { name.clone() } else { [path.as_slice(), b"/", &name].concat() };
-                let to = self.to(target)?;
+                let to = self.to(kind, data)?;
                 let (ids, anchor) = match &to {
                     To::Anchor(anchor, id, value) => ([Some(*id), *value].into_iter().flatten().collect(), Some(anchor.clone())),
                     _ => (vec![target], None),
                 };
-                if let Some(noted) = self.matches(&at, &name, &ids) {
+                if let Some((noted, in_text)) = self.matches(&at, &name, &ids) {
                     let is = match anchor {
                         Some(anchor) => Some(anchor),
                         None => self.cid(&prefix, target)?,
                     };
-                    self.found.extend(is.map(|is| Found { path: PathBuf::from(OsStr::from_bytes(&at)), is, noted }));
+                    self.found.extend(is.map(|is| Found { path: PathBuf::from(OsStr::from_bytes(&at)), is, noted, in_text }));
                 }
                 self.seen.insert(target);
                 match to {
@@ -161,8 +177,8 @@ impl Search<'_> {
         }
         let path = path.into_bytes();
         // Its CID isn't a name anyone gave it
-        if let Some(noted) = self.matches(b"", b"", &[id, top]) {
-            self.found.push(Found { path: PathBuf::from(OsStr::from_bytes(&path)), is: is.clone(), noted });
+        if let Some((noted, in_text)) = self.matches(b"", b"", &[id, top]) {
+            self.found.push(Found { path: PathBuf::from(OsStr::from_bytes(&path)), is: is.clone(), noted, in_text });
         }
         self.under(top, path, if is == value { Vec::new() } else { vec![id] })
     }
@@ -173,7 +189,7 @@ impl Catalog {
     /// their case: in its path, in what's said of it, or in a tag it has;
     /// and one at least in its own name, or said of it. What a note says
     /// so of is first, as someone chose to; then by path, what's mounted
-    /// first.
+    /// first; then what only has them in its text, the best first.
     pub fn find_words(&self, words: &[String]) -> Result<Vec<Found>> {
         let Some(claims) = &self.claims else {
             return Ok(Vec::new());
@@ -181,6 +197,12 @@ impl Catalog {
         let words: Vec<String> = words.iter().map(|word| word.trim().to_lowercase()).filter(|word| !word.is_empty()).collect();
         if words.is_empty() {
             return Ok(Vec::new());
+        }
+        let mut in_text = HashMap::new();
+        if let Some(index) = self.words()? {
+            for (place, key) in index.with_all(&words, IN_TEXT)?.iter().enumerate() {
+                in_text.extend(self.db.lookup(decode_key("find", key)?.as_ref())?.map(|id| (id, place)));
+            }
         }
         let texts = claims.texts()?;
         let mut sought = Vec::new();
@@ -198,7 +220,7 @@ impl Catalog {
             }
             sought.push(Word { text, noted, tagged });
         }
-        let mut search = Search { catalog: self, words: sought, seen: HashSet::new(), found: Vec::new() };
+        let mut search = Search { catalog: self, words: sought, texts: in_text, seen: HashSet::new(), found: Vec::new() };
         if let Some(root) = self.root_anchor()?
             && let Some(value) = self.anchor_value(&root)?
             && let (Some(id), Some(top)) = (self.db.lookup(root.multihash())?, self.db.lookup(value.multihash())?)
@@ -224,7 +246,7 @@ impl Catalog {
         if let Some(loose) = search.found.get_mut(mounted..) {
             loose.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        search.found.sort_by_key(|found| !found.noted);
+        search.found.sort_by_key(|found| (found.in_text, !found.noted));
         Ok(search.found)
     }
 }

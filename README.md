@@ -463,6 +463,7 @@ Checklist:
   - [x] Files made, renamed or changed through the mount or in a watched folder tagged as they're committed, `ext:` by name and `mime:` as `file` sniffs them, and `hk add` sniffs too (unit tests `what_file_says_is_a_type_and_its_kind` and `what_s_written_is_tagged_by_its_name_and_contents`; mesh scenario `edits`, on machines with no `file`)
   - [x] Attributes: notes, sources and anything an extended attribute says, of contents and so of every copy, said again with their tags of what's saved over them (`hk note`, `hk attr`; unit tests `what_s_said_of_a_file_is_said_of_what_s_saved_over_it` and the mount's `extended_attributes_are_said_of_a_files_contents`, and the mesh tests' `edits`)
   - [x] Search by words over names, notes and tags, what's mounted nowhere included (`hk find`; unit test `words_are_found_in_names_notes_and_tags`)
+  - [x] Search in text files too, by an index the node keeps of their words, with what's new read in the background rather than as it's added (unit tests `what_s_new_is_read_once_and_its_words_found` and `words_are_found_in_names_notes_and_tags`; on a copy of a catalog with 42,229 text files, indexed in 7 s)
   - [x] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started (unit tests `what_s_imported_says_when_it_was_modified` and `what_s_imported_is_shown_with_its_mtime`, and the mesh tests' `thin`)
   - [ ] `Derive`: that one file was made from another, as a PDF from its Markdown
   - [ ] What's at a path through the mount itself, as extended attributes
@@ -647,7 +648,7 @@ $hk tag ls <cid>                    # a block's tags
 $hk tag find <name>                 # the blocks with a tag
 $hk note <path> <text> [--from <url>]  # say something of a file or folder
 $hk attr ls|get|set|rm ...          # what's said of it, and anything else to say, as extended attributes
-$hk find <word>...                  # what's in the soup, by names, notes and tags
+$hk find <word>...                  # what's in the soup, by names, notes, tags and text
 $hk keep add|rm <cid>...            # keep blocks and what they link to, or stop
 $hk anchor new                      # an empty identity to hang claims on
 $hk anchor set <anchor> <cid>       # say what an anchor is now

@@ -13,6 +13,7 @@
 //! ordinarily one anchor mounted at `collections/` in the root, but it
 //! needn't be there, or only one: a friend's, shared, adds theirs.
 
+pub mod reading;
 pub mod sniff;
 
 use std::collections::{BTreeMap, HashMap};

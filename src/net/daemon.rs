@@ -212,8 +212,8 @@ impl Remounts {
                         let was = catalog.anchor_value(&importing.anchor).map_err(|e| e.to_string())?;
                         let root = catalog.remount(&importing).map_err(|e| e.to_string())?;
                         let fresh = crate::tags::sniff::fresh(&catalog, was.as_ref(), &root);
-                        if let Err(e) = crate::tags::sniff::tag_files(&mut catalog, &fresh) {
-                            eprintln!("not all that's new in {} was tagged with its type: {e}", importing.path.display());
+                        if let Err(e) = catalog.batch(|catalog| crate::tags::reading::note_new(catalog, &fresh)) {
+                            eprintln!("what's new in {} wasn't tagged: {e}", importing.path.display());
                         }
                         Ok(root)
                     })
@@ -854,6 +854,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     if place.is_main() {
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
+        crate::tags::reading::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
     }
     // What a client holds is a cache: what's lost is its member's to say
     let scanning = scanning && node.client_of().is_none();

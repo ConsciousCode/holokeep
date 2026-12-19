@@ -489,6 +489,22 @@ fn words_are_found_in_names_notes_and_tags() {
     assert_eq!(found(&catalog, &["magic"]), [format!("anchors/{anchor}/magic.txt"), format!("cid/{loose}/magic.svg")]);
     say(&catalog, &anchor, "forgotten");
     assert_eq!(found(&catalog, &["forgotten"]), [format!("anchors/{anchor}")]);
+
+    // In a file's text, after what's named or said so, the most so first;
+    // of the files now in the soup only
+    for (name, data) in [("text/one", "magic"), ("text/two", "magic, magic and magic"), ("gone/three", "magic")] {
+        write(&scratch.path().join(name), data);
+    }
+    let (text, gone) = (add(&mut catalog, &scratch.path().join("text")), add(&mut catalog, &scratch.path().join("gone")));
+    catalog.keep(&text).expect("keep");
+    for dir in [&text, &gone] {
+        catalog.batch(|catalog| crate::tags::reading::note_new(catalog, &crate::tags::sniff::fresh(catalog, None, dir))).expect("note");
+    }
+    crate::tags::reading::read_all(&mut catalog).expect("read");
+    assert_eq!(
+        found(&catalog, &["Magic"]),
+        [format!("anchors/{anchor}/magic.txt"), format!("cid/{loose}/magic.svg"), format!("cid/{text}/two"), format!("cid/{text}/one")],
+    );
     // What's gone from the soup isn't in it, though a version it was in is
     // kept, as `hk add` keeps what it adds
     let before = catalog.anchor_value(&vault).expect("value").expect("set");

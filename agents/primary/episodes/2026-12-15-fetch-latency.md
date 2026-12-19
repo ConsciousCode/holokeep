@@ -243,3 +243,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   the scan.
 - The trial of recall ([[recall-is-pushed]]): word matching does about as well as any
   of six embedding models alone, and a little better with one beside it.
+- 0.14.0 (schema 27): new files are only noted as they're added, and read by the node in
+  the background, as the user found the 4x slower add "pretty bad"; `hk find` looks in
+  text by an index of words, and takes 0.55 s, not 2.7 ([[new-files-are-read-later]]).

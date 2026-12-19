@@ -1987,22 +1987,22 @@ impl ClaimStore {
         row.map(|(prefix, value)| link(&prefix, &value)).transpose()
     }
 
-    /// Every anchor some set that counts says is something, with what.
+    /// Every anchor some set that counts says is something, with what: its
+    /// latest head, where it's forked.
+    ///
+    /// Each is asked of by itself, as `heads_here` does, since the view of
+    /// them all asks of each set whether each that might replace it counts:
+    /// 2.4 s for 81 anchors of 2,100 sets.
     pub fn anchors(&self) -> Result<Vec<(Link, Link)>> {
         let mut stmt = self.db.conn().prepare_cached(
-            "SELECT DISTINCT t.prefix, m.multihash, a.prefix, v.multihash FROM anchor_values a
-             JOIN claim_targets t ON t.claim = a.claim AND t.target = a.anchor
-             JOIN multihashes m ON m.id = a.anchor JOIN multihashes v ON v.id = a.value
+            "SELECT DISTINCT t.prefix, m.multihash FROM set_claims s
+             JOIN claim_targets t ON t.claim = s.id JOIN multihashes m ON m.id = t.target
              ORDER BY m.multihash",
         )?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Vec<u8>>(3)?)))?;
-        let mut anchors: Vec<(Link, Link)> = Vec::new();
-        for row in rows {
-            let (anchor_prefix, anchor, prefix, value) = row?;
-            let anchor = link(&anchor_prefix, &anchor)?;
-            // A forked anchor once, by one of its heads
-            if anchors.last().is_none_or(|(last, _)| *last != anchor) {
-                anchors.push((anchor, link(&prefix, &value)?));
+        let mut anchors = Vec::new();
+        for anchor in links(stmt.query_map([], pair)?)? {
+            if let Some((_, value, _)) = self.heads_here(anchor.multihash())?.pop() {
+                anchors.push((anchor, value));
             }
         }
         Ok(anchors)

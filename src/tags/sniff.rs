@@ -1,24 +1,19 @@
-//! Tags worked out of a file: `ext:` of its name, and `mime:` of what
-//! `file` makes of its first bytes.
+//! What type a file is, as `file` makes of its first bytes, and which files
+//! are new in a directory, to be sniffed.
 //!
-//! They're given to each file that comes into the soup under a name, by
-//! `hk add`, `hk watch` or the mount, once it's in: outside the import's
-//! transaction, as running `file` would keep others from writing. So what's
-//! stopped between the two lacks them, as does what's imported where there's
-//! no `file`, and neither is an error: they're only hints to find things by.
+//! Where there's no `file`, nothing
+//! has a type, which is no error: they're only hints to find things by.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::extensions;
-use crate::cid::CidRef as _;
 use crate::export::{self, Fetch, Kind};
 use crate::model::Link;
-use crate::store::{Catalog, Result};
+use crate::store::Catalog;
 
 /// How much of a file is sniffed: its first bytes, or so many of them.
 pub const SNIFFED: usize = 64 << 10;
@@ -101,7 +96,7 @@ fn ask(heads: &[Vec<u8>]) -> io::Result<Vec<Vec<String>>> {
 }
 
 /// A catalog's own blocks, fetching none: what isn't here isn't sniffed.
-struct Here<'a>(&'a Catalog);
+pub(super) struct Here<'a>(pub(super) &'a Catalog);
 
 impl Fetch for Here<'_> {
     fn fetch(&self, cid: &Link) -> io::Result<Vec<u8>> {
@@ -144,46 +139,4 @@ pub fn fresh(catalog: &Catalog, was: Option<&Link>, now: &Link) -> Vec<(PathBuf,
         }
     }
     files
-}
-
-/// Tag files with what's worked out of each and the name it's under: its
-/// extension's tags it hasn't, and its type's, if it has none yet. What
-/// can't be read here is left untyped.
-pub fn tag_files(catalog: &mut Catalog, files: &[(PathBuf, Link)]) -> Result<()> {
-    let mut asked: HashSet<Vec<u8>> = HashSet::new();
-    for files in files.chunks(BATCH) {
-        let mut wanted: Vec<(Link, String)> = Vec::new();
-        let (mut unknown, mut heads) = (Vec::new(), Vec::new());
-        for (path, cid) in files {
-            let Some(claims) = catalog.claims() else {
-                return Ok(());
-            };
-            let has = claims.tags(cid.multihash())?;
-            let has: Vec<&str> = has.iter().filter_map(crate::claim::tag_name).collect();
-            let named = path.file_name().map(extensions).unwrap_or_default();
-            wanted.extend(named.into_iter().filter(|tag| !has.contains(&tag.as_str())).map(|tag| (cid.clone(), tag)));
-            if !has.iter().any(|tag| tag.starts_with(MIME))
-                && asked.insert(cid.to_bytes())
-                && let Ok(head) = export::read_at(&Here(catalog), cid, 0, SNIFFED)
-            {
-                unknown.push(cid);
-                heads.push(head);
-            }
-        }
-        if !heads.is_empty() {
-            let types = sniff(&heads)?;
-            wanted.extend(unknown.into_iter().zip(types).flat_map(|(cid, tags)| tags.into_iter().map(|tag| (cid.clone(), tag))));
-        }
-        if !wanted.is_empty() {
-            catalog.batch(|catalog| {
-                for (cid, name) in &wanted {
-                    if let Some(tag) = crate::claim::tag(name) {
-                        catalog.tag(cid, &tag)?;
-                    }
-                }
-                Ok::<_, crate::store::Error>(())
-            })?;
-        }
-    }
-    Ok(())
 }

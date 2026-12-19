@@ -388,7 +388,9 @@ git and in the watch.
   added before have none till their originals are added again, or `Takeout/takeout.db`
   (`files.mtime` by sha256) is used. **Tags by name and type** (0.13.3) are
   given to what's made, renamed or changed in the mount or a watched folder; what was
-  there before needs `scripts/tag-backfill.py --apply`. **Next, agreed**: `derive` claims.
+  there before needs `scripts/tag-backfill.py --apply`. **The word index** (0.14.0,
+  schema 27, [[new-files-are-read-later]]): new files are read in the background, and
+  `hk find` looks in text. **Next, agreed**: `derive` claims.
   **Proposed**: bringing up related notes unasked, by words first ([[recall-is-pushed]]). **To talk over**: an inventory and cues for what's
   forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
   since a point".

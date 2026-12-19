@@ -2461,8 +2461,10 @@ mod tests {
     #[test]
     fn what_s_written_is_tagged_by_its_name_and_contents() {
         let scratch = Scratch::new("mount-sniffed");
-        let (soup, anchor, _) = writable(&scratch);
+        let (soup, anchor, repo) = writable(&scratch);
         let top = format!("anchors/{anchor}");
+        // As the node does, soon after
+        let read_all = || crate::tags::reading::read_all(&mut Catalog::open_repo(&repo).expect("catalog")).expect("read");
         let tags = |rel: &str| {
             let said = soup.xattr(ino(&soup, &format!("{top}/{rel}")).expect("path").ino.0, OsStr::new("user.xdg.tags")).unwrap_or_default();
             let mut tags: Vec<String> = String::from_utf8(said).expect("utf-8").split(',').filter(|tag| !tag.is_empty()).map(str::to_owned).collect();
@@ -2478,6 +2480,8 @@ mod tests {
             soup.release(fh);
         }
         soup.commit();
+        assert_eq!(tags("out/deep/a.TXT"), ["ext:.txt"], "at once");
+        read_all();
         assert_eq!(tags("out/deep/a.TXT"), ["ext:.txt", "mime:text/*", "mime:text/plain"]);
         assert!(tags("out/deep/none").is_empty() && tags("out/deep/empty.txt").is_empty());
         assert!(tags("a").is_empty(), "what was there already isn't looked at");
@@ -2487,6 +2491,7 @@ mod tests {
         assert_eq!(tags("a.md"), ["ext:.md", "ext:.txt", "mime:text/*", "mime:text/plain"]);
 
         save(&soup, &anchor, "a.md", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0");
+        read_all();
         assert_eq!(tags("a.md"), ["ext:.md", "ext:.txt", "mime:image/*", "mime:image/png"]);
         assert!(ino(&soup, "tags/mime:text%2Fplain").is_err(), "nothing's listed as what it was");
     }
@@ -4504,7 +4509,7 @@ mod tests {
         for name in ["art", "copy"] {
             assert_eq!(soup.xattr(at(name), note), Ok(b"a webtoon".to_vec()), "{name}");
         }
-        assert_eq!(soup.xattr_names(at("copy")), Ok(b"user.hk.cid\0user.xdg.tags\0user.any\0user.xdg.comment\0".to_vec()));
+        assert_eq!(soup.xattr_names(at("copy")), Ok(b"user.hk.cid\0user.any\0user.xdg.comment\0".to_vec()));
         // Its tags are as well, and what it was gives them up
         let tags = |name: &str| soup.xattr(at(name), OsStr::new("user.xdg.tags"));
         save(&soup, &anchor, "page", b"first");

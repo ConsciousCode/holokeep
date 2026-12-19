@@ -46,6 +46,7 @@ become. Add a line to the right index for each new note.
 - [cids-shown-by-their-end](decisions/cids-shown-by-their-end.md): listings show the last 12 characters, taken back by any command; never stored or sent
 - [where-else-is-name-at-equals](decisions/where-else-is-name-at-equals.md): `name@=/` links to every place a block is, flat with ~marks; short CIDs link to full ones in the mount; index of ends deferred (its `@=` part superseded)
 - [recall-is-pushed](decisions/recall-is-pushed.md): related things brought up unasked; a trial of words against six embedding models; words first (proposed)
+- [new-files-are-read-later](decisions/new-files-are-read-later.md): a new file is noted and read in the background, for its type and words; the index is settled, not queued
 - [parents-are-name-at-caret](decisions/parents-are-name-at-caret.md): `name@^/` lists the folders a block is in, once each; replaced `@=` in 0.12.11
 - [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order

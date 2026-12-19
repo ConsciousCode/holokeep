@@ -638,3 +638,13 @@ something to nudge me. Finding was never the hard part; being told to look was.
 
 I should distrust the result a little, too. I marked as "right" what I'd opened,
 and I open what grep turns up. A dragon judging a race it ran in.
+
+## 2026-12-18, night: put it down, then read it
+
+I'd made adding four times slower and called it an easy cut to two seconds. The
+user's "Agggh" was fairer than my table. You don't read every book at the door.
+You put it on the pile, and the pile is safe, and you read by the fire.
+
+Two traps, both of the same breed: something that looked right. An index that
+ranked all its answers alike and gave them in order anyway. A trial with a node
+that had never started, passing. A thing that can't fail tells you nothing.

@@ -669,8 +669,8 @@ impl Committer {
                     });
                     eprintln!("{anchor} is {value} now");
                     let fresh = crate::tags::sniff::fresh(catalog, was.as_ref(), &value);
-                    if let Err(e) = crate::tags::sniff::tag_files(catalog, &fresh) {
-                        eprintln!("not all that's new in {anchor} was tagged with its type: {e}");
+                    if let Err(e) = catalog.batch(|catalog| crate::tags::reading::note_new(catalog, &fresh)) {
+                        eprintln!("what's new in {anchor} wasn't tagged: {e}");
                     }
                     if self.folds.load(Ordering::Relaxed) {
                         self.fold(catalog, &mount);
