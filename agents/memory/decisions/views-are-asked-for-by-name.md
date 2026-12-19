@@ -1,10 +1,10 @@
 ---
 name: views-are-asked-for-by-name
-description: "`name@zip/` opens a file by a view named, and `name@/` only suggests views with symlinks; no view is ever picked as what a file is (the user, 2026-12-19); next, `hk view` links one directly as a symlink hk recognises, keeping the file's block"
+description: "`name@zip/` opens a file by a view named, and `name@/` only suggests views with symlinks; no view is ever picked as what a file is (the user, 2026-12-19); `hk view` links one directly"
 kind: decision
 date: 2026-12-19
 status: current
-links: [views-start-with-unixfs, where-else-is-name-at-equals]
+links: [built-in-views-are-late-bound, views-start-with-unixfs, where-else-is-name-at-equals]
 metadata:
   type: project
 ---
@@ -22,7 +22,7 @@ views with special names. It's much less automatic, but doesn't rely on "magic".
   need a list of every format that's a zip inside, while all of them begin `PK`.
 - **A real name wins**, and an `@` with no known view after it is only a letter.
 
-**Next: `hk view <view> <file> <name>`**, as the user "still feel[s] like linking views
+**`hk view <view> <file> <name>`** (0.15.6, [[built-in-views-are-late-bound]]), as the user "still feel[s] like linking views
 directly should be possible, beyond even a symlink to the `name@view`". A view of the
 block, kept by it, so the file can be deleted. Encoded in UnixFS as a symlink hk
 recognises, as mount points are: the user is "ok with encoding them as symlinks in

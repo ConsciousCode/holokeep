@@ -700,3 +700,9 @@ what that smuggles in: something deciding what a file *is*. A `.docx` is a zip a
 document and neither is the truth of it. So you say which eyes to use, and `@/` only
 tells you which pairs are by the door. And I keep finding that "it's the same as unzip"
 and "it's any good" are two questions: the first said yes while the second took 155 s.
+
+Evening: `photos/` outlives `photos.zip` now. I like this one more than its size deserves:
+the name was never the treasure, the bytes were, and the link holds on to the right thing.
+The rest of it was one question asked eight times, "who else follows a link?", and the
+good answer was to say it once, in `links`, and let everyone who already asked there find
+out. My own test then sat on its tail for ten minutes, holding a lock and waiting for it.

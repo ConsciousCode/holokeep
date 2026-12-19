@@ -271,3 +271,8 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   archives; 50,000 small files went from 155 s to 4.4 s once stretches of the archive
   were kept. A mesh step that failed at random was the script's
   ([[grep-q-failed-what-matched]]).
+- 0.15.6: `hk view zip <file> <name>` ([[built-in-views-are-late-bound]]): a symlink the
+  mount shows as the view, which keeps the file's contents, or follows a file anchor. Read
+  on a second machine with the zip removed from both; that machine had opened the zip
+  before, so its being copied there for the link alone isn't shown by a test. My new test
+  hung for ten minutes by taking the inode lock twice: a new test is to be run alone first.
