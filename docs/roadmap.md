@@ -18,7 +18,8 @@ What isn't done, under what it's part of.
   - [ ] Thin clients reading a whole CID, which keep no claims to follow
   - [ ] A whole multihash for every file, not only those kept whole
   - [ ] `View {adl, target}` blocks, saying which lens to read another by
-  - [ ] Views in the mount, and one inside a file, as a zip's members
+  - [ ] `hk view <view> <file> <name>`: a view linked to directly, as a directory which keeps the file's block
+  - [ ] Views inside files outside the mount (`hk dag get`, `hk same`), and more of them: tar, gzip
   - [ ] Lenses' code by CID (WASM)
 - [ ] Purging blocks immediately, across stores and permission tiers
 - [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
@@ -97,6 +98,7 @@ Each with how it's checked, where that's a test.
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
 - [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] Views in the mount: `name@zip/` opens a file as a zip, reading only what's asked for, and `name@/` links to the views that look likely (mount test `a_name_with_at_and_a_view_after_it_is_the_file_opened_up`, unit tests in `view::zip`, mesh `edits`)
 - [x] Views: blocks read through a lens, UnixFS's as bytes and maps that fetch only what's asked of them, and dag-pb in the data model (`hk dag get [--as unixfs] <cid> [path]`; unit tests in `view`, and every dag-pb fixture the same value as its dag-json and dag-cbor)
 - [x] One name in a sharded directory found by its hash, without its other shards (`only_what_s_asked_for_is_fetched`)
 - [x] File mutation, through writable anchors in the mount

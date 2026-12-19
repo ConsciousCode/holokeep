@@ -58,6 +58,7 @@ use crate::rules;
 mod parents;
 mod seen;
 mod served;
+mod views;
 mod write;
 use write::{Committer, Filler, Handle};
 
@@ -133,6 +134,12 @@ enum Inode {
     /// A symlink of the mount's own, to where it says: an entry of a
     /// `name@^/`, or a CID or anchor by its short name, to it in full.
     Pointer(Vec<u8>),
+    /// The views suggested for a file: what its name with `@` after it
+    /// names (see `views`).
+    Views(views::Source, Via),
+    /// A path in a view of a file: what its name with `@` and the view's
+    /// after it names, and what's under that.
+    View(views::Source, crate::view::Inside, Vec<u8>, Via),
 }
 
 /// What's under a name of `tags/`, by the names it's shown with.
@@ -257,7 +264,12 @@ impl Inodes {
             Some(Inode::Loose(_)) => 3,
             Some(Inode::Node(_, via)) => via.map_or(2, |(dir, _)| dir),
             Some(Inode::Versions(_, _, via)) => via.map_or(3, |(dir, _)| dir),
-            Some(Inode::Parents(_, via)) => via.map_or(ROOT, |(dir, _)| dir),
+            Some(Inode::Parents(_, via) | Inode::Views(_, via)) => via.map_or(ROOT, |(dir, _)| dir),
+            Some(Inode::View(source, inside, path, via)) => match path.iter().rposition(|&byte| byte == b'/') {
+                Some(end) => self.of(Inode::View(source, inside, path.get(..end).unwrap_or_default().to_vec(), via)),
+                None if path.is_empty() => via.map_or(ROOT, |(dir, _)| dir),
+                None => self.of(Inode::View(source, inside, Vec::new(), via)),
+            },
             Some(Inode::Served(anchor, service, rel, via)) => match rel.parent() {
                 Some(above) if !rel.as_os_str().is_empty() => self.of(Inode::Served(anchor, service, above.to_path_buf(), via)),
                 Some(_) | None => via.map_or(3, |(dir, _)| dir),
@@ -285,6 +297,8 @@ impl Inodes {
             Inode::Versions(anchor, rel, via) => [b"v".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Parents(block, via) => [b"e".as_slice(), &block.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Pointer(target) => [b"y".as_slice(), target].concat(),
+            Inode::Views(source, via) => [b"w".as_slice(), &source.key(), &Self::via_key(via)].concat(),
+            Inode::View(source, inside, path, via) => [b"i".as_slice(), &source.within(*inside, path.clone()).key(), &Self::via_key(via)].concat(),
             Inode::Served(anchor, service, rel, via) => {
                 [b"s".as_slice(), &anchor.to_bytes(), &Self::via_key(via), service.as_bytes(), &[0], rel.as_os_str().as_bytes()].concat()
             },
@@ -302,7 +316,7 @@ impl Inodes {
 
     fn of(&mut self, inode: Inode) -> u64 {
         let key = match &inode {
-            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Parents(..) | Inode::Pointer(_) => Self::key(&inode),
+            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Parents(..) | Inode::Pointer(_) | Inode::Views(..) | Inode::View(..) => Self::key(&inode),
             Inode::Root => return 1,
             Inode::Cids => return 2,
             Inode::Anchors => return 3,
@@ -443,6 +457,8 @@ pub struct Soup {
     /// What's in each `name@^/` looked up, by its inode number, and when
     /// that was worked out (see `parents`).
     parents: Mutex<HashMap<u64, (std::time::Instant, parents::Parents)>>,
+    /// What's kept of archives and members read through views.
+    viewed: views::Viewed,
     /// Directories' rules files as last read, by anchor and path.
     rules: Mutex<HashMap<(Vec<u8>, PathBuf), RulesRead>>,
     next_handle: Arc<AtomicU64>,
@@ -522,6 +538,7 @@ fn errno(e: &io::Error) -> Errno {
         io::ErrorKind::NotFound => Errno::ENOENT,
         io::ErrorKind::IsADirectory => Errno::EISDIR,
         io::ErrorKind::NotADirectory => Errno::ENOTDIR,
+        io::ErrorKind::Unsupported => Errno::EOPNOTSUPP,
         _ => {
             say_failed(&e.to_string());
             Errno::EIO
@@ -579,6 +596,7 @@ impl Soup {
             set_at: Mutex::new(HashMap::new()),
             tag_entries: Mutex::new(HashMap::new()),
             parents: Mutex::new(HashMap::new()),
+            viewed: views::Viewed::default(),
             listings: Arc::new(Mutex::new(HashMap::new())),
             rules: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
@@ -939,6 +957,7 @@ impl Soup {
             },
             Inode::Served(anchor, service, rel, _) => self.served_kind(catalog, anchor, service, rel),
             Inode::Pointer(target) => Ok(Kind::Symlink(target.clone())),
+            Inode::View(source, inside, path, _) => self.view_kind(catalog, (source, *inside), path),
             // The root anchor, whose time it has, if that's here to say
             Inode::Root => Ok(Self::root(catalog)?
                 .and_then(|root| self.at(catalog, &root, Path::new("")).and_then(|at| self.kind_at(catalog, &root, Path::new(""), at)).ok())
@@ -1377,10 +1396,15 @@ impl Soup {
 
     /// What a name in a directory is, or if there's nothing of that name
     /// and it ends in `@^`, the directories what it names is in (see
-    /// `parents`).
+    /// `parents`), or in `@` and perhaps a view's name, that (see `views`).
     fn resolve_with(&self, parent: u64, name: &OsStr, place: bool) -> Result<FileAttr, Errno> {
-        match self.resolve_here(parent, name, place) {
-            Err(Errno::ENOENT) => self.parents_named(parent, name).map_err(|_| Errno::ENOENT),
+        let here = match self.inode(parent)? {
+            view @ (Inode::Views(..) | Inode::View(..)) => self.in_view(view, name),
+            _ => self.resolve_here(parent, name, place),
+        };
+        match here {
+            Err(Errno::ENOENT) if name.as_bytes().ends_with(parents::PARENTS) => self.parents_named(parent, name).map_err(|_| Errno::ENOENT),
+            Err(Errno::ENOENT) => self.views_named(parent, name),
             resolved => resolved,
         }
     }
@@ -1449,7 +1473,7 @@ impl Soup {
                 None => return Err(Errno::ENOENT),
             },
             Inode::Loose(_) | Inode::Pointer(_) => return Err(Errno::ENOTDIR),
-            Inode::Served(..) => return Err(Errno::EIO),
+            Inode::Served(..) | Inode::Views(..) | Inode::View(..) => return Err(Errno::EIO),
             Inode::Parents(block, _) => {
                 let parents = self.parents_of(&catalog, dir, &block)?;
                 let (_, target) = parents.iter().find(|(named, _)| named.as_slice() == name.as_bytes()).ok_or(Errno::ENOENT)?;
@@ -1498,6 +1522,9 @@ impl Soup {
         let inode = self.inode(ino)?;
         if let Inode::Served(..) = inode {
             return self.served_list(ino);
+        }
+        if let Inode::Views(..) | Inode::View(..) = inode {
+            return self.view_list(inode);
         }
         let catalog = self.catalog()?;
         let with_kinds = |names: Vec<(Vec<u8>, Inode)>| -> Result<Vec<(Vec<u8>, Inode, Kind)>, Errno> {
@@ -1567,7 +1594,7 @@ impl Soup {
                 parents.iter().map(|(name, target)| (name.clone(), Inode::Pointer(target.clone()), Kind::Symlink(target.clone()))).collect()
             },
             Inode::Loose(_) | Inode::Pointer(_) => return Err(Errno::ENOTDIR),
-            Inode::Served(..) => return Err(Errno::EIO),
+            Inode::Served(..) | Inode::Views(..) | Inode::View(..) => return Err(Errno::EIO),
         };
         drop(catalog);
         let mut inodes = self.inodes();
@@ -1595,6 +1622,7 @@ impl Soup {
                 let catalog = self.catalog()?;
                 export::read_at(&*catalog, &cid, offset, size).map_err(|e| errno(&e))
             },
+            Inode::View(source, inside, path, _) => self.view_read(&source.within(inside, path), offset, size),
             Inode::Loose(name) => {
                 let file = std::fs::File::open(self.loose_path(&name).ok_or(Errno::ENOENT)?).map_err(|e| errno(&e))?;
                 read_file(&file, offset, size)
@@ -4382,6 +4410,66 @@ mod tests {
         // A name that's taken is what it is
         save(&soup, &anchor, "x@@", b"real");
         assert_eq!(read(&soup, &format!("{top}/x@@")), b"real");
+    }
+
+    /// A file's name with `@zip` after it is what's in it as a zip, if it's
+    /// one, whatever it's called; with `@`, links to the views that look
+    /// likely. Neither is listed or written to, and a real name wins.
+    #[test]
+    fn a_name_with_at_and_a_view_after_it_is_the_file_opened_up() {
+        use crate::view::zip::tests::zip;
+        let scratch = Scratch::new("mount-views");
+        let (soup, anchor, repo) = writable(&scratch);
+        let top = format!("anchors/{anchor}");
+        let inner = zip(&[("deep", b"down here", 8, 0)]);
+        save(&soup, &anchor, "report.docx", &zip(&[("word/document.xml", b"<w/>", 8, 0o100_644), ("in.zip", &inner, 0, 0o100_644), ("run", b"#!", 0, 0o104_755), ("link", b"word/document.xml", 0, 0o120_777)]));
+        assert_eq!(names(&soup, &format!("{top}/report.docx@zip")), ["in.zip", "link", "run", "word"]);
+        assert_eq!(read(&soup, &format!("{top}/report.docx@zip/word/document.xml")), b"<w/>");
+        assert_eq!(read(&soup, &format!("{top}/report.docx@zip/in.zip@zip/deep")), b"down here");
+        assert_eq!(ino(&soup, &format!("{top}/report.docx@zip/run")).expect("run").perm, 0o555, "nothing to write, or run as another");
+        let link = ino(&soup, &format!("{top}/report.docx@zip/link")).expect("link");
+        assert_eq!((link.kind, soup.link(link.ino.0).expect("readlink")), (FileType::Symlink, b"word/document.xml".to_vec()));
+
+        // What's suggested, for it and for a zip in it, leads to it
+        assert_eq!(names(&soup, &format!("{top}/report.docx@")), ["zip"]);
+        let zip_link = ino(&soup, &format!("{top}/report.docx@/zip")).expect("link");
+        assert_eq!(soup.link(zip_link.ino.0).expect("readlink"), b"../report.docx@zip");
+        assert_eq!(names(&soup, &format!("{top}/report.docx@zip/in.zip@")), ["zip"]);
+        assert!(names(&soup, &format!("{top}/a@")).is_empty(), "nothing for text");
+
+        // Each is in what it's reached through
+        let parent = |path: &str| {
+            let at = ino(&soup, &format!("{top}/{path}")).expect("path").ino.0;
+            soup.inodes().parent(at)
+        };
+        let at = |path: &str| ino(&soup, &format!("{top}/{path}")).expect("path").ino.0;
+        assert_eq!(parent("report.docx@zip"), at(""));
+        assert_eq!(parent("report.docx@zip/word"), at("report.docx@zip"));
+        assert_eq!(parent("report.docx@zip/word/document.xml"), at("report.docx@zip/word"));
+        assert_eq!(parent("report.docx@zip/in.zip@zip"), at("report.docx@zip"));
+
+        // Nowhere else, never listed, and by a CID or its short name too
+        for nothing in ["a@zip", "a@tar", "report.docx@tar", "dir@zip", "dir@", "never@zip", "never@", "@zip", "@", "report.docx@@zip", "report.docx@zip/never"] {
+            assert_eq!(ino(&soup, &format!("{top}/{nothing}")).err(), Some(Errno::ENOENT), "{nothing}");
+        }
+        assert!(!names(&soup, &top).iter().any(|name| name.contains('@')), "never listed");
+        let block = Soup::base_at(&Catalog::open_repo(&repo).expect("catalog"), &anchor, Path::new("report.docx")).expect("at").expect("there").0;
+        assert_eq!(names(&soup, &format!("cid/{block}@zip/word")), ["document.xml"]);
+        assert_eq!(names(&soup, &format!("cid/{}@zip/word", crate::store::short::Short(&block))), ["document.xml"]);
+
+        // It can't be written to, and a real name is that file
+        let run = ino(&soup, &format!("{top}/report.docx@zip/run")).expect("run").ino.0;
+        assert!(soup.open(run, true, false).is_err());
+        let view = ino(&soup, &format!("{top}/report.docx@zip")).expect("view").ino.0;
+        assert!(soup.create(view, OsStr::new("new")).is_err());
+        for name in ["first.last@gmail.com", "icon@2x.png", "x@zip", "a@"] {
+            save(&soup, &anchor, name, b"real");
+            assert_eq!(read(&soup, &format!("{top}/{name}")), b"real");
+        }
+
+        // One replaced is opened as it is now
+        save(&soup, &anchor, "report.docx", &zip(&[("other", b"", 0, 0)]));
+        assert_eq!(names(&soup, &format!("{top}/report.docx@zip")), ["other"]);
     }
 
     /// A name with `@^` after it is the directories what it is, is in: a

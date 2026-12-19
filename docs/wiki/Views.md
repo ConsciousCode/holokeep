@@ -67,4 +67,32 @@ hk dag get --as unixfs <cid> a/b        # through a lens: a directory's names
 - More than 1 MiB of bytes is refused, as dag-json would have it all on one line.
   `hk cat` writes a file out as it is.
 
-Source: `src/view.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).
+## Views of what's in a file
+
+Some files hold others. A view of one goes on top of the file's bytes, wherever they
+come from, and what it finds is bytes as well, so views can go through one another.
+In the [[Mount#What's inside a file: name@zip|mount]] they're `name@<view>/`, and
+`name@/` lists those that look likely, by what files they read begin with. There's one
+so far, `zip`. Using them outside the mount, as with `hk dag get`, isn't yet implemented.
+
+### Zips
+
+- Listing a zip reads only its end, and a member only the part of the file it's in.
+  So a zip on another machine can be looked through without fetching it all.
+- Members that are stored or deflated can be read, which is nearly all. Others
+  (bzip2, LZMA, zstd, encrypted) are listed, and reading one fails with
+  "Operation not supported".
+- A deflated member can only be inflated from its start. Reading one in order is
+  fast; going back by more than 4 MiB starts it again.
+- A deflated member's checksum is checked when its end is read. A stored one's isn't,
+  as its bytes are part of a block, which is checked by its CID.
+- Modes and symlinks are shown if the zip says them, without write, setuid or
+  setgid.
+- A member's mtime is in UTC if the zip says it so, as Unix's `zip` does. The older
+  form doesn't say its time zone, and is taken as UTC, so that it's the same on every
+  machine. `unzip` takes it as local time, so the two can differ by some hours.
+- Left out are names that would lead outside the zip (with `..`), and those too long
+  for Linux. Of two members with the same name, the later is shown.
+- A zip with over 1,048,576 names, or 128 MiB of them, isn't opened.
+
+Source: `src/view.rs`, `src/view/zip.rs`, `src/mount/views.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).

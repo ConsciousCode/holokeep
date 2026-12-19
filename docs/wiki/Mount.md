@@ -234,6 +234,36 @@ q7xk2m4abcde       -> ../../cid/bafy…q7xk2m4abcde
   anchor") only where it has no other name. An anchor's value now counts as current
   where the anchor is mounted; before 0.12.10 it was always called replaced.
 
+## What's inside a file: `name@zip`
+
+A file's name with `@` and a view's name after it is the file opened up by that
+[[Views|view]], as a read-only directory. So far there's one that opens files, `zip`:
+
+```
+$ ls photos.zip@zip/
+2019  index.html
+$ cp photos.zip@zip/2019/IMG_0412.jpg .
+$ grep -r TODO backup.zip@zip/src
+$ ls outer.zip@zip/inner.zip@zip/       # a zip in a zip
+```
+
+- **A view asked for by name is always tried**, whatever the file is called or looks
+  like, as a file may have several good readings: a `.docx` is a zip and also a
+  document. If the file isn't one the view can read, there's nothing there.
+- **`name@/` suggests views.** It's a directory of symlinks, one for each view that
+  looks likely to open the file, such as `report.docx@/zip`, which links to
+  `../report.docx@zip`. They're chosen by how the file begins, so a view that isn't
+  suggested may still work. If none is likely, it's empty.
+- Like `name@@`, neither is listed, and a real file with that name wins. An `@` with
+  no view's name after it means nothing, so `first.last@gmail.com` and `icon@2x.png`
+  are only ever files.
+- A file must be a block first, so one just saved can be opened this way once it's
+  committed, about a second after it's last written to.
+- It works anywhere a file is: `cid/<cid>@zip/`, `notes.zip@@/1@zip/`, `tags/…`.
+- Nothing in a view is written to the soup. Copy a file out to keep it there.
+
+What the `zip` view shows is in [[Views#Zips]].
+
 ## Extended attributes and tags
 
 Each path has extended attributes, which `getfattr -d <path>` lists (since 0.8.25):

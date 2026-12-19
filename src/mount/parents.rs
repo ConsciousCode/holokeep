@@ -32,7 +32,7 @@ use crate::store::short::Short;
 use crate::unixfs::Meta;
 
 /// What's after a name to name the directories what it is, is in.
-const PARENTS: &[u8] = b"@^";
+pub(super) const PARENTS: &[u8] = b"@^";
 
 /// How long what's in a `name@^/` is taken as still so: finding it climbs
 /// through every version of what holds it, too slow to do again for each

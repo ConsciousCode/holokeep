@@ -33,7 +33,7 @@ This is **data soup**, a content-addressable storage model where location is not
 Holokeep is early, and its formats and protocols still change, though repos made by earlier builds keep opening. It runs on Linux. Its one command is `hk`.
 
 - **Importing.** `hk add` gives files and directories the same CIDs as Kubo's `ipfs add` under the `unixfs-v1-2025` profile. Whole DAGs go in and out as CAR files, and Git repositories' objects can be imported.
-- **The soup as a filesystem.** `hk mount` shows it through FUSE. What you write there is committed as you work, and every version is kept until you say otherwise: `notes.md@@/` lists what `notes.md` has been.
+- **The soup as a filesystem.** `hk mount` shows it through FUSE. What you write there is committed as you work, and every version is kept until you say otherwise: `notes.md@@/` lists what `notes.md` has been, and `photos.zip@zip/` is what's in `photos.zip`.
 - **Finding by more than a path.** Tags, notes and other attributes are said of a file's contents, wherever it's found. `tags/music,live/` is a folder of what has both tags, and `hk find` searches names, notes and tags, and the text of files once a running node has read them.
 - **A private mesh.** Your machines join by invitation, connect directly or through a relay, and read each other's files. Copies spread by what would have to fail to lose them, two disks in one house counting for less than two houses, and settle where a copy's worth meets the cost of its space.
 - **Sharing.** Other users can be given an anchor to read or write, friends can hold your data encrypted, and a capability lets whoever holds it read one sealed tree.

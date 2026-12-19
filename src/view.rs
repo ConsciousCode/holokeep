@@ -203,5 +203,46 @@ impl<S: Fetch> Map for Directory<'_, S> {
     }
 }
 
+pub mod zip;
+
+/// A view of what's inside a file's bytes, such as a zip's members: what
+/// `name@zip` asks for by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inside {
+    Zip,
+}
+
+impl Inside {
+    /// Every one there is.
+    pub const ALL: [Self; 1] = [Self::Zip];
+
+    /// The one with this name.
+    pub fn named(name: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|inside| inside.name().as_bytes() == name)
+    }
+
+    /// Its name, as people write it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+        }
+    }
+
+    /// What files it reads begin with, any of these. It's only what it's
+    /// suggested for: asked for by name, it tries whatever it's given.
+    pub const fn begins(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::Zip => &zip::BEGINS,
+        }
+    }
+
+    /// Those suggested for some bytes, by how they begin.
+    pub fn suggested(src: &dyn Bytes) -> io::Result<Vec<Self>> {
+        let most = Self::ALL.iter().flat_map(|inside| inside.begins()).map(|begins| begins.len()).max().unwrap_or_default();
+        let start = src.read_at(0, most)?;
+        Ok(Self::ALL.into_iter().filter(|inside| inside.begins().iter().any(|begins| start.starts_with(begins))).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests;

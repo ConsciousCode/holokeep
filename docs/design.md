@@ -90,8 +90,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
 - **UnixFS is a reading of dag-pb**, an advanced data layout (ADL), rather than part of
   the codec, as go-unixfsnode has it. It was the first [view](wiki/Views.md), over a zip
   file's members, as it spans blocks, which is the hard part: a view of one file's bytes
-  can go on top of it. A view asks for blocks and isn't told where they are, so that code
+  goes on top of it. A view asks for blocks and isn't told where they are, so that code
   from the soup could be given no more than that.
+- **A view is asked for by name** (`report.docx@zip`), rather than chosen by what a file
+  looks like, as a file may have several good readings and picking one says what the file
+  *is*. What files look like only suggests views (`report.docx@/`).
 - **Kubo's layout is the default**, so a file has the same CID here as in IPFS.
   Other layouts can be added, as they're strategy traits.
 - **If there's a second layout, it should be content-defined**, not trickle. Trickle
@@ -302,5 +305,5 @@ Wiki: [Mesh](wiki/Mesh.md), [Sharing](wiki/Sharing.md),
 - Programs as pure functions over the soup: VLAD, in [RESEARCH.md](../RESEARCH.md), and
   the order that [views, importing and jobs](../agents/memory/decisions/wasm-compiled-once.md)
   would come in.
-- Files as views of other blocks, so that what's opaque, such as an archive, could be
-  walked into.
+- Blocks that are views of others, so that a file opened up has a name of its own and
+  keeps what it's of.

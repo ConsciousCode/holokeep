@@ -63,6 +63,16 @@ fail() {
     exit 1
 }
 
+# grep, reading all of what's piped to it. `grep -q` stops at what it
+# finds, and if what's writing to it has more to say, that fails of the
+# closed pipe, and the step with it under pipefail, though it matched
+grep() {
+    local found=0
+    command grep "$@" || found=$?
+    [ ! -p /dev/stdin ] || cat >/dev/null
+    return "$found"
+}
+
 # Wait till a command succeeds, or fail saying what was waited for
 wait_for() {
     local what=$1; shift
@@ -318,6 +328,14 @@ scenario_edits() {
     wait_for "two to read more" holds two /soup/wiki/other.md more
     sh_on two '! test -e /soup/wiki/turns.md' || fail "one brought it back"
     sh_on one '! test -e /soup/wiki/turns.md' || fail "one still shows it"
+    # A zip one saves is opened on two, by the view's name, and suggested
+    python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.stdout.buffer, "w") as z:
+    z.writestr("dir/packed", "packed " * 9999 + "end\n", zipfile.ZIP_DEFLATED)
+    z.writestr("as-is", "x" * 3000000)' | podman exec -i "$run-one" sh -c 'cat > /soup/wiki/some.docx'
+    wait_for "two to open one's zip" sh_on two 'tail -c 11 /soup/wiki/some.docx@zip/dir/packed | grep -qx "packed end"'
+    sh_on two '[ "$(readlink /soup/wiki/some.docx@/zip)" = ../some.docx@zip ] && [ "$(wc -c < /soup/wiki/some.docx@/zip/as-is)" = 3000000 ]' || fail "two wasn't led to the zip's view"
+    sh_on two '! test -e /soup/wiki/other.md@zip' || fail "what's no zip was opened as one"
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'
