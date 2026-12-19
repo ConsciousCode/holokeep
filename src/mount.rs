@@ -136,10 +136,10 @@ enum Inode {
     Pointer(Vec<u8>),
     /// The views suggested for a file: what its name with `@` after it
     /// names (see `views`).
-    Views(views::Source, Via),
+    Views(crate::view::through::Source, Via),
     /// A path in a view of a file: what its name with `@` and the view's
     /// after it names, and what's under that.
-    View(views::Source, crate::view::Inside, Vec<u8>, Via),
+    View(crate::view::through::Source, crate::view::Inside, Vec<u8>, Via),
 }
 
 /// What's under a name of `tags/`, by the names it's shown with.
@@ -458,7 +458,7 @@ pub struct Soup {
     /// that was worked out (see `parents`).
     parents: Mutex<HashMap<u64, (std::time::Instant, parents::Parents)>>,
     /// What's kept of archives and members read through views.
-    viewed: views::Viewed,
+    viewed: crate::view::through::Viewed,
     /// Directories' rules files as last read, by anchor and path.
     rules: Mutex<HashMap<(Vec<u8>, PathBuf), RulesRead>>,
     next_handle: Arc<AtomicU64>,
@@ -545,6 +545,7 @@ fn errno(e: &io::Error) -> Errno {
         io::ErrorKind::IsADirectory => Errno::EISDIR,
         io::ErrorKind::NotADirectory => Errno::ENOTDIR,
         io::ErrorKind::Unsupported => Errno::EOPNOTSUPP,
+        io::ErrorKind::InvalidFilename => Errno::ENAMETOOLONG,
         _ => {
             say_failed(&e.to_string());
             Errno::EIO
@@ -602,7 +603,7 @@ impl Soup {
             set_at: Mutex::new(HashMap::new()),
             tag_entries: Mutex::new(HashMap::new()),
             parents: Mutex::new(HashMap::new()),
-            viewed: views::Viewed::default(),
+            viewed: crate::view::through::Viewed::default(),
             listings: Arc::new(Mutex::new(HashMap::new())),
             rules: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
@@ -975,7 +976,7 @@ impl Soup {
             },
             Inode::Served(anchor, service, rel, _) => self.served_kind(catalog, anchor, service, rel),
             Inode::Pointer(target) => Ok(Kind::Symlink(target.clone())),
-            Inode::View(source, inside, path, _) => self.view_kind(catalog, (source, *inside), path),
+            Inode::View(source, inside, path, _) => self.viewed.kind(&Cached(catalog), (source, *inside), path).map_err(|e| errno(&e)),
             // The root anchor, whose time it has, if that's here to say
             Inode::Root => Ok(Self::root(catalog)?
                 .and_then(|root| self.at(catalog, &root, Path::new("")).and_then(|at| self.kind_at(catalog, &root, Path::new(""), at)).ok())
@@ -1640,7 +1641,10 @@ impl Soup {
                 let catalog = self.catalog()?;
                 export::read_at(&*catalog, &cid, offset, size).map_err(|e| errno(&e))
             },
-            Inode::View(source, inside, path, _) => self.view_read(&source.within(inside, path), offset, size),
+            Inode::View(source, inside, path, _) => {
+                let catalog = self.catalog()?;
+                self.viewed.read(&Cached(&catalog), &source.within(inside, path), offset, size).map_err(|e| errno(&e))
+            },
             Inode::Loose(name) => {
                 let file = std::fs::File::open(self.loose_path(&name).ok_or(Errno::ENOENT)?).map_err(|e| errno(&e))?;
                 read_file(&file, offset, size)

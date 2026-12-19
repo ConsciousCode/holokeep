@@ -570,3 +570,66 @@ fn words_are_found_in_names_notes_and_tags() {
     catalog.set_anchor(&vault, &value).expect("set");
     assert!(found(&catalog, &["webtoon"]).is_empty());
 }
+
+/// What's at a path through a view is read and written out without a
+/// mount, whichever way the file's reached, and what's not there isn't.
+#[test]
+fn a_path_through_a_view_is_read_with_no_mount() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use crate::view::{gzip::tests::gzip, tar::tests::tar, zip::tests::zip};
+    let scratch = Scratch::new("fs-viewed");
+    let (mut catalog, vault, files) = soup(&scratch);
+    let tgz = gzip(&tar(&[("src/main.c", b'0', b"int main;", ""), ("src/link", b'2', b"", "main.c")]));
+    let outer = zip(&[("2019/a.txt", b"a picture", 8, 0o100_600), ("src.tgz", &tgz, 0, 0o100_644), ("not.zip", b"words", 0, 0o100_644)]);
+    for (name, data) in [("outer.zip", &outer), ("src.tgz", &tgz), ("log.gz", &gzip(b"a line"))] {
+        fs::write(files.join(name), data).expect("write");
+    }
+    fs::create_dir(files.join("real.zip@zip")).expect("mkdir");
+    write(&files.join("real.zip@zip/own.txt"), "its own");
+    fs::write(files.join("real.zip"), &outer).expect("write");
+    let value = add(&mut catalog, &files);
+    catalog.set_anchor(&vault, &value).expect("set");
+    link_view(&mut catalog, Inside::Zip, Path::new("vault/outer.zip"), Path::new("vault/opened")).expect("link");
+    link_view(&mut catalog, Inside::Gzip, Path::new("vault/src.tgz"), Path::new("vault/src")).expect("link");
+
+    let view = |path: &str| in_view(&catalog, Path::new(path));
+    let cat = |path: &str| {
+        let mut out = Vec::new();
+        view(path).expect(path).expect("in a view").cat(&catalog, &mut out).map(|()| out)
+    };
+    let outer_cid = find(&catalog, Path::new("vault/outer.zip")).expect("outer").at.expect("there");
+    for (path, data) in [
+        ("vault/outer.zip@zip/2019/a.txt", "a picture"),
+        ("vault/opened/2019/a.txt", "a picture"),
+        ("vault/outer.zip@zip/src.tgz@tar/src/main.c", "int main;"),
+        ("vault/opened/src.tgz@gzip@tar/src/main.c", "int main;"),
+        ("vault/src.tgz@gzip@tar/src/main.c", "int main;"),
+        ("vault/src@tar/src/main.c", "int main;"),
+        ("vault/log.gz@gzip", "a line"),
+        (&format!("cid/{outer_cid}@zip/2019/a.txt"), "a picture"),
+    ] {
+        assert_eq!(cat(path).expect(path), data.as_bytes(), "{path}");
+        // What it's said to be at leads to it too
+        let said = view(path).expect(path).expect("in a view").path();
+        assert_eq!(cat(&said).expect("said"), data.as_bytes(), "{said}");
+    }
+    assert_eq!(view("vault/opened").expect("opened").expect("a view").names(&catalog).expect("names"), [b"2019".to_vec(), b"not.zip".to_vec(), b"src.tgz".to_vec()]);
+    assert!(cat("vault/opened/2019").is_err(), "a directory");
+    for ordinary in ["vault/outer.zip", "vault/School", "vault/nothing", "vault/nothing@zip/a", "vault/outer.zip@rar/a", "vault/real.zip@zip/own.txt", "vault/real.zip@zip/2019"] {
+        assert!(view(ordinary).expect(ordinary).is_none(), "{ordinary}");
+    }
+    for wrong in ["vault/outer.zip@zip/nothing", "vault/outer.zip@zip/not.zip@zip", "vault/outer.zip@zip/2019/a.txt/b", "vault/log.gz@zip", "vault/log.gz@gzip/x", "vault/School@zip"] {
+        assert!(view(wrong).is_err(), "{wrong}");
+    }
+
+    let dest = scratch.path().join("out");
+    view("vault/opened").expect("opened").expect("a view").get(&catalog, &dest).expect("get");
+    assert_eq!(fs::read(dest.join("2019/a.txt")).expect("a"), b"a picture");
+    assert_eq!(fs::read(dest.join("src.tgz")).expect("tgz"), tgz);
+    assert_eq!(fs::metadata(dest.join("2019/a.txt")).expect("a").permissions().mode() & 0o777, 0o600);
+    assert!(view("vault/opened").expect("opened").expect("a view").get(&catalog, &dest).is_err(), "there already");
+    view("vault/src.tgz@tar/src").expect("src").expect("a view").get(&catalog, &scratch.path().join("src")).expect("get");
+    assert_eq!(fs::read_link(scratch.path().join("src/link")).expect("link"), Path::new("main.c"));
+    let modified = fs::metadata(scratch.path().join("src/main.c")).expect("main").modified().expect("mtime");
+    assert_eq!(modified.duration_since(std::time::UNIX_EPOCH).expect("since").as_secs(), 1_600_000_000);
+}

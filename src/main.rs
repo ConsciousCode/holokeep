@@ -72,14 +72,17 @@ enum Command {
         #[arg(long, conflicts_with = "no_keep", value_parser = clap::value_parser!(u64).range(1..))]
         copies: Option<u64>,
     },
-    /// Write a file's contents to stdout, like `ipfs cat`
+    /// Write a file's contents to stdout, like `ipfs cat`, or those of one in
+    /// a zip, tar or gzip: `hk cat photos.zip@zip/notes.txt`
     Cat {
         cid: Named,
     },
-    /// Write a file, directory or symlink out, like `ipfs get`
+    /// Write a file, directory or symlink out, like `ipfs get`, or what's in
+    /// a zip, tar or gzip: `hk get photos.zip@zip/2019`
     Get {
         cid: Named,
-        /// Where to write it [default: the CID]
+        /// Where to write it [default: the CID, or the name of what's in an
+        /// archive]
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -911,6 +914,9 @@ enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 enum FsCommand {
+    /// List the names in a directory, one a line, or in a view of a file:
+    /// `hk fs ls photos.zip@zip/2019`
+    Ls { path: PathBuf },
     /// Say what's at each path: its CID and what it is, the anchor it's
     /// in and where (if any: one under `cid/` or `tags/` is in none until
     /// it's through a mount point), the anchor a mount point names, its
@@ -1723,6 +1729,35 @@ fn fetched(repo: Option<PathBuf>, cid: &Link) -> anyhow::Result<Catalog> {
     Ok(repo)
 }
 
+/// What `hk cat` or `hk get` is to read.
+enum ReadAt {
+    Block(Link),
+    /// What's in a file, through a view, and the name asked for
+    View(Box<holokeep::fs::InView>, PathBuf),
+}
+
+/// What's named, and the repo to read it from: a block, with all under it
+/// fetched, or what's through a view at a path, whose file is fetched only
+/// as it's read.
+fn read_at(repo: Option<PathBuf>, named: Named) -> anyhow::Result<(Catalog, ReadAt)> {
+    let cid = match named {
+        Named::Cid(cid) => cid,
+        Named::Path(path) => {
+            let dir = repo_dir(repo.clone())?;
+            let mut catalog = open_repo(Some(dir.clone()))?;
+            fetch_through_node(&mut catalog, &dir);
+            commit_whats_written(&dir, &catalog);
+            let path = holokeep::fs::soup_path(&path);
+            if let Some(view) = holokeep::fs::in_view(&catalog, &path)? {
+                let name = path.file_name().map(PathBuf::from).unwrap_or_default();
+                return Ok((catalog, ReadAt::View(Box::new(view), name)));
+            }
+            Named::Path(path).block_in(&catalog)?
+        },
+    };
+    Ok((fetched(repo, &cid)?, ReadAt::Block(cid)))
+}
+
 /// Refuse a block another of the host's accounts has here, but this one
 /// doesn't: it's as good as not here.
 fn in_repo(repo: &Catalog, cid: &Link) -> anyhow::Result<()> {
@@ -2224,17 +2259,23 @@ fn run(args: Args) -> anyhow::Result<()> {
             read_if_no_node(&mut repo, &dir)
         },
         Command::Cat { cid } => {
-            let cid = cid.block(args.repo.as_ref())?;
-            let repo = fetched(args.repo, &cid)?;
             let mut out = io::BufWriter::new(io::stdout().lock());
-            export::cat(&repo, &cid, &mut out)?;
+            match read_at(args.repo, cid)? {
+                (repo, ReadAt::Block(cid)) => export::cat(&repo, &cid, &mut out)?,
+                (repo, ReadAt::View(view, _)) => view.cat(&repo, &mut out)?,
+            }
             Ok(out.flush()?)
         },
         Command::Get { cid, output } => {
-            let cid = cid.block(args.repo.as_ref())?;
-            let repo = fetched(args.repo, &cid)?;
-            let dest = output.unwrap_or_else(|| PathBuf::from(cid.to_string()));
-            export::get(&repo, &cid, &dest).with_context(|| format!("writing {}", dest.display()))
+            let (repo, at) = read_at(args.repo, cid)?;
+            let dest = output.unwrap_or_else(|| match &at {
+                ReadAt::Block(cid) => PathBuf::from(cid.to_string()),
+                ReadAt::View(_, name) => name.clone(),
+            });
+            match at {
+                ReadAt::Block(cid) => export::get(&repo, &cid, &dest),
+                ReadAt::View(view, _) => view.get(&repo, &dest),
+            }.with_context(|| format!("writing {}", dest.display()))
         },
         Command::Refs { cid, back } => {
             let repo = open_repo(args.repo)?;
@@ -4841,6 +4882,60 @@ fn link_view(repo: Option<PathBuf>, view: &str, file: &Path, name: &Path) -> any
     Ok(())
 }
 
+/// Say what something is, in `hk fs stat`.
+fn kind_said(kind: io::Result<holokeep::export::Kind>) {
+    use holokeep::export::Kind;
+    match kind {
+        Ok(Kind::Directory(_)) => out!("kind\tdirectory"),
+        Ok(Kind::File(size, _)) => out!("kind\tfile, {} ({size} bytes)", health::bytes(size)),
+        Ok(Kind::Symlink(target)) => out!("kind\tsymlink to {}", printable(&target)),
+        Err(e) => out!("kind\tunknown: {e}"),
+    }
+}
+
+/// `hk fs stat` of what's in a file, through a view: there's no CID of it
+/// to say anything of.
+fn view_stat(repo: &Catalog, view: &holokeep::fs::InView) -> anyhow::Result<()> {
+    use holokeep::export::Kind;
+    out!("cid\tnone: it's read out of {}", view.block());
+    out!("at\t{}", printable(view.path().as_bytes()));
+    let kind = view.kind(repo)?;
+    let modified = match &kind {
+        Kind::File(_, meta) | Kind::Directory(meta) => meta.mtime,
+        Kind::Symlink(_) => None,
+    };
+    kind_said(Ok(kind));
+    if let Some((seconds, _)) = modified {
+        out!("modified\t{}", when(seconds));
+    }
+    Ok(())
+}
+
+/// A name for a terminal: what it might take for an instruction, which a
+/// name in an archive from anywhere may hold, as `?`, as `ls` does.
+fn printable(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).replace(char::is_control, "?")
+}
+
+/// `hk fs ls`: the names in a directory, or in a view of a file.
+fn fs_ls(repo: &Catalog, path: &Path) -> anyhow::Result<()> {
+    let soup = holokeep::fs::soup_path(path);
+    let names = match holokeep::fs::in_view(repo, &soup)? {
+        Some(view) => view.names(repo),
+        None => export::list(repo, &block_at(repo, path)?).map(|entries| entries.into_iter().map(|entry| entry.name).collect()),
+    }.with_context(|| path.display().to_string())?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for name in names {
+        if io::IsTerminal::is_terminal(&io::stdout()) {
+            writeln!(out, "{}", printable(&name))?;
+        } else {
+            out.write_all(&name)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    Ok(out.flush()?)
+}
+
 fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     use holokeep::fs;
     let dir = repo_dir(repo)?;
@@ -4849,15 +4944,22 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     commit_whats_written(&dir, &repo);
     let locate = |repo: &Catalog, path: &Path| -> anyhow::Result<fs::Located> { Ok(fs::locate(repo, &fs::soup_path(path))?) };
     match command {
+        FsCommand::Ls { path } => fs_ls(&repo, &path)?,
         FsCommand::Stat { paths, copies, ask } => {
             for (i, path) in paths.iter().enumerate() {
-                let located = fs::find(&repo, &fs::soup_path(path))?;
                 if i > 0 {
                     out!("");
                 }
                 if paths.len() > 1 {
                     out!("path\t{}", path.display());
                 }
+                let located = match fs::find(&repo, &fs::soup_path(path)) {
+                    Ok(located) => located,
+                    Err(e) => {
+                        view_stat(&repo, &fs::in_view(&repo, &fs::soup_path(path))?.ok_or(e)?)?;
+                        continue;
+                    },
+                };
                 // The anchor it is the top of, or the one it's within, and where
                 match &located.anchor {
                     Some(anchor) if located.rel.as_os_str().is_empty() => out!("anchor\t{anchor}"),
@@ -4872,12 +4974,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                     continue;
                 };
                 out!("cid\t{cid}");
-                match holokeep::export::stat(&repo, &cid) {
-                    Ok(holokeep::export::Kind::Directory(_)) => out!("kind\tdirectory"),
-                    Ok(holokeep::export::Kind::File(size, _)) => out!("kind\tfile, {} ({size} bytes)", health::bytes(size)),
-                    Ok(holokeep::export::Kind::Symlink(target)) => out!("kind\tsymlink to {}", String::from_utf8_lossy(&target)),
-                    Err(e) => out!("kind\tunknown: {e}"),
-                }
+                kind_said(holokeep::export::stat(&repo, &cid));
                 if let Some(mounted) = fs::mount_point(&repo, &cid).unwrap_or_default() {
                     out!("anchor\t{mounted}");
                     out!("which is\t{}", repo.anchor_value(&mounted)?.map_or_else(|| "nothing yet".to_owned(), |value| value.to_string()));
@@ -5178,7 +5275,17 @@ fn short_named(repo: &Catalog, named: &Path, error: anyhow::Error) -> anyhow::Re
 /// What's at a path of the soup: through a mount point there, what its
 /// anchor is.
 fn block_at(repo: &Catalog, path: &Path) -> anyhow::Result<Link> {
-    let found = holokeep::fs::find(repo, &holokeep::fs::soup_path(path))?;
+    let path = &holokeep::fs::soup_path(path);
+    let found = match holokeep::fs::find(repo, path) {
+        Ok(found) => found,
+        Err(e) => {
+            // Only looked for once there's nothing, so it's no slower
+            if let Ok(Some(view)) = holokeep::fs::in_view(repo, path) {
+                anyhow::bail!("{}: it's read out of {}, so it has no CID of its own: `hk get` it and `hk add` that for one", path.display(), view.block());
+            }
+            return Err(e.into());
+        },
+    };
     let at = found.at.with_context(|| format!("{}: nothing's there yet", path.display()))?;
     match holokeep::fs::mount_point(repo, &at)? {
         Some(anchor) => repo.anchor_value(&anchor)?.with_context(|| format!("{}: its anchor, {anchor}, is nothing yet", path.display())),

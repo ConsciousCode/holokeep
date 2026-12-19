@@ -18,7 +18,7 @@ What isn't done, under what it's part of.
   - [ ] Thin clients reading a whole CID, which keep no claims to follow
   - [ ] A whole multihash for every file, not only those kept whole
   - [ ] `View {adl, target}` blocks, saying which lens to read another by
-  - [ ] Views inside files outside the mount (`hk dag get`, `hk same`), and more of them: bzip2, xz, zstd
+  - [ ] More views inside files, as WASM rather than built in: bzip2, xz, zstd first
   - [ ] Lenses' code by CID (WASM)
 - [ ] Purging blocks immediately, across stores and permission tiers
 - [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
@@ -97,6 +97,7 @@ Each with how it's checked, where that's a test.
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
 - [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] Views inside files without a mount: `hk cat`, `hk get`, `hk fs ls` and `hk fs stat` of `photos.zip@zip/2019` (unit test `a_path_through_a_view_is_read_with_no_mount`, what `hk get` writes out compared with what `tar` and `unzip` do, mesh `edits`)
 - [x] Views of tars, gzipped or not, and of gzip: `src.tgz@tar/`, `log.gz@gzip`, read from points kept on the way (mount test `a_tar_is_opened_through_gzip_and_gzip_is_a_file`, unit tests in `view::tar` and `view::gzip`, four formats of `tar` compared with what it unpacks, mesh `edits`)
 - [x] `hk view <view> <file> <name>`: a view linked as a directory of its own, keeping the file's contents, or following a file anchor (mount test `a_linked_view_is_the_file_opened_up_with_the_file_gone`, a unit test in `links`, mesh `edits`)
 - [x] Views in the mount: `name@zip/` opens a file as a zip, reading only what's asked for, and `name@/` links to the views that look likely (mount test `a_name_with_at_and_a_view_after_it_is_the_file_opened_up`, unit tests in `view::zip`, mesh `edits`)

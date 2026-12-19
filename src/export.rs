@@ -362,7 +362,7 @@ fn write_shard(src: &impl Fetch, data: &DataBuf, links: Vec<(Link, Vec<u8>)>, de
 }
 
 /// A directory entry name, if it can only name something in the directory.
-fn entry_name(name: &[u8]) -> io::Result<&OsStr> {
+pub(crate) fn entry_name(name: &[u8]) -> io::Result<&OsStr> {
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0) {
         return Err(invalid(format!("refusing unsafe entry name {:?}", String::from_utf8_lossy(name))));
     }
@@ -407,7 +407,7 @@ pub fn stat(src: &impl Fetch, cid: &Link) -> io::Result<Kind> {
 /// A file written out given the mode and mtime its root says, as `ipfs
 /// get` does: permission bits only, never setuid, setgid or sticky, which
 /// what's fetched has no say in.
-fn given_meta(file: &File, meta: Meta) -> io::Result<()> {
+pub(crate) fn given_meta(file: &File, meta: Meta) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     if let Some(mode) = meta.mode {
         file.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
@@ -420,7 +420,7 @@ fn given_meta(file: &File, meta: Meta) -> io::Result<()> {
 
 /// A directory written out given the mtime its root says, once all that's
 /// in it is there, as each thing made in it moves it.
-fn given_time(dir: &Path, meta: Meta) -> io::Result<()> {
+pub(crate) fn given_time(dir: &Path, meta: Meta) -> io::Result<()> {
     meta.time().map_or(Ok(()), |time| File::open(dir)?.set_times(fs::FileTimes::new().set_modified(time)))
 }
 

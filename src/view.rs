@@ -214,6 +214,7 @@ impl<S: Fetch> Map for Directory<'_, S> {
 pub mod gzip;
 mod inflate;
 pub mod tar;
+pub mod through;
 mod tree;
 pub mod zip;
 

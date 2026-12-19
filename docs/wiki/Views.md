@@ -73,7 +73,26 @@ Some files hold others. A view of one goes on top of the file's bytes, wherever 
 come from, and what it finds is bytes as well, so views can go through one another.
 In the [[Mount#What's inside a file: name@zip|mount]] they're `name@<view>/`, and
 `name@/` lists those that look likely, by what files they read begin with. There are
-three: `zip`, `tar` and `gzip`. Using them outside the mount, as with `hk dag get`, isn't yet implemented.
+three: `zip`, `tar` and `gzip`. These three
+are built in, for being so common; more are to be WASM programs instead, so that `hk`
+doesn't grow by each.
+
+Commands take the same paths, mounted or not (since 0.15.8):
+
+```sh
+hk fs ls photos.zip@zip/2019            # the names in it
+hk fs stat photos.zip@zip/2019/a.jpg    # its kind, size and mtime, and the file it's read from
+hk cat src.tar.gz@tar/src/main.c
+hk get src.tar.gz@tar/src               # written out as `src`
+hk cat cid/<cid>@gzip                   # of any contents, by CID
+```
+
+- Only the parts of the file that are read are fetched, where `hk cat` of a whole file
+  fetches all of it first.
+- A view linked by `hk view` is followed if it's named or on the way. One in a
+  directory that `hk get` writes out is written as a symlink.
+- What's in a view has no CID, so it can't be tagged, kept or shared, or named to
+  `hk dag get` or `hk same`. `hk get` it and `hk add` that for one.
 
 ### Zips
 

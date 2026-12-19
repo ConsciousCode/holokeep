@@ -26,6 +26,9 @@ use crate::store::overlay::Marks;
 use crate::store::{BlockIndex as _, Catalog, Error, Result};
 use crate::view::{Inside, Lens, Node};
 
+mod viewed;
+pub use viewed::{InView, in_view};
+
 fn user(what: impl Into<String>) -> Error {
     Error::User(what.into())
 }
@@ -180,9 +183,8 @@ fn named_or_short(catalog: &Catalog, name: &[u8], anchor: bool) -> Result<Option
     })
 }
 
-/// Find what's at any path of the soup, following mount points: one of an
-/// anchor, or one under `cid/<cid>` or `tags/<tag>/<name or CID>`.
-pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
+/// The names along a path of the soup, its `..`s taken off.
+fn names_of(path: &Path) -> Result<Vec<Vec<u8>>> {
     let mut names = Vec::new();
     for component in lexical(path).components() {
         match component {
@@ -191,6 +193,13 @@ pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
             Component::ParentDir | Component::Prefix(_) => return Err(user(format!("{}: `..` goes above the soup's top", path.display()))),
         }
     }
+    Ok(names)
+}
+
+/// Find what's at any path of the soup, following mount points: one of an
+/// anchor, or one under `cid/<cid>` or `tags/<tag>/<name or CID>`.
+pub fn find(catalog: &Catalog, path: &Path) -> Result<Found> {
+    let names = names_of(path)?;
     let (mut anchor, mut node, rest) = match names.first().map(Vec::as_slice) {
         Some(b"anchors") => {
             let name = names.get(1).ok_or_else(|| user("anchors/ itself isn't of an anchor: name one"))?;

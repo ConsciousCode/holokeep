@@ -295,7 +295,8 @@ view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor
 
 - The name after `@` is looked up by each machine's own `hk`. One that doesn't have that
   view shows a plain symlink, and still keeps and copies what it's of.
-- Anywhere but in the mount it's an ordinary symlink: `hk get` writes it out as one, which
+- `hk cat`, `hk get` and `hk fs ls` follow it too, if it's in the path they're given.
+- Anywhere else it's an ordinary symlink: `hk get` of the folder it's in writes it out as one, which
   leads nowhere, and Kubo doesn't know to fetch what it's of. A folder published as a
   [[Capabilities|capability]] has the symlink, without the file.
 - An ordinary symlink works too, and follows the file's name instead:
