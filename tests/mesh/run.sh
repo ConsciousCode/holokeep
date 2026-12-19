@@ -1112,6 +1112,7 @@ scenario_thin() {
     mine=$(on sandbox hk add -q /tmp/big)
     [ "$(sh_on sandbox "hk cat $mine | sha256sum")" = "$(sh_on sandbox 'sha256sum < /tmp/big')" ] || fail "the sandbox's file came back changed"
     on sandbox hk keep ls | grep -q "^$mine$" || fail "the sandbox's file isn't kept"
+    wait_for "ezra to hear when the sandbox's file was modified" sh_on ezra "hk attr get hk.mtime $mine | grep -qx $(on sandbox stat -c %Y /tmp/big)"
     wait_for "ezra to fetch the sandbox's file" on ezra hk dag fetch "$mine"
     # It sets anchors, as ezra's user
     anchor=$(on sandbox hk anchor new)

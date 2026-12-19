@@ -1130,6 +1130,46 @@ fn tombs_retract_claims() {
     assert_eq!(names, 0);
 }
 
+/// What's watched says when each file and directory was last modified,
+/// beside the block Kubo would make of it: the first it's seen with, and
+/// of any others said, the earliest. An empty one's says nothing.
+#[test]
+fn what_s_imported_says_when_it_was_modified() {
+    let scratch = Scratch::new("import-mtimes");
+    let dir = scratch.path().join("t");
+    std::fs::create_dir_all(dir.join("sub/none")).expect("mkdir");
+    std::fs::write(dir.join("sub/file"), "words").expect("write");
+    std::fs::write(dir.join("empty"), "").expect("write");
+    let touch = |rel: &str, secs: u64| {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        std::fs::File::open(dir.join(rel)).expect("open").set_times(std::fs::FileTimes::new().set_modified(at)).expect("times");
+    };
+    for (rel, secs) in [("sub/file", 1_000), ("sub/none", 2_000), ("empty", 3_000), ("sub", 4_000), ("", 5_000)] {
+        touch(rel, secs);
+    }
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let import = |catalog: &mut Catalog| {
+        let mut made = std::collections::HashMap::new();
+        catalog.batch(|catalog| catalog.import_mounted(&crate::import::Importer::default(), &dir, &mut |path, link| {
+            made.insert(path.strip_prefix(std::fs::canonicalize(&dir).expect("path")).expect("under").to_string_lossy().into_owned(), Link::from(link.cid.clone()));
+        })).expect("import");
+        made
+    };
+    let made = import(&mut catalog);
+    let time = |catalog: &Catalog, rel: &str| catalog.mtime_of(made[rel].multihash()).expect("mtime");
+    assert_eq!(["sub/file", "sub", ""].map(|rel| time(&catalog, rel)), [Some(1_000), Some(4_000), Some(5_000)]);
+    assert_eq!(["sub/none", "empty"].map(|rel| time(&catalog, rel)), [None; 2]);
+    assert_eq!(made["sub/file"], link(&raw(b"words")), "the block's as Kubo's");
+    touch("sub/file", 900);
+    import(&mut catalog);
+    assert_eq!(time(&catalog, "sub/file"), Some(1_000), "only touched");
+    for secs in [9_000, 500, 0] {
+        catalog.say_mtime(&made["sub/file"], secs).expect("say");
+    }
+    assert_eq!(time(&catalog, "sub/file"), Some(500));
+    assert_eq!(catalog.attrs_of(made["sub/file"].multihash()).expect("attrs")[crate::claim::Attr::MTIME].len(), 3, "each is kept");
+}
+
 /// A tomb is forever, so a tag given again is another claim.
 #[test]
 fn a_tag_taken_away_can_be_given_again() {

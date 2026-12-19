@@ -281,7 +281,9 @@ the soup).
 - **New files** go into the work directory, with the mode they're made with.
 - **Modes and mtimes.** A file's mode and mtime are shown as it has them: in the work
   directory, or as its root says them (see [[Importing#Modes and mtimes]]). A file
-  that says none shows 0644, and the mount's start time. Outside a writable anchor,
+  that says none shows 0644, and the mtime said when it was imported. If no one said
+  one, it shows the start of 1970, for unknown. (Before 0.13.2, both showed the time
+  the mount started.) Outside a writable anchor,
   write bits are taken away. `chmod` and `touch` set them on the file in the work
   directory, copying it there first if it's only what the anchor had, all of it
   before an mtime's set, so filling it in doesn't move the mtime. The owner can always
@@ -293,8 +295,8 @@ the soup).
   move it, nor does opening one to write, though that copies the file into the work
   directory. The time shown is the work directory's, if it has one for that path, and
   otherwise the one the directory's block says, so it's the same on every machine once
-  it's committed. A directory that has never changed since 0.12.6 says none, and shows
-  the mount's start time. (Before, every directory did, whatever was done in it.)
+  it's committed. One that has never changed since 0.12.6 says none, so it shows what
+  its import said, or 1970, as a file does.
 - **Removals** are recorded as **marks** on paths. Each mark that takes away something
   the anchor had is logged with the process that asked for it, by name and pid
   (`<anchor>: <path> marked gone, as <name> (pid <pid>) asked`). Anything the anchor had that it no

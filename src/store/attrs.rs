@@ -141,6 +141,32 @@ impl Catalog {
         self.put_claim(&Claim::Attr(attr)).map(Some)
     }
 
+    /// Say when a file or directory being imported was last modified: each
+    /// time it's imported with, none in place of another, as a copy of it
+    /// may have lost its own. The epoch itself is what's shown when no one
+    /// knows, so it isn't said.
+    pub fn say_mtime(&self, target: &Link, mtime: i64) -> Result<()> {
+        if mtime != 0 && let Some(attr) = Attr::new([target.clone()], Attr::MTIME, Some(Value::Integer(mtime.into()))) {
+            self.put_claim(&Claim::Attr(attr))?;
+        }
+        Ok(())
+    }
+
+    /// When a file or directory was last modified, if its import said: the
+    /// earliest said, as what copies a file may only make it later.
+    pub fn mtime_of(&self, block: Key<'_>) -> Result<Option<i64>> {
+        let (Some(claims), Some(id)) = (&self.claims, self.db.lookup(block)?) else {
+            return Ok(None);
+        };
+        Ok(claims.attrs_on(id)?.iter()
+            .filter(|attr| attr.name() == Attr::MTIME)
+            .filter_map(|attr| match attr.value() {
+                Some(Value::Integer(mtime)) => i64::try_from(*mtime).ok(),
+                _ => None,
+            })
+            .min())
+    }
+
     /// Say again, of what's at each path of an anchor now, what was said of
     /// what was there, where that's changed.
     pub(super) fn carry(&self, sets: &[Link], value: &Link) -> Result<()> {

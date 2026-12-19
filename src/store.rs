@@ -4125,10 +4125,21 @@ impl Catalog {
             ..crate::import::Importer::default()
         };
         let previous = self.imported_before(importer, &path)?;
+        let mut mtimes: Vec<(Link, i64)> = Vec::new();
+        let mut note = |p: &Path, link: &crate::dag::DagLink| {
+            mtimes.extend(crate::import::mtime(p).map(|mtime| (link.cid.clone().into(), mtime)));
+            report(p, link);
+        };
         let root = importer
-            .add_path(&path, &mut InPlace::new(self).again(previous), &mut |p: &Path, link: &crate::dag::DagLink| report(p, link))?
+            .add_path(&path, &mut InPlace::new(self).again(previous), &mut note)?
             .ok_or_else(|| Error::Invalid { store: "router", reason: format!("unsupported file type: {}", path.display()) })?;
         let root: Link = root.cid.into();
+        // Once for each block: what's only been touched since is as it was
+        for (cid, mtime) in mtimes {
+            if self.mtime_of(cid.multihash())?.is_none() {
+                self.say_mtime(&cid, mtime)?;
+            }
+        }
         let anchor = match self.mount_at(&path)? {
             Some(mount) => mount.anchor,
             None => self.new_anchor()?,

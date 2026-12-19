@@ -2578,6 +2578,9 @@ async fn a_thin_client_reads_writes_and_says_through_its_member() {
     let tag = serving(&mut [&mut member], thin.ask(words(&["tag", "add", "from afar", &link(&held).to_string()]))).await.expect("tag");
     assert_eq!(tag.len(), 1);
     assert_eq!(serving(&mut [&mut member], thin.ask(words(&["tag", "ls", &link(&held).to_string()]))).await.expect("tags"), ["from afar"]);
+    serving(&mut [&mut member], thin.ask(words(&["attr", "mtime", &link(&held).to_string(), "1700000000"]))).await.expect("mtime");
+    assert_eq!(member.catalog().mtime_of(link(&held).multihash()).expect("mtime"), Some(1_700_000_000));
+    assert!(serving(&mut [&mut member], thin.ask(words(&["attr", "mtime", &link(&held).to_string()]))).await.is_err(), "no time");
     let anchor = serving(&mut [&mut member], thin.ask(words(&["anchor", "new"]))).await.expect("anchor").remove(0);
     serving(&mut [&mut member], thin.ask(words(&["anchor", "set", &anchor, &link(&root).to_string()]))).await.expect("set");
     assert_eq!(member.catalog().anchor_value(&anchor.parse().expect("anchor")).expect("value"), Some(link(&root)));

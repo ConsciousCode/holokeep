@@ -447,7 +447,6 @@ pub struct Soup {
     next_handle: Arc<AtomicU64>,
     uid: u32,
     gid: u32,
-    at: SystemTime,
     /// Where it's mounted, for symlinks to anchors.
     dir: Option<PathBuf>,
     /// The services anchors served by this node are reached through, and
@@ -583,7 +582,6 @@ impl Soup {
             next_handle: Arc::new(AtomicU64::new(1)),
             uid: rustix::process::getuid().as_raw(),
             gid: rustix::process::getgid().as_raw(),
-            at: SystemTime::now(),
             dir: None,
             served: Arc::new(served::Servers::none()),
             pool: served::Pool::default(),
@@ -919,9 +917,9 @@ impl Soup {
                 said.map_or_else(
                     || export::stat(&Cached(catalog), cid).map_err(|e| errno(&e)),
                     |size| Ok(Kind::File(size, Meta::default())),
-                )
+                ).and_then(|kind| Self::timed(catalog, cid, kind))
             },
-            Inode::Node(cid, _) => export::stat(&Cached(catalog), cid).map_err(|e| errno(&e)),
+            Inode::Node(cid, _) => export::stat(&Cached(catalog), cid).map_err(|e| errno(&e)).and_then(|kind| Self::timed(catalog, cid, kind)),
             Inode::Path(anchor, rel, _) => self.kind_at(catalog, anchor, rel, self.at(catalog, anchor, rel)?),
             Inode::Loose(name) => {
                 let path = self.loose_path(name).ok_or(Errno::ENOENT)?;
@@ -939,6 +937,16 @@ impl Soup {
         }
     }
 
+    /// What a block is, with the mtime its import said if it says none.
+    fn timed(catalog: &Catalog, cid: &Link, mut kind: Kind) -> Result<Kind, Errno> {
+        if let Kind::File(_, meta) | Kind::Directory(meta) = &mut kind
+            && meta.mtime.is_none()
+        {
+            meta.mtime = catalog.mtime_of(cid.multihash()).map_err(store_errno)?.map(|seconds| (seconds, 0));
+        }
+        Ok(kind)
+    }
+
     /// What's at a path of an anchor is, as it's kept, from what `at` says
     /// is there.
     fn kind_at(&self, catalog: &Catalog, anchor: &Link, rel: &Path, at: Option<At>) -> Result<Kind, Errno> {
@@ -949,7 +957,7 @@ impl Soup {
             Some(At::Work(meta)) => work_kind(&self.work_path(anchor, rel).unwrap_or_default(), &meta),
             Some(At::Base(cid, size)) => {
                 if let Some(size) = size.filter(|_| cid.codec() == crate::cid::RAW_CODEC) {
-                    return Ok(Kind::File(size, Meta::default()));
+                    return Self::timed(catalog, &cid, Kind::File(size, Meta::default()));
                 }
                 self.kind_kept(catalog, &Inode::Node(cid, None))
             },
@@ -1067,7 +1075,7 @@ impl Soup {
         let version = name.to_str().and_then(|name| crate::fs::version_named(&versions, name)).ok_or(Errno::ENOENT)?;
         // By the name it's looked up by, which may be `-1` or have no 0s
         self.note_set(dir, &[crate::fs::Numbered { name: name.to_string_lossy().into_owned(), ..version.clone() }]);
-        let kind = version.size.filter(|_| version.cid.codec() == crate::cid::RAW_CODEC).map(|size| Kind::File(size, Meta::default()));
+        let kind = version.size.filter(|_| version.cid.codec() == crate::cid::RAW_CODEC).map(|size| Self::timed(catalog, &version.cid, Kind::File(size, Meta::default()))).transpose()?;
         // Reached through its versions, so it's shown with when it was set
         Ok((Inode::Node(version.cid, Some((dir, name.as_bytes().to_vec()))), kind))
     }
@@ -1121,8 +1129,9 @@ impl Soup {
     }
 
     /// Attributes, writable ones if `writable`: a file's mode and mtime, and
-    /// a directory's mtime, as it says them, else 0644 and when the mount
-    /// started, and without its write bits if it's not writable.
+    /// a directory's mtime, as it says them or its import did, else 0644 and
+    /// 1970, as no one knows when, and without its write bits if it's not
+    /// writable.
     fn attr_with(&self, ino: u64, kind: &Kind, writable: bool) -> FileAttr {
         let unwritable = if writable { 0 } else { 0o222 };
         let (kind, size, perm, nlink, time) = match kind {
@@ -1130,7 +1139,7 @@ impl Soup {
             Kind::Directory(meta) => (FileType::Directory, 0, 0o755 & !unwritable, 2, meta.time()),
             Kind::Symlink(target) => (FileType::Symlink, u64::try_from(target.len()).unwrap_or(u64::MAX), 0o777, 1, None),
         };
-        let time = time.unwrap_or(self.at);
+        let time = time.unwrap_or(SystemTime::UNIX_EPOCH);
         FileAttr {
             ino: INodeNo(ino),
             size,
@@ -2394,13 +2403,14 @@ mod tests {
         let moved = || ["", "dir", "dir/deep"].map(|rel| time(rel) != old);
         let is_old = || { touch(); assert_eq!(moved(), [false; 3]); };
 
-        assert_eq!(time("dir"), soup.at, "none said, when the mount started");
+        let none = SystemTime::UNIX_EPOCH;
+        assert_eq!(time("dir"), none, "none said, so no one knows");
         // Opened to write, copied out with the directories over it, and written
         let fh = soup.open(id("dir/deep/c"), true, false).expect("open");
-        assert_eq!(["", "dir", "dir/deep"].map(time), [soup.at; 3], "only opened");
+        assert_eq!(["", "dir", "dir/deep"].map(time), [none; 3], "only opened");
         soup.write(fh, 0, b"SEA").expect("write");
         soup.release(fh);
-        assert_eq!(["", "dir", "dir/deep"].map(time), [soup.at; 3], "only written to");
+        assert_eq!(["", "dir", "dir/deep"].map(time), [none; 3], "only written to");
 
         is_old();
         let (_, fh) = soup.create(id("dir"), OsStr::new("new")).expect("create");
@@ -2431,7 +2441,7 @@ mod tests {
         soup.rename(id("dir"), OsStr::new("deep"), id(""), OsStr::new("deep"), false).expect("rename");
         assert_eq!((time("deep"), time("dir") != old, time("") != old), (old, true, true), "what's moved is as it was");
         soup.mkdir(id("deep"), OsStr::new("made")).expect("mkdir");
-        assert!(time("deep") != old && time("deep/made") > soup.at);
+        assert!(time("deep") != old && time("deep/made") > old);
         commit();
         for rel in ["", "dir", "deep", "deep/made"] {
             assert_eq!(there(rel), time(rel), "{rel:?}");
@@ -2445,6 +2455,29 @@ mod tests {
         assert_ne!(time("deep"), old);
     }
 
+    /// What says no mtime itself is shown with the one its import said: in
+    /// an anchor, by CID, and once it's copied out to be written to.
+    #[test]
+    fn what_s_imported_is_shown_with_its_mtime() {
+        let scratch = Scratch::new("mount-import-times");
+        let (soup, anchor, repo) = writable(&scratch);
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        let path = |rel: &str| format!("anchors/{anchor}/{rel}");
+        let at = |rel: &str| crate::fs::find(&catalog, Path::new(&path(rel))).expect("found").at.expect("there");
+        let time = |path: &str| ino(&soup, path).expect("path").mtime.duration_since(SystemTime::UNIX_EPOCH).expect("after").as_secs();
+        let said = [("a", 1_000), ("big", 2_000), ("dir", 3_000)].map(|(rel, secs)| (rel, at(rel), secs));
+        assert_eq!(time(&path("a")), 0, "no one knows");
+        for (_, cid, secs) in &said {
+            catalog.say_mtime(cid, i64::try_from(*secs).expect("secs")).expect("say");
+        }
+        for (rel, cid, secs) in &said {
+            assert_eq!((time(&path(rel)), time(&format!("cid/{cid}"))), (*secs, *secs), "{rel}");
+        }
+        soup.set_meta(ino(&soup, &path("a")).expect("a").ino.0, Some(0o600), None).expect("chmod");
+        soup.commit();
+        assert_eq!((time(&path("a")), time(&path("dir"))), (1_000, 3_000), "chmod isn't a change of what's in it");
+    }
+
     /// A directory made at the top, an anchor of its own, says when it was
     /// made, and the top when it was made in it; and one moved there from
     /// another anchor is as it was.
@@ -2452,10 +2485,10 @@ mod tests {
     fn a_directory_moved_to_another_anchor_keeps_its_mtime() {
         let scratch = Scratch::new("mount-dir-times-between");
         let (soup, anchor, _) = writable(&scratch);
-        assert_eq!(soup.attr(ROOT).expect("root").mtime, soup.at);
+        let (began, old) = (SystemTime::now(), SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        assert_eq!(soup.attr(ROOT).expect("root").mtime, SystemTime::UNIX_EPOCH);
         let other = soup.mkdir(ROOT, OsStr::new("other")).expect("mkdir");
-        assert!(other.mtime > soup.at && soup.attr(ROOT).expect("root").mtime > soup.at);
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert!(other.mtime + Duration::from_secs(1) > began && soup.attr(ROOT).expect("root").mtime > old);
         let id = |path: &str| ino(&soup, path).expect("path").ino.0;
         let top = id(&format!("anchors/{anchor}"));
         for dir in ["dir", "dir/deep"] {
@@ -2463,7 +2496,7 @@ mod tests {
         }
         soup.rename(top, OsStr::new("dir"), other.ino.0, OsStr::new("dir"), false).expect("rename");
         assert_eq!(["other/dir", "other/dir/deep"].map(|path| ino(&soup, path).expect("moved").mtime), [old; 2]);
-        assert!(soup.attr(top).expect("from").mtime > soup.at, "it went from here");
+        assert!(soup.attr(top).expect("from").mtime > old, "it went from here");
     }
 
     #[test]

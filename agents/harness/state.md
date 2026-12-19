@@ -383,9 +383,11 @@ git and in the watch.
   tags to what's saved over a file; tags can be given again; CID ends indexed. Ender's
   repo is on schema 26 since 2026-12-18. `hk find` walks it all, with no index.
   Limits: what's renamed and edited in one commit loses them, and a file not yet
-  committed can't take one (ENOTSUP), so `cp -a` loses xattrs. **Next, agreed**: mtimes
-  at import as `hk.mtime` attrs, and 1970 in place of the mount's start where none's
-  known; then `derive` claims. **To talk over**: an inventory and cues for what's
+  committed can't take one (ENOTSUP), so `cp -a` loses xattrs. Imports say
+  `hk.mtime` (0.13.2), the earliest shown, and 1970 where none's known; some 44,500 files
+  added before have none till their originals are added again, or `Takeout/takeout.db`
+  (`files.mtime` by sha256) is used. **Next, agreed**: `derive` claims, and the trial of
+  bringing up related notes unasked. **To talk over**: an inventory and cues for what's
   forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
   since a point".
 - **`name@^/`** (0.12.11, [[parents-are-name-at-caret]], replacing 0.12.10's

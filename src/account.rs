@@ -98,6 +98,20 @@ fn an_anchor(word: &str) -> Result<Link, String> {
     Ok(anchor)
 }
 
+/// Say when each of these was last modified where it was imported from:
+/// each CID, then its time.
+fn mtimes(catalog: &mut Catalog, words: &[&str]) -> Result<(), String> {
+    let (pairs, []) = words.as_chunks::<2>() else {
+        return Err("each CID needs its time".into());
+    };
+    let mut said = Vec::with_capacity(pairs.len());
+    for [cid, mtime] in pairs {
+        let cid: Link = cid.parse().map_err(|_| format!("not a CID: {cid}"))?;
+        said.push((cid, mtime.parse::<i64>().map_err(|_| format!("not a time in seconds: {mtime}"))?));
+    }
+    catalog.batch(|catalog| said.iter().try_for_each(|(cid, mtime)| catalog.say_mtime(cid, *mtime))).map_err(|e: Error| e.to_string())
+}
+
 fn respond(catalog: &mut Catalog, words: &[&str]) -> Result<Vec<String>, String> {
     let failed = |e: Error| e.to_string();
     let mut out = Vec::new();
@@ -164,6 +178,7 @@ fn respond(catalog: &mut Catalog, words: &[&str]) -> Result<Vec<String>, String>
             let claims = catalog.claims().ok_or("this repo keeps no claims")?;
             out.extend(claims.tagged(tag(name)?.multihash()).map_err(failed)?.iter().map(ToString::to_string));
         },
+        ["attr", "mtime", rest @ ..] => mtimes(catalog, rest)?,
         ["anchor", "new"] => out.push(catalog.new_anchor().map_err(failed)?.to_string()),
         ["anchor", "root"] => {
             let root = catalog.root_anchor().map_err(failed)?.ok_or("this account has no key yet, so no root anchor")?;

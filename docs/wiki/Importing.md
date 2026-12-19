@@ -38,6 +38,15 @@ mtime (`chmod`, `touch`) makes a new root over the same leaves. `hk get`
 writes each file out with the mode and mtime its root has, if any: permission
 bits only, never setuid, setgid or sticky.
 
+What's imported with `hk add` or `hk watch` has its mtime said beside it
+instead (since 0.13.2), so that its CID is still the one Kubo gives it. It's an
+attribute, `hk.mtime`, in seconds since 1970: see [[Claims#Attributes]]. A file
+or directory added again with another mtime has both, and is shown with the
+earliest, as copying a file may only make its time later. A watched one's is
+said once. An empty file or directory has none, since every empty one is the
+same block. What was added before 0.13.2 can be given its mtimes by adding the
+originals again.
+
 Since 0.12.6 the mount also keeps each directory's mtime, written on the
 directory's root the same way (on the root shard alone, if it's a HAMT), and
 `hk get` writes it out once everything in the directory is there. An older

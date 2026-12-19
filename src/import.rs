@@ -57,6 +57,19 @@ impl Default for Importer {
     }
 }
 
+/// When a file or directory being imported was last modified, if it says.
+///
+/// It's in seconds since the epoch, to be said beside its block
+/// (`Catalog::say_mtime`). None for an empty one: each is the same block,
+/// whenever it's from.
+#[must_use]
+pub fn mtime(path: &Path) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = fs::symlink_metadata(path).ok()?;
+    let empty = if meta.is_dir() { fs::read_dir(path).is_ok_and(|mut within| within.next().is_none()) } else { meta.len() == 0 };
+    ((meta.is_file() || meta.is_dir()) && !empty).then(|| meta.mtime())
+}
+
 impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
     /// Import whatever is at `path` without following symlinks. Every
     /// entry added is passed to `report` with its path. Returns None for

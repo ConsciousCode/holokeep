@@ -668,6 +668,11 @@ impl Attr {
     /// Where a file's from.
     pub const SOURCE: &str = "xdg.origin.url";
 
+    /// When a file or directory was last modified as it was imported, in
+    /// seconds since the epoch, as its block doesn't say, so that its CID's
+    /// what Kubo gives it. Each time it was imported with is kept.
+    pub const MTIME: &str = "hk.mtime";
+
     /// What names what a machine worked out begin with.
     pub const WORKED_OUT: &str = "hk.";
 

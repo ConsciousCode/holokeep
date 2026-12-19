@@ -1120,7 +1120,7 @@ impl Soup {
     /// there's one there.
     fn changed_at(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Option<SystemTime> {
         match self.kind_at(catalog, anchor, rel, self.at(catalog, anchor, rel).ok()?).ok()? {
-            Kind::Directory(meta) => Some(meta.time().unwrap_or(self.at)),
+            Kind::Directory(meta) => Some(meta.time().unwrap_or(std::time::SystemTime::UNIX_EPOCH)),
             _ => None,
         }
     }
@@ -1205,7 +1205,7 @@ impl Soup {
             return Ok(path);
         }
         let (cid, _) = Self::base_at(catalog, anchor, rel)?.ok_or(Errno::ENOENT)?;
-        let (size, meta) = match export::stat(catalog, &cid).map_err(|e| errno(&e))? {
+        let (size, meta) = match Self::timed(catalog, &cid, export::stat(catalog, &cid).map_err(|e| errno(&e))?)? {
             Kind::File(size, meta) => (if truncate { 0 } else { size }, meta),
             Kind::Directory(_) => return Err(Errno::EISDIR),
             Kind::Symlink(_) => return Err(Errno::EINVAL),

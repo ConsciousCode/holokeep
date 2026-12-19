@@ -462,7 +462,7 @@ Checklist:
   - [x] `ext:` tags at import: `hk add` tags each file with its name's extension, lowercased, with what a compressor's or backup's wraps, as `ext:.tar.gz` (unit test `a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps`; `hk add` itself checked by hand)
   - [x] Attributes: notes, sources and anything an extended attribute says, of contents and so of every copy, said again with their tags of what's saved over them (`hk note`, `hk attr`; unit tests `what_s_said_of_a_file_is_said_of_what_s_saved_over_it` and the mount's `extended_attributes_are_said_of_a_files_contents`, and the mesh tests' `edits`)
   - [x] Search by words over names, notes and tags, what's mounted nowhere included (`hk find`; unit test `words_are_found_in_names_notes_and_tags`)
-  - [ ] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started
+  - [x] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started (unit tests `what_s_imported_says_when_it_was_modified` and `what_s_imported_is_shown_with_its_mtime`, and the mesh tests' `thin`)
   - [ ] `Derive`: that one file was made from another, as a PDF from its Markdown
   - [ ] What's at a path through the mount itself, as extended attributes
   - [ ] `copies=0`: caches the mesh may drop whole under pressure

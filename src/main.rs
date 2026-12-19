@@ -1981,14 +1981,14 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
             }
             let client = connect()?;
             let mut sink = Sink::new(&client);
-            let (root, tags) = add(&importer, &path, quiet, &mut sink)?;
+            let added = add(&importer, &path, quiet, &mut sink)?;
             sink.finish()?;
             // A visitor keeps nothing: what it sets is the owner's to keep
             if !no_keep && !client.is_visitor() {
-                client.ask(vec!["keep".to_owned(), "add".to_owned(), root.to_string()])?;
+                client.ask(vec!["keep".to_owned(), "add".to_owned(), added.root.to_string()])?;
             }
             if !client.is_visitor() {
-                ask_tags(tags, &mut |words| client.ask(words).map(drop).map_err(anyhow::Error::from))?;
+                ask_said(added, &mut |words| client.ask(words).map(drop).map_err(anyhow::Error::from))?;
             }
         },
         Command::Cat { cid } => {
@@ -2062,12 +2062,12 @@ fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
             let mut sink = Sink::new(&local);
-            let (root, tags) = add(&importer, &path, quiet, &mut sink)?;
+            let added = add(&importer, &path, quiet, &mut sink)?;
             sink.finish()?;
             if !no_keep {
-                local.ask(&["keep".to_owned(), "add".to_owned(), root.to_string()])?;
+                local.ask(&["keep".to_owned(), "add".to_owned(), added.root.to_string()])?;
             }
-            ask_tags(tags, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
+            ask_said(added, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
         },
         Command::Cat { cid } => {
             let cid = cid.block(Some(&dir.to_path_buf()))?;
@@ -2118,18 +2118,15 @@ fn run(args: Args) -> anyhow::Result<()> {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
             open_repo(args.repo)?.batch_breathing(|repo| {
-                let (kept, tags) = if nocopy {
+                let added = if nocopy {
                     add(&importer, &path, quiet, &mut InPlace::new(repo))?
                 } else {
                     add(&importer, &path, quiet, &mut Copying::new(repo))?
                 };
                 if !no_keep {
-                    repo.keep_as(&kept, copies)?;
+                    repo.keep_as(&added.root, copies)?;
                 }
-                for (tag, cid) in tags {
-                    repo.tag(&cid, &tag_cid(&tag, false)?)?;
-                }
-                anyhow::Ok(())
+                say_added(repo, added)
             })
         },
         Command::Cat { cid } => {
@@ -4016,26 +4013,35 @@ fn share(dir: Option<&PathBuf>, repo: &Catalog, anchor: &Link, who: &str, comman
     reload(&place)
 }
 
+/// What `hk add` has added: its root, each tag for what it's of, and when
+/// each file and directory was last modified.
+struct Added {
+    root: Link,
+    tags: Vec<(String, Link)>,
+    mtimes: Vec<(Link, i64)>,
+}
+
 /// Add a file or directory, returning its root.
 /// Import a path, or stdin for `-`, printing what's added. Returns the
 /// root, and the tags each file named with an extension is to have (see
 /// `holokeep::tags::extensions`), as a name gives a hint of what the bytes
 /// are that the CID alone doesn't.
-fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink) -> anyhow::Result<(Link, Vec<(String, Link)>)> {
+fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink) -> anyhow::Result<Added> {
     if path == Path::new("-") {
         let root = importer.add_file(std::io::stdin().lock(), sink)?;
         out!("{}", root.cid);
-        return Ok((root.cid.into(), Vec::new()));
+        return Ok(Added { root: root.cid.into(), tags: Vec::new(), mtimes: Vec::new() });
     }
 
     // Report paths relative to the parent, like Kubo
     let base = path.parent().unwrap_or_else(|| Path::new(""));
-    let mut tags = Vec::new();
+    let (mut tags, mut mtimes) = (Vec::new(), Vec::new());
     let mut report = |p: &Path, link: &dag::DagLink| {
         if !quiet {
             let rel = p.strip_prefix(base).unwrap_or(p);
             out!("added {} {}", link.cid, rel.display());
         }
+        mtimes.extend(holokeep::import::mtime(p).map(|mtime| (link.cid.clone().into(), mtime)));
         if let Some(name) = p.file_name()
             && std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file())
         {
@@ -4048,20 +4054,39 @@ fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink)
     if quiet {
         out!("{}", root.cid);
     }
-    Ok((root.cid.into(), tags))
+    Ok(Added { root: root.cid.into(), tags, mtimes })
 }
 
-/// Ask a node to tag each block as said, each tag's blocks a few hundred
-/// at a time.
+/// Tag what's been added, and say when it was last modified.
+fn say_added(repo: &Catalog, added: Added) -> anyhow::Result<()> {
+    for (tag, cid) in added.tags {
+        repo.tag(&cid, &tag_cid(&tag, false)?)?;
+    }
+    for (cid, mtime) in added.mtimes {
+        repo.say_mtime(&cid, mtime)?;
+    }
+    Ok(())
+}
+
+/// Ask a node to tag what's been added, and say when it was last modified,
+/// a few hundred blocks at a time.
 #[cfg(feature = "net")]
-fn ask_tags(tags: Vec<(String, Link)>, ask: &mut impl FnMut(Vec<String>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+fn ask_said(added: Added, ask: &mut impl FnMut(Vec<String>) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut by_tag: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-    for (tag, cid) in tags {
+    for (tag, cid) in added.tags {
         by_tag.entry(tag).or_default().push(cid.to_string());
     }
     for (tag, cids) in by_tag {
         for some in cids.chunks(500) {
             ask(["tag".to_owned(), "add".to_owned(), tag.clone()].into_iter().chain(some.iter().cloned()).collect())?;
+        }
+    }
+    for some in added.mtimes.chunks(250) {
+        let times = some.iter().flat_map(|(cid, mtime)| [cid.to_string(), mtime.to_string()]);
+        // It's been added all the same, by a node too old to be told
+        if let Err(e) = ask(["attr".to_owned(), "mtime".to_owned()].into_iter().chain(times).collect()) {
+            eprintln!("added, but not when it was last modified: {e}");
+            break;
         }
     }
     Ok(())
@@ -4238,7 +4263,14 @@ fn said_and_found(repo: Option<PathBuf>, command: Command) -> anyhow::Result<()>
 /// What's said of what's at a path, for `hk fs stat`: what machines say
 /// differently, each.
 fn stat_said(repo: &Catalog, located: &holokeep::fs::Found, cid: &Link) -> anyhow::Result<()> {
-    for (name, heads) in repo.attrs_of(is_at(repo, located, cid).multihash())? {
+    let own = match holokeep::export::stat(repo, cid) {
+        Ok(holokeep::export::Kind::File(_, meta) | holokeep::export::Kind::Directory(meta)) => meta.mtime.map(|(seconds, _)| seconds),
+        _ => None,
+    };
+    if let Some(mtime) = own.map_or_else(|| repo.mtime_of(cid.multihash()), |own| Ok(Some(own)))? {
+        out!("modified\t{}", when(mtime));
+    }
+    for (name, heads) in repo.attrs_of(is_at(repo, located, cid).multihash())?.into_iter().filter(|(name, _)| name != Attr::MTIME) {
         let label = match name.as_str() {
             Attr::NOTE => "note",
             Attr::SOURCE => "from",
