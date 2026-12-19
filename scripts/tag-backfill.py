@@ -226,11 +226,11 @@ def main() -> int:
     done = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         sniffs = {pool.submit(sniff, [path for _, (path, _) in batch]): batch for batch in batches}
-        for sniffed in concurrent.futures.as_completed(sniffs):
-            batch = sniffs[sniffed]
+        for tosniff in concurrent.futures.as_completed(sniffs):
+            batch = sniffs[tosniff]
             done += len(batch)
             try:
-                said = sniffed.result()
+                said = tosniff.result()
             except (subprocess.CalledProcessError, RuntimeError) as e:
                 print(f"sniffing {batch[0][1][0]} and on: {e}", file=sys.stderr)
                 counts["unsniffed"] += len(batch)
