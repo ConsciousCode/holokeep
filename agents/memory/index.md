@@ -45,7 +45,7 @@ become. Add a line to the right index for each new note.
 - [keys-shown-by-name](decisions/keys-shown-by-name.md): listings show key names, `<login>@<host>` for account keys; access still by peer ID
 - [cids-shown-by-their-end](decisions/cids-shown-by-their-end.md): listings show the last 12 characters, taken back by any command; never stored or sent
 - [where-else-is-name-at-equals](decisions/where-else-is-name-at-equals.md): `name@=/` links to every place a block is, flat with ~marks; short CIDs link to full ones in the mount; index of ends deferred (its `@=` part superseded)
-- [recall-is-pushed](decisions/recall-is-pushed.md): related things brought up unasked; a trial of words against six embedding models; words first (proposed)
+- [recall-is-pushed](decisions/recall-is-pushed.md): related things brought up unasked; a trial of words against six embedding models; words first (proposed for the soup; tried on these notes by a hook)
 - [new-files-are-read-later](decisions/new-files-are-read-later.md): a new file is noted and read in the background, for its type and words; the index is settled, not queued
 - [derive-is-of-what-it-was](decisions/derive-is-of-what-it-was.md): what was made from what, not carried over an edit, so it can be told as stale; keeps and runs nothing
 - [parents-are-name-at-caret](decisions/parents-are-name-at-caret.md): `name@^/` lists the folders a block is in, once each; replaced `@=` in 0.12.11

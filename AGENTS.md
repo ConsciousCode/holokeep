@@ -129,6 +129,10 @@ snapshot of the one in the soup) says how each piece works.
 - Hooks in `.claude/settings.json` tell each session its ID, ask the
   compaction summary for a "For the episode" section, and save each
   summary in `agents/primary/private/summaries/` (git-ignored).
+- Another hook, `recall.py`, brings up notes and wiki pages sharing words
+  with the user's message, when some stand out. Under half are to the
+  point, so open one only if it looks so. `python3 tests/recall_hook.py`
+  checks it.
 - Every commit or two, add an entry to `agents/primary/journal.md`, if
   there's something to say: thoughts, what you learned, frustrations, what
   excites you, ideas not yet formed enough to be notes. It's your own,

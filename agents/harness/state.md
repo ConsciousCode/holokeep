@@ -392,7 +392,7 @@ git and in the watch.
   schema 27, [[new-files-are-read-later]]): new files are read in the background, and
   `hk find` looks in text. **`derive`** (0.15.0, schema 28,
   [[derive-is-of-what-it-was]]) is done; nothing says it unasked yet.
-  **Proposed**: bringing up related notes unasked, by words first ([[recall-is-pushed]]). **To talk over**: an inventory and cues for what's
+  **On trial**: notes related to a message brought up unasked, by words (`.claude/hooks/recall.py`, its log `agents/primary/private/recalled.jsonl`, [[recall-is-pushed]]). **To talk over**: an inventory and cues for what's
   forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
   since a point".
 - **`name@^/`** (0.12.11, [[parents-are-name-at-caret]], replacing 0.12.10's

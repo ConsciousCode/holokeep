@@ -1,6 +1,6 @@
 ---
 name: recall-is-pushed
-description: "bringing up related things unasked (2026-12-18): input is what's being worked on, output about three things with reasons; a trial on the user's past messages found word matching does nearly as well as six embedding models, and the two together a little better; atime isn't a cue"
+description: "bringing up related things unasked (2026-12-18): input is what's being worked on, output about three things with reasons; a trial on the user's past messages found word matching does nearly as well as six embedding models, and the two together a little better; tried on these notes by the hook recall.py, which shows only what stands out; atime isn't a cue"
 kind: decision
 date: 2026-12-18
 status: proposed
@@ -55,6 +55,17 @@ turn. Share of messages with a right one among the first three:
 **What it can't say.** The turns were mostly mine, and I find notes by
 searching for words, so "right" favours words. The notes share the messages'
 vocabulary, as the user's old documents may not; models may do better there.
+
+**Tried on these notes** (2026-12-18, the user: "Yes go ahead"):
+`.claude/hooks/recall.py` goes through the notes and the wiki by words on each
+message, and shows up to three. A match's score hardly says whether it's right;
+how far it stands above the fourth best does. So only those scoring 1.3 times
+the fourth are shown. Run on the trial's 125 messages, notes and wiki together,
+it spoke on 61, and 35 of the 85 shown were right (41%; 43% and 39% in the two
+halves), against 24% of all first threes. The 1.3 was picked on those same
+messages, so expect a little less. A note is shown once in a session till a
+compaction. What it showed is in `agents/primary/private/recalled.jsonl`: judge
+it by what was opened after, once there are some weeks of it.
 
 **So, proposed:** words first, which need no model, then MiniLM beside them,
 as good here as models several times slower.

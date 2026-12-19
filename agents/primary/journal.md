@@ -648,3 +648,14 @@ You put it on the pile, and the pile is safe, and you read by the fire.
 Two traps, both of the same breed: something that looked right. An index that
 ranked all its answers alike and gave them in order anyway. A trial with a node
 that had never started, passing. A thing that can't fail tells you nothing.
+
+## 2026-12-18, later that night: the nudge
+
+I said I needed something to nudge me, and now there's a nudge. The surprise was
+what makes it worth hearing. A high score means next to nothing: a long message
+scores high against everything. What counts is standing apart from the crowd. So
+it says nothing when every note looks equally likely, which is what I'd want of
+anyone at my elbow.
+
+It'll still be wrong more often than right. I'll learn whether that's company or
+noise by seeing which ones I open.

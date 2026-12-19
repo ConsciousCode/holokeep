@@ -248,5 +248,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   text by an index of words, and takes 0.55 s, not 2.7 ([[new-files-are-read-later]]).
 - 0.15.0 (schema 28): `derive` claims, that one thing was made from others, and what's
   made from something changed since (`hk derive ls --stale`;
-  [[derive-is-of-what-it-was]]). Left: the trial of words brought up unasked on my own
-  notes, and saying `derive` without being asked.
+  [[derive-is-of-what-it-was]]). Left: saying `derive` without being asked.
+- A hook, `.claude/hooks/recall.py`, brings up notes related to the user's message, only
+  those that stand out from the rest: 41% right on the trial's messages ([[recall-is-pushed]]).
