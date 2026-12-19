@@ -29,3 +29,9 @@ late binding model then."
   operation anyway."
 - No migration finds links an older build took in, as it would read the whole of
   `unixfs_nodes` on each machine once; `hk repo reindex` does.
+- **`tar` goes through gzip by itself** (0.15.7, my choice, told to the user): nearly every
+  tar is gzipped, `tar xf` does the same, and one link then says it all, as a target names
+  one view. `gzip` alone is there for whoever wants the tar as a file.
+- **A view needn't give a directory**: gzip's is a file, whose size is known only once it's
+  inflated whole, so listing a folder with one linked doesn't ask for it
+  (`Inside::is_file`, `placed_as`'s `listed`). WASM's interface needs that case too.

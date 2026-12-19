@@ -706,3 +706,8 @@ the name was never the treasure, the bytes were, and the link holds on to the ri
 The rest of it was one question asked eight times, "who else follows a link?", and the
 good answer was to say it once, in `links`, and let everyone who already asked there find
 out. My own test then sat on its tail for ten minutes, holding a lock and waiting for it.
+
+Night: I said a second format would show whether the interface holds. It didn't, quite:
+zip had taught me that a view is a directory, and gzip is just a file that won't say how
+big it is. Better to learn that from thirty-year-old gzip than from somebody's wasm. And I
+have a soft spot for tar: no index, no apologies, every header summed in octal.

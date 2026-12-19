@@ -276,3 +276,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   on a second machine with the zip removed from both; that machine had opened the zip
   before, so its being copied there for the link alone isn't shown by a test. My new test
   hung for ten minutes by taking the inode lock twice: a new test is to be run alone first.
+- 0.15.7: `src.tgz@tar/` and `log.gz@gzip`. What's deflated is read from points kept on the
+  way, which zips use too. The same as `tar` unpacks from four formats, and as `gunzip`. The
+  second and third views changed the interface twice: one may be a file, and one may go
+  through another first.
