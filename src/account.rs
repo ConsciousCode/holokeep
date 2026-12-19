@@ -84,10 +84,23 @@ fn cids(words: &[&str]) -> Result<Vec<Link>, String> {
     words.iter().map(|word| word.parse().map_err(|_| format!("not a CID: {word}"))).collect()
 }
 
-fn tag(name: &str) -> Result<Link, String> {
-    claim::tag(name)
-        .filter(|_| name.len() <= claim::MAX_NAME)
-        .ok_or_else(|| format!("a tag's name is 1 to {} bytes", claim::MAX_NAME))
+/// The one tag a command's words are: its name, or, after `--cid`, its CID.
+fn one_tag(words: &[&str]) -> Result<Link, String> {
+    match words {
+        ["--cid", cid] => cid.parse().map_err(|_| format!("not a CID: {cid}")),
+        [name] => claim::tag(name).filter(|_| name.len() <= claim::MAX_NAME).ok_or_else(|| format!("a tag's name is 1 to {} bytes", claim::MAX_NAME)),
+        _ => Err("name one tag".to_owned()),
+    }
+}
+
+/// The tags a command's words begin with, by name or, after `--cid`, by
+/// CID, and the rest of its words.
+fn tags<'a, 'b>(words: &'a [&'b str]) -> Result<(Vec<Link>, &'a [&'b str]), String> {
+    match words {
+        ["--cid", list, rest @ ..] => Ok((claim::tags(list, true)?, rest)),
+        [list, rest @ ..] => Ok((claim::tags(list, false)?, rest)),
+        [] => Err("no tag named".to_owned()),
+    }
 }
 
 fn an_anchor(word: &str) -> Result<Link, String> {
@@ -149,20 +162,22 @@ fn respond(catalog: &mut Catalog, words: &[&str]) -> Result<Vec<String>, String>
             }).map_err(failed)?;
         },
         ["keep", "ls"] => out.extend(catalog.claims().ok_or("this repo keeps no claims")?.keeps().map_err(failed)?.iter().map(ToString::to_string)),
-        ["tag", "add", name, rest @ ..] => {
-            let (tag, cids) = (tag(name)?, cids(rest)?);
+        ["tag", "add", rest @ ..] => {
+            let (tags, rest) = tags(rest)?;
+            let cids = cids(rest)?;
             catalog.batch(|catalog| {
-                for cid in &cids {
-                    out.push(catalog.tag(cid, &tag)?.to_string());
+                for (cid, tag) in cids.iter().flat_map(|cid| tags.iter().map(move |tag| (cid, tag))) {
+                    out.push(catalog.tag(cid, tag)?.to_string());
                 }
                 Ok::<_, Error>(())
             }).map_err(failed)?;
         },
-        ["tag", "rm", name, rest @ ..] => {
-            let (tag, cids) = (tag(name)?, cids(rest)?);
+        ["tag", "rm", rest @ ..] => {
+            let (tags, rest) = tags(rest)?;
+            let cids = cids(rest)?;
             catalog.batch(|catalog| {
-                for cid in &cids {
-                    out.extend(catalog.untag(cid, &tag)?.iter().map(ToString::to_string));
+                for (cid, tag) in cids.iter().flat_map(|cid| tags.iter().map(move |tag| (cid, tag))) {
+                    out.extend(catalog.untag(cid, tag)?.iter().map(ToString::to_string));
                 }
                 Ok::<_, Error>(())
             }).map_err(failed)?;
@@ -174,9 +189,9 @@ fn respond(catalog: &mut Catalog, words: &[&str]) -> Result<Vec<String>, String>
                 out.push(claim::tag_name(&tag).map_or_else(|| tag.to_string(), str::to_owned));
             }
         },
-        ["tag", "find", name] => {
+        ["tag", "find", rest @ ..] => {
             let claims = catalog.claims().ok_or("this repo keeps no claims")?;
-            out.extend(claims.tagged(tag(name)?.multihash()).map_err(failed)?.iter().map(ToString::to_string));
+            out.extend(claims.tagged(one_tag(rest)?.multihash()).map_err(failed)?.iter().map(ToString::to_string));
         },
         ["attr", "mtime", rest @ ..] => mtimes(catalog, rest)?,
         ["anchor", "new"] => out.push(catalog.new_anchor().map_err(failed)?.to_string()),
@@ -263,6 +278,16 @@ mod tests {
 
         assert_eq!(answer(&mut repo, &format!("tag\tadd\ttwo words\t{cid}")).len(), 1);
         assert_eq!(answer(&mut repo, &format!("tag\tls\t{cid}")), ["two words"]);
+        // Several at once, and one that's a block, not the name `--cid`
+        assert_eq!(answer(&mut repo, &format!("tag\tadd\tmusic, live,,music\t{cid}")).len(), 2);
+        assert_eq!(answer(&mut repo, &format!("tag\tadd\t--cid\t{cid}\t{cid}")).len(), 1);
+        assert_eq!(answer(&mut repo, &format!("tag\tfind\t--cid\t{cid}")), std::slice::from_ref(&cid));
+        let tags = |repo: &mut Catalog| answer(repo, &format!("tag\tls\t{cid}")).into_iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(tags(&mut repo), ["two words".to_owned(), "music".into(), "live".into(), cid.clone()].into());
+        assert_eq!(answer(&mut repo, &format!("tag\trm\tmusic,live\t{cid}")).len(), 2);
+        assert_eq!(answer(&mut repo, &format!("tag\trm\t--cid\t{cid}\t{cid}")).len(), 1);
+        assert_eq!(answer(&mut repo, &format!("tag\tls\t{cid}")), ["two words"]);
+        assert!(answer(&mut repo, &format!("tag\tadd\t,\t{cid}")).first().is_some_and(|line| line.starts_with("error: ")));
         assert_eq!(answer(&mut repo, &format!("keep\tadd\t{cid}")).len(), 1);
         assert_eq!(answer(&mut repo, "keep\tls"), std::slice::from_ref(&cid));
         let me = answer(&mut repo, "whoami");

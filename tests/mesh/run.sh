@@ -319,7 +319,7 @@ scenario_edits() {
     sh_on two '! test -e /soup/wiki/turns.md' || fail "one brought it back"
     sh_on one '! test -e /soup/wiki/turns.md' || fail "one still shows it"
     # What one says of a file, two hears, and says of what two saves over it
-    sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
+    sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'
     wait_for "two to hear one's note" sh_on two 'hk attr get xdg.comment /soup/wiki/other.md | grep -qx "said on one"'
     sh_on two 'echo saved over > /soup/wiki/other.md'

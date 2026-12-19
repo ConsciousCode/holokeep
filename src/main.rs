@@ -1313,9 +1313,11 @@ enum AttrCommand {
 
 #[derive(Subcommand, Debug)]
 enum TagCommand {
-    /// Tag blocks with a name, printing the claim tagging each: each by
-    /// its CID or a path of the soup (`./` before a name that could be a CID)
+    /// Tag blocks with a name, or with each of several (`music,live`),
+    /// printing the claims tagging them: each block by its CID or a path of
+    /// the soup (`./` before a name that could be a CID)
     Add {
+        #[arg(value_name = "NAME[,NAME…]")]
         name: String,
         #[arg(required = true)]
         cids: Vec<Named>,
@@ -1327,8 +1329,10 @@ enum TagCommand {
         #[arg(long)]
         anchor: bool,
     },
-    /// Untag blocks, printing the tombs which retract their claims
+    /// Untag blocks of a name, or of each of several, printing the tombs
+    /// which retract their claims
     Rm {
+        #[arg(value_name = "NAME[,NAME…]")]
         name: String,
         #[arg(required = true)]
         cids: Vec<Named>,
@@ -5739,7 +5743,6 @@ fn tag_cid(name: &str, by_cid: bool) -> anyhow::Result<Link> {
     claim::tag(name).with_context(|| format!("a tag name must be 1 to {} bytes", claim::MAX_NAME))
 }
 
-/// Tag blocks or find them by tag.
 /// Make sure all of each DAG is here, fetching what isn't if the node's
 /// running: a keep is only added by a node holding everything it links
 /// to, so its copy outlives anything collecting it elsewhere meanwhile.
@@ -6247,19 +6250,19 @@ fn tag(mut repo: Catalog, command: TagCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
         TagCommand::Add { name, cids, by_cid, anchor } => {
-            let (tag, cids) = (tag_cid(&name, by_cid)?, names_in(cids, &repo, anchor)?);
+            let (tags, cids) = (claim::tags(&name, by_cid).map_err(anyhow::Error::msg)?, names_in(cids, &repo, anchor)?);
             repo.batch(|repo| {
-                for cid in cids {
-                    writeln!(out, "{}", repo.tag(&cid, &tag)?)?;
+                for (cid, tag) in cids.iter().flat_map(|cid| tags.iter().map(move |tag| (cid, tag))) {
+                    writeln!(out, "{}", repo.tag(cid, tag)?)?;
                 }
                 anyhow::Ok(())
             })?;
         },
         TagCommand::Rm { name, cids, by_cid, anchor } => {
-            let (tag, cids) = (tag_cid(&name, by_cid)?, names_in(cids, &repo, anchor)?);
+            let (tags, cids) = (claim::tags(&name, by_cid).map_err(anyhow::Error::msg)?, names_in(cids, &repo, anchor)?);
             repo.batch(|repo| {
-                for cid in cids {
-                    for tomb in repo.untag(&cid, &tag)? {
+                for (cid, tag) in cids.iter().flat_map(|cid| tags.iter().map(move |tag| (cid, tag))) {
+                    for tomb in repo.untag(cid, tag)? {
                         writeln!(out, "{tomb}")?;
                     }
                 }

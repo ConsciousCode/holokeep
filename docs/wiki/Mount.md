@@ -257,6 +257,9 @@ claim about the file's contents: see [[Claims#Attributes]]. So
 `setfattr -n user.xdg.comment -v "from a webtoon" <path>` is the same as `hk note`. A
 file that's just been written can't be given one until it's committed, some seconds
 later.
+On the command line, `hk tag add music,live <path>…` tags each path with both, and
+`hk tag rm` takes a list the same way, so a name given there can't have a comma in it.
+
 A tag that has no name, made with `hk tag add --cid`, is shown by its CID.
 
 A file in an overlay's work directory, as everything written through the mount is,

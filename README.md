@@ -646,7 +646,7 @@ $hk get <cid> -o <path>             # a file, directory or symlink
 $hk mount [--read-only] <dir>       # the soup, anchors writable, until interrupted
 $hk block get <cid>                 # a block's bytes
 $hk refs [--back] <cid>             # a block's links, or what links to it
-$hk tag add <name> <cid>...         # tag blocks, with a Group claim
+$hk tag add <name>[,<name>] <cid>... # tag blocks, with a Group claim each
 $hk tag ls <cid>                    # a block's tags
 $hk tag find <name>                 # the blocks with a tag
 $hk note <path> <text> [--from <url>]  # say something of a file or folder

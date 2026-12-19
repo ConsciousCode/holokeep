@@ -1276,7 +1276,7 @@ impl Soup {
         if self.work.is_none() {
             return Err(Errno::EROFS);
         }
-        let wanted: BTreeSet<&str> = std::str::from_utf8(value).map_err(|_| Errno::EINVAL)?.split(',').map(str::trim).filter(|tag| !tag.is_empty()).collect();
+        let wanted: BTreeSet<&str> = crate::claim::tag_names(std::str::from_utf8(value).map_err(|_| Errno::EINVAL)?).into_iter().collect();
         let _writing = self.writing();
         let catalog = self.catalog()?;
         let (target, tags) = self.tags_of(&catalog, ino)?;

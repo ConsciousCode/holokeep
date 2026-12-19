@@ -1393,6 +1393,31 @@ pub fn tag(name: &str) -> Option<Link> {
     Block::identity(RAW_CODEC, name.as_bytes().into()).map(|block| AnyCid::V1(block.cid().clone()))
 }
 
+/// The names in a list of tags separated by commas, as `user.xdg.tags` has
+/// them: each once, in the order given.
+pub fn tag_names(list: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for name in list.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The tags a list says: the blocks its names' bytes are, or, `by_cid`,
+/// those it has the CIDs of.
+pub fn tags(list: &str, by_cid: bool) -> Result<Vec<Link>, String> {
+    let tags = tag_names(list).into_iter().map(|name| {
+        if by_cid {
+            name.parse().map_err(|_| format!("{name:?} isn't a CID"))
+        } else {
+            tag(name).filter(|_| name.len() <= MAX_NAME).ok_or_else(|| format!("a tag's name is 1 to {MAX_NAME} bytes"))
+        }
+    }).collect::<Result<Vec<Link>, String>>()?;
+    if tags.is_empty() { Err("no tag named".to_owned()) } else { Ok(tags) }
+}
+
 /// A simple tag's name, if the CID is one.
 pub fn tag_name(cid: &Link) -> Option<&str> {
     (cid.codec() == RAW_CODEC && cid.hashcode() == IDENTITY).then_some(())?;
