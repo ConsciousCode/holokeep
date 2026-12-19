@@ -145,9 +145,11 @@ otherwise `tags/` would list a file once for every time it was saved. Tags that
 start with `mime:` don't move, since they describe the contents.
 
 ```
-hk note <path> [text…]             # say something of it, or print what's said
+hk note <path> <text>              # say something of it, in place of what was
+hk note <path> --rm                # or no longer
 hk note <path> --from <url>        # say where it's from
 hk attr ls <path>                  # everything said of it
+hk attr get <name> <path>          # one thing said of it, whole
 hk attr set <name> <path> <value>
 hk find <word>…                    # what's in the soup with every word in its
                                    # path, notes or tags

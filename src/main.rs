@@ -93,16 +93,17 @@ enum Command {
     /// Tag blocks, and find them by their tags
     #[command(subcommand)]
     Tag(TagCommand),
-    /// Say something of a file or folder, or print what's said of it. It's
-    /// said of its contents, so it's there under any name they have, and is
-    /// said again of what they become when the file's saved. `hk find`
-    /// finds it by its words. The same as its `xdg.comment` (`hk attr`),
-    /// which Dolphin shows as its comment
+    /// Say something of a file or folder. It's said of its contents, so it's
+    /// there under any name they have, and is said again of what they become
+    /// when the file's saved. `hk find` finds it by its words, and `hk attr
+    /// ls` and `hk fs stat` show it: it's the same as `hk attr set
+    /// xdg.comment`, which Dolphin shows as its comment
     Note {
         /// A path of the soup, or a CID
         what: Named,
-        /// The note, in place of any it has
-        text: Vec<String>,
+        /// The note, in place of any it has: one argument, so quoted
+        #[arg(required_unless_present_any = ["from", "rm"])]
+        text: Option<String>,
         /// Where it's from: a URL, or anything (its `xdg.origin.url`)
         #[arg(long, value_name = "SOURCE")]
         from: Option<String>,
@@ -1243,6 +1244,9 @@ enum AnchorCommand {
 enum AttrCommand {
     /// List what's said of something: each attribute, and what it says
     Ls { what: Named },
+    /// Print what an attribute says, whole, and nothing else: several, the
+    /// latest first, if machines have said different things
+    Get { name: String, what: Named },
     /// Say an attribute, in place of what it was, printing the claim
     Set { name: String, what: Named, value: String },
     /// Take an attribute away, printing the claim saying so
@@ -4224,7 +4228,7 @@ fn fs_log(dir: &Path, repo: &Catalog, path: &Path) -> anyhow::Result<()> {
 fn said_and_found(repo: Option<PathBuf>, command: Command) -> anyhow::Result<()> {
     match command {
         Command::Tag(command) => tag_here_or_there(repo, command),
-        Command::Note { what, text, from, rm } => note(repo, what, &text.join(" "), from, rm),
+        Command::Note { what, text, from, rm } => note(repo, what, text, from, rm),
         Command::Attr(command) => attr(repo, command),
         Command::Find { words } => find(repo, &words),
         _ => Ok(()),
@@ -4288,22 +4292,14 @@ fn repo_as_written(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
 }
 
 /// `hk note`: say something of what's named, or print what's said.
-fn note(repo: Option<PathBuf>, what: Named, text: &str, from: Option<String>, rm: bool) -> anyhow::Result<()> {
+fn note(repo: Option<PathBuf>, what: Named, text: Option<String>, from: Option<String>, rm: bool) -> anyhow::Result<()> {
     let mut repo = repo_as_written(repo)?;
     let what = said_of(&repo, what)?;
-    if text.is_empty() && from.is_none() && !rm {
-        for (_, attr) in repo.attrs_of(what.multihash())?.remove(Attr::NOTE).unwrap_or_default() {
-            if let Some(value) = attr.value() {
-                out!("{value}");
-            }
-        }
-        return Ok(());
-    }
     repo.batch(|repo| {
         if rm {
             repo.set_attr(&what, Attr::NOTE, None)?;
-        } else if !text.is_empty() {
-            repo.set_attr(&what, Attr::NOTE, Some(Value::Text(text.to_owned())))?;
+        } else if let Some(text) = text {
+            repo.set_attr(&what, Attr::NOTE, Some(Value::Text(text)))?;
         }
         if let Some(from) = from {
             repo.set_attr(&what, Attr::SOURCE, (!from.is_empty()).then_some(Value::Text(from)))?;
@@ -4323,6 +4319,14 @@ fn attr(repo: Option<PathBuf>, command: AttrCommand) -> anyhow::Result<()> {
                         out!("{name}\t{}", one_line(&value.to_string()));
                     }
                 }
+            }
+            return Ok(());
+        },
+        AttrCommand::Get { name, what } => {
+            let heads = repo.attrs_of(said_of(&repo, what)?.multihash())?.remove(&name).unwrap_or_default();
+            anyhow::ensure!(!heads.is_empty(), "nothing's said of it as {name}");
+            for value in heads.iter().filter_map(|(_, attr)| attr.value()) {
+                out!("{value}");
             }
             return Ok(());
         },

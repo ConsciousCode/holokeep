@@ -644,8 +644,8 @@ $hk refs [--back] <cid>             # a block's links, or what links to it
 $hk tag add <name> <cid>...         # tag blocks, with a Group claim
 $hk tag ls <cid>                    # a block's tags
 $hk tag find <name>                 # the blocks with a tag
-$hk note <path> [text] [--from <url>]  # say something of a file or folder, or print what's said
-$hk attr ls|set|rm ...              # anything else said of it, as extended attributes
+$hk note <path> <text> [--from <url>]  # say something of a file or folder
+$hk attr ls|get|set|rm ...          # what's said of it, and anything else to say, as extended attributes
 $hk find <word>...                  # what's in the soup, by names, notes and tags
 $hk keep add|rm <cid>...            # keep blocks and what they link to, or stop
 $hk anchor new                      # an empty identity to hang claims on

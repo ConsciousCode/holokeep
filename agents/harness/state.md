@@ -380,8 +380,8 @@ git and in the watch.
   the soup's `Downloads` is another.
 - **Attributes** (0.13.0, schema 26, 2026-12-18, [[said-of-contents-and-carried]]):
   `hk note`, `hk attr`, `hk find`, any `user.*` xattr through the mount; carried with
-  tags to what's saved over a file; tags can be given again; CID ends indexed. **The
-  user must run `hk-update` for it**: the schema's raised, so an older daemon is refused.
+  tags to what's saved over a file; tags can be given again; CID ends indexed. Ender's
+  repo is on schema 26 since 2026-12-18. `hk find` walks it all, with no index.
   Limits: what's renamed and edited in one commit loses them, and a file not yet
   committed can't take one (ENOTSUP), so `cp -a` loses xattrs. **Next, agreed**: mtimes
   at import as `hk.mtime` attrs, and 1970 in place of the mount's start where none's

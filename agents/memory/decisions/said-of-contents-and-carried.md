@@ -31,6 +31,17 @@ which pays as it's written, not with another way to find it.
 - A tag's old version gives it up unless it's still somewhere, or `tags/`
   would list a file once a save. A note's doesn't, as history.
 
+- One claim for each attribute, where the README had planned a map of them in
+  each (`attrs Map`). It's the user's "dictionaries of properties updated by
+  sets and only updated shallow" (2026-12-10) all the same: saying one leaves
+  the rest. Each has its own `prev`, so two machines saying *different*
+  attributes at once never conflict; saying the same one, both stand, latest
+  first, till it's said again after both. Nothing yet points out that they differ.
+- `hk note` only says, its text one argument, and `hk attr ls|get` read (0.13.1).
+  The user: an alias helps "because `xdg.comment` and `xdg.origin.url` aren't
+  obvious". `--rm` stays on it for the same reason.
+- `hk find` has no index (3 to 7 s on ender): "probably fine for now".
+
 **Decided, not built.**
 
 - The mtime as an `attr` at import, always: "it's easier to remove mtime
