@@ -261,3 +261,5 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - The README split: 24,500 words to about 2,300, the rest moved to `docs/design.md`,
   `docs/roadmap.md` and `docs/commands.md`, checked line by line by script. Trying its quick
   start found that `hk tag add` of a file saved within the last second says "not there".
+- `docs/design.md` rewritten as reasons only, 14,300 words to about 2,900: each mechanism in it was
+  already in the wiki, and some of it had never been built or no longer held.
