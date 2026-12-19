@@ -251,3 +251,5 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   [[derive-is-of-what-it-was]]). Left: saying `derive` without being asked.
 - A hook, `.claude/hooks/recall.py`, brings up notes related to the user's message, only
   those that stand out from the rest: 41% right on the trial's messages ([[recall-is-pushed]]).
+- 0.15.1: `hk derive run <command>`, by the user's rule that only what read one file is signed
+  ([[a-derive-is-signed-of-one-file-read]]). Left: `hk shell` here, watching each command.

@@ -22,5 +22,5 @@ a *view*, "so we can go ahead with derive" for the link between two files.
 - **It keeps nothing.** Its sources are in a table of their own
   (`derive_from`), outside the views that say what refers to a block.
 - **It runs nothing**: it isn't a build system.
-- Nothing says it unasked yet. `unzip`, `pandoc` and the like would have to be
-  noticed or wrapped.
+- Nothing says it unasked. A command run by `hk derive run` does, by
+  [[a-derive-is-signed-of-one-file-read]].

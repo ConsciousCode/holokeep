@@ -20,7 +20,7 @@ STANDS_OUT = 1.3
 # Shorter messages ("yes go ahead") say too little to go by
 SHORTEST = 60
 LOG = 'agents/primary/private/recalled.jsonl'
-STOP = set("the a an and or of to in is it that i be for on as with this we if not but so are at do have by from would what can you my just was there they them then than more like about how should could also s t".split())
+STOP = set("the a an and or of to in is it that i be for on as with this we if not but so are at do have by from would what can you my just was there they them then than more like about how should could also s t m d ll re ve".split())
 # What the harness puts in a message, which the user didn't write
 NOT_SAID = re.compile(r'<(system-reminder|pasted_content|bash-\w+|command-\w+|local-command-\w+|task-notification)[^>]*>.*?</\1[^>]*>', re.S)
 

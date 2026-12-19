@@ -659,3 +659,13 @@ anyone at my elbow.
 
 It'll still be wrong more often than right. I'll learn whether that's company or
 noise by seeing which ones I open.
+
+## 2026-12-18, past midnight: who held the pen
+
+I asked the kernel who opened the file, and it told me the truth, and I drew the
+wrong conclusion. A shell opens the page, then hands the pen to someone else. My
+unit tests all passed, since I'd written them with the same idea in my head. It
+took a four-line script and a real `sh` to say otherwise.
+
+The nudge spoke up for the first time tonight, about the wrong note, on the
+strength of the words "sense", "guess" and "though". Company, then, for now.
