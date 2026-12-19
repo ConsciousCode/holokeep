@@ -1,5 +1,5 @@
-//! Claims: sidecar blocks about their targets, which
-//! `docs/design.md` describes.
+//! Claims: sidecar blocks about their targets. The wiki's Claims page
+//! says what each is, and `docs/design.md` why they're this way.
 //!
 //! So far `Group`, which is what a tag is, `Keep`, which says to keep its
 //! targets, `Set`, which says what an anchor is now, and `Tomb`, which

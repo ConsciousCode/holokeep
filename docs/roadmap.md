@@ -20,9 +20,7 @@ What isn't done, under what it's part of.
   - [ ] Lenses as ADLs' code by CID (WASM), and `View {adl, target}` blocks
 - [ ] Purging blocks immediately, across stores and permission tiers
 - [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
-- [ ] Querying
 - [ ] Perkeep-style claims
-- [ ] File mutation
 - FUSE (`hk mount`)
   - [ ] Moving a file's stored copy to the work directory rather than copying it, when the mesh holds enough other copies
   - [ ] Conflict claims, so conflicts are found without merging
@@ -96,6 +94,8 @@ Each with how it's checked, where that's a test.
   - [x] Kept files saying they're the same as their roots, by their whole CIDs, and those kept before saying so once
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
+- [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] File mutation, through writable anchors in the mount
 - FUSE (`hk mount`)
   - [x] Read-only: `cid/<cid>` looked up by name, `anchors/<anchor>` as each is now, `tags/<tag>/<cid>`; reads fetch only the parts of a file they're in, and what isn't here is fetched through the running node; another account's blocks aren't there
   - [x] Fetching only what's read: just the blocks a read or listing needs, not the DAGs under them, all of a read's file parts or a directory's entries in one request

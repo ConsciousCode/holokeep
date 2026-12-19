@@ -1,5 +1,5 @@
 //! The private mesh: the nodes of a repository, linked by libp2p. See
-//! `docs/design.md`, "Replication and transport"; this is its private tier.
+//! the wiki's Mesh page; `docs/design.md` says why it's this way.
 
 // A node runs on one thread, with the catalog's database, which isn't
 // `Send`; so are the futures which use them
