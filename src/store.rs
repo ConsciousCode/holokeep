@@ -3106,8 +3106,8 @@ impl Catalog {
             // IPLD link or a mount point, and so are the claims about it,
             // its sets among them
             let links = crate::links::links(block.cid().codec(), block.data()).unwrap_or_default();
-            let mounted = mount_point(block.cid().codec(), block.data());
-            for link in links.iter().chain(mounted.as_ref()) {
+            let followed = followed(block.cid().codec(), block.data());
+            for link in links.iter().chain(followed.as_ref()) {
                 let child = owned(link.multihash())?;
                 children.insert(child.to_bytes(), child);
                 if crate::claim::is_anchor(link) {
@@ -4928,8 +4928,8 @@ impl Catalog {
             if new_cid && self.named(&placed)?.refs().is_none() {
                 self.index_links(id, block.cid().codec(), block.data())?;
             }
-            if new_cid && let Some(anchor) = mount_point(block.cid().codec(), block.data()) {
-                self.index_mount_point(id, &anchor)?;
+            if new_cid && let Some(to) = followed(block.cid().codec(), block.data()) {
+                self.index_followed(id, &to)?;
             }
             // What's under it is public if it is
             if new_cid && let Some(claims) = &self.claims {
@@ -5006,32 +5006,32 @@ impl Catalog {
         Ok(())
     }
 
-    /// Note a mount point's link to the anchor it mounts, as a link: what
-    /// keeps a directory keeps what it mounts.
-    fn index_mount_point(&self, id: Id, anchor: &Link) -> Result<()> {
+    /// Note a mount point's link to the anchor it mounts, or a view's to
+    /// what it's of, as a link: what keeps a directory keeps those.
+    fn index_followed(&self, id: Id, to: &Link) -> Result<()> {
         self.db.conn()
             .prepare_cached("INSERT OR IGNORE INTO refs (source, target) VALUES (?1, ?2)")?
-            .execute(params![id, self.db.intern(anchor.multihash())?])?;
+            .execute(params![id, self.db.intern(to.multihash())?])?;
         if let Some(claims) = &self.claims {
-            claims.note_view(anchor)?;
+            claims.note_view(to)?;
         }
         Ok(())
     }
 
-    /// Note every mount point the UnixFS store holds, as a link to the
-    /// anchor it mounts. Returns how many there are.
+    /// Note every mount point and linked view the UnixFS store holds, as a
+    /// link to what it's followed to. Returns how many there are.
     fn index_mount_points(&self) -> Result<usize> {
         let found: Vec<(Id, Vec<u8>)> = self.db.conn()
             .prepare(&format!(
-                "SELECT block, data FROM unixfs_nodes WHERE type = {} AND substr(data, 1, 9) = CAST('/anchors/' AS BLOB)",
+                "SELECT block, data FROM unixfs_nodes WHERE type = {} AND (substr(data, 1, 9) = CAST('/anchors/' AS BLOB) OR substr(data, 1, 5) = CAST('/cid/' AS BLOB))",
                 u64::from(crate::unixfs::DataType::Symlink)
             ))?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut count = 0usize;
         for (id, target) in found {
-            if let Some(anchor) = crate::claim::anchor_target(&target) {
-                self.index_mount_point(id, &anchor)?;
+            if let Some(to) = symlink_followed(&target) {
+                self.index_followed(id, &to)?;
                 count = count.saturating_add(1);
             }
         }
@@ -5338,9 +5338,15 @@ impl<T: BlockStore + ?Sized> BlockStore for Rc<T> {
     }
 }
 
-/// The anchor a block mounts, if it's a mount point: a UnixFS symlink to
-/// `/anchors/<anchor>`.
-pub fn mount_point(codec: u64, data: &[u8]) -> Option<Link> {
+/// What a UnixFS symlink's followed to, if it's one that is: the anchor a
+/// mount point mounts (`/anchors/<anchor>`), or what a view is of (see
+/// `view::linked`).
+fn symlink_followed(target: &[u8]) -> Option<Link> {
+    crate::claim::anchor_target(target).or_else(|| crate::view::linked(target).map(|(of, _)| of))
+}
+
+/// What a block's followed to, if it's a mount point or a linked view.
+pub fn followed(codec: u64, data: &[u8]) -> Option<Link> {
     if codec != crate::cid::DAG_PB_CODEC {
         return None;
     }
@@ -5349,7 +5355,7 @@ pub fn mount_point(codec: u64, data: &[u8]) -> Option<Link> {
     if unixfs.data_type != crate::unixfs::DataType::Symlink {
         return None;
     }
-    crate::claim::anchor_target(unixfs.data.as_deref()?)
+    symlink_followed(unixfs.data.as_deref()?)
 }
 
 fn io_error(e: Error) -> io::Error {

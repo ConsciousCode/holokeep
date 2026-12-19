@@ -3,6 +3,7 @@
 use crate::cid::{DAG_CBOR_CODEC, DAG_JSON_CODEC, DAG_PB_CODEC, GIT_RAW_CODEC, RAW_CODEC};
 use crate::model::{Ipld, Link};
 use crate::pb::PbNode;
+use crate::unixfs::{DataBuf, DataType};
 use crate::{dagcbor, dagjson};
 
 /// The CIDv1 codec of `libp2p-key`, which links to nothing.
@@ -18,6 +19,10 @@ pub enum Error {
 }
 
 /// Every link in a block, in order.
+///
+/// A UnixFS symlink that's a view of some contents (see `view::linked`)
+/// links to them, though only its target says so: whatever keeps, copies or
+/// fetches it does what it's of.
 pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
     fn walk(value: Ipld, out: &mut Vec<Link>) {
         match value {
@@ -32,7 +37,11 @@ pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
     match codec {
         RAW_CODEC | LIBP2P_KEY_CODEC => {},
         DAG_PB_CODEC => {
-            for link in PbNode::decode(data).map_err(|e| invalid(&e))?.links {
+            let node = PbNode::decode(data).map_err(|e| invalid(&e))?;
+            if node.links.is_empty() {
+                out.extend(node.data.and_then(view_of).filter(|of| !crate::claim::is_anchor(of)));
+            }
+            for link in node.links {
                 out.push(link.cid().map_err(|e| invalid(&format!("{e:?}")))?);
             }
         },
@@ -44,9 +53,32 @@ pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
     Ok(out)
 }
 
+/// What a symlink's a view of, if some UnixFS data is one: contents, or an
+/// anchor.
+pub fn view_of(unixfs: &[u8]) -> Option<Link> {
+    let data = DataBuf::decode(unixfs).ok().filter(|data| data.data_type == DataType::Symlink)?;
+    crate::view::linked(data.data.as_deref()?).map(|(of, _)| of)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_of_contents_links_to_them_and_no_other_symlink_to_anything() {
+        let of = crate::claim::tag("some contents").expect("cid");
+        let links_of = |target: String| {
+            let mut catalog = crate::store::Catalog::standard(crate::store::Db::memory().expect("db")).expect("catalog");
+            let made = crate::dag::symlink_node(target.as_bytes(), &mut catalog).expect("symlink");
+            let block = catalog.get_block(&made.cid.into()).expect("get").expect("made");
+            links(DAG_PB_CODEC, block.data()).expect("links")
+        };
+        assert_eq!(links_of(format!("/cid/{of}@zip")), [of.clone()]);
+        assert_eq!(links_of(format!("/cid/{of}@later")), [of.clone()], "a view this build hasn't");
+        for other in [format!("/cid/{of}"), format!("/cid/{of}@zip/in"), format!("cid/{of}@zip"), format!("/anchors/{of}@zip"), "/cid/x@zip".to_owned(), format!("/cid/{of}@")] {
+            assert!(links_of(other.clone()).is_empty(), "{other}");
+        }
+    }
 
     #[test]
     fn follows_links_in_known_codecs_only() {

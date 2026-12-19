@@ -336,6 +336,12 @@ with zipfile.ZipFile(sys.stdout.buffer, "w") as z:
     wait_for "two to open one's zip" sh_on two 'tail -c 11 /soup/wiki/some.docx@zip/dir/packed | grep -qx "packed end"'
     sh_on two '[ "$(readlink /soup/wiki/some.docx@/zip)" = ../some.docx@zip ] && [ "$(wc -c < /soup/wiki/some.docx@/zip/as-is)" = 3000000 ]' || fail "two wasn't led to the zip's view"
     sh_on two '! test -e /soup/wiki/other.md@zip' || fail "what's no zip was opened as one"
+    # A view linked on one is read on two, with the zip itself gone from both
+    sh_on one 'hk view zip /soup/wiki/some.docx /soup/wiki/opened && rm /soup/wiki/some.docx' >/dev/null || fail "one couldn't link a view"
+    wait_for "two to see the zip go" sh_on two '! test -e /soup/wiki/some.docx'
+    wait_for "two to read the view one linked" sh_on two '[ "$(ls /soup/wiki/opened)" = "$(printf "as-is\ndir")" ] && tail -c 11 /soup/wiki/opened/dir/packed | grep -qx "packed end"'
+    sh_on two 'rmdir /soup/wiki/opened' || fail "two couldn't remove the view"
+    wait_for "one to see the view go" sh_on one '! test -e /soup/wiki/opened'
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'

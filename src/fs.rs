@@ -20,10 +20,11 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::cid::{BaseCid as _, CidRef as _};
-use crate::export::{self, Kind};
+use crate::export::{self, Fetch as _, Kind};
 use crate::model::Link;
 use crate::store::overlay::Marks;
 use crate::store::{BlockIndex as _, Catalog, Error, Result};
+use crate::view::{Inside, Lens, Node};
 
 fn user(what: impl Into<String>) -> Error {
     Error::User(what.into())
@@ -129,6 +130,15 @@ pub fn mount_point(catalog: &Catalog, cid: &Link) -> Result<Option<Link>> {
         .and_then(|rest| std::str::from_utf8(rest).ok())
         .and_then(|rest| rest.parse::<Link>().ok())
         .filter(crate::claim::is_anchor))
+}
+
+/// What a block's a view of, and the view's name, if it's a symlink that's
+/// one (see `view::linked`).
+pub fn view_at(catalog: &Catalog, cid: &Link) -> Result<Option<(Link, String)>> {
+    let Kind::Symlink(target) = export::stat(catalog, cid)? else {
+        return Ok(None);
+    };
+    Ok(crate::view::linked(&target).map(|(of, view)| (of, String::from_utf8_lossy(view).into_owned())))
 }
 
 /// What's at a path of the soup, which needn't be of an anchor: one
@@ -495,6 +505,52 @@ pub fn promote(catalog: &mut Catalog, located: &Located) -> Result<Link> {
     let marks = Marks::from([(located.rel.clone(), Some((link.cid.into(), link.tsize)))]);
     edit(catalog, BTreeMap::from([(located.anchor.to_bytes(), (located.anchor.clone(), marks))]))?;
     Ok(anchor)
+}
+
+/// Link a view of the file at a path, at another where there's nothing.
+///
+/// It's a symlink the mount shows as the view itself: of the file's
+/// contents, which it keeps, or if the file's an anchor, of whatever that
+/// is. Returns what it's of.
+pub fn link_view(catalog: &mut Catalog, inside: Inside, file: &Path, name: &Path) -> Result<Link> {
+    let found = find(catalog, file)?;
+    let at = found.at.ok_or_else(|| user(format!("{}: nothing yet", file.display())))?;
+    let anchor = match mount_point(catalog, &at)? {
+        Some(mounted) => Some(mounted),
+        None => found.anchor.filter(|_| found.rel.as_os_str().is_empty()),
+    };
+    let block = match &anchor {
+        Some(anchor) => catalog.anchor_value(anchor)?.ok_or_else(|| user(format!("{}: nothing yet", file.display())))?,
+        None => at,
+    };
+    let bytes = match Lens::Unixfs.read(&*catalog, &block).map_err(|e| user(format!("{}: {e}", file.display())))? {
+        Node::Bytes(bytes) => bytes,
+        Node::Map(_) | Node::Value(_) => return Err(user(format!("{}: not a file", file.display()))),
+    };
+    if !inside.opens(&*bytes).map_err(|e| user(format!("{}: {e}", file.display())))? {
+        return Err(user(format!("{}: not something {} can open", file.display(), inside.name())));
+    }
+    drop(bytes);
+
+    let (Some(parent), Some(entry)) = (name.parent(), name.file_name()) else {
+        return Err(user(format!("{}: not a name to link it at", name.display())));
+    };
+    let dir = locate(catalog, parent)?;
+    let mounted = dir.at.as_ref().map(|at| mount_point(catalog, at)).transpose()?.flatten();
+    let (within, rel, value) = match mounted {
+        Some(mounted) => (mounted.clone(), PathBuf::new(), catalog.anchor_value(&mounted)?),
+        None => (dir.anchor, dir.rel, dir.at),
+    };
+    if let Some(value) = value
+        && catalog.entry(&value, entry.as_bytes()).map_err(|e| user(format!("{}: {e}", parent.display())))?.is_some()
+    {
+        return Err(user(format!("{}: there already", name.display())));
+    }
+    let of = anchor.unwrap_or(block);
+    let link = crate::dag::symlink_node(crate::view::target(&of, inside).as_bytes(), catalog)?;
+    let marks = Marks::from([(rel.join(entry), Some((link.cid.into(), link.tsize)))]);
+    edit(catalog, BTreeMap::from([(within.to_bytes(), (within, marks))]))?;
+    Ok(of)
 }
 
 #[cfg(test)]

@@ -228,6 +228,13 @@ impl Inside {
         }
     }
 
+    /// Whether it can open some bytes.
+    pub fn opens(self, src: &dyn Bytes) -> io::Result<bool> {
+        match self {
+            Self::Zip => Ok(zip::Archive::open(src)?.is_some()),
+        }
+    }
+
     /// What files it reads begin with, any of these. It's only what it's
     /// suggested for: asked for by name, it tries whatever it's given.
     pub const fn begins(self) -> &'static [&'static [u8]] {
@@ -242,6 +249,33 @@ impl Inside {
         let start = src.read_at(0, most)?;
         Ok(Self::ALL.into_iter().filter(|inside| inside.begins().iter().any(|begins| start.starts_with(begins))).collect())
     }
+}
+
+/// What a symlink that's a view of something is of, and the view's name:
+/// `/cid/<cid>@<view>`, of those contents, or `/anchors/<anchor>@<view>`,
+/// of whatever the anchor is.
+///
+/// The name's whatever it says, known here or not, as what it's of is kept
+/// and copied by machines whose `hk` is older than the view.
+pub fn linked(target: &[u8]) -> Option<(Link, &[u8])> {
+    let (named, anchor) = match target.strip_prefix(b"/cid/") {
+        Some(named) => (named, false),
+        None => (target.strip_prefix(b"/anchors/")?, true),
+    };
+    let at = named.iter().position(|&byte| byte == b'@')?;
+    let (of, view) = named.split_at_checked(at)?;
+    let view = view.strip_prefix(b"@")?;
+    if view.is_empty() || view.contains(&b'/') || view.contains(&b'@') {
+        return None;
+    }
+    let of: Link = std::str::from_utf8(of).ok()?.parse().ok()?;
+    (crate::claim::is_anchor(&of) == anchor).then_some((of, view))
+}
+
+/// The target of a symlink that's a view of something, as `linked` reads.
+pub fn target(of: &Link, inside: Inside) -> String {
+    let top = if crate::claim::is_anchor(of) { "anchors" } else { "cid" };
+    format!("/{top}/{of}@{}", inside.name())
 }
 
 #[cfg(test)]

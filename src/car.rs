@@ -270,7 +270,7 @@ fn keys_of(blocks: &[Link]) -> io::Result<Vec<Multihash>> {
 /// any CAR reader can read this, and what comes before them is what `export`
 /// writes. So far as a reader can tell they're blocks nothing links to.
 ///
-/// An anchor reached, by a link or a mount point, is followed to what it is
+/// An anchor reached, by a link, a mount point or a view of it, is followed to what it is
 /// now, or if `history`, to all it's been, what's no longer here of that being
 /// counted and passed over. Otherwise its older sets say what it was, with
 /// nothing there, as with any block that isn't here.
@@ -326,7 +326,7 @@ pub fn export_with_claims(catalog: &crate::store::Catalog, root: &Link, with: Wi
             stack.extend(heads.into_iter().rev().map(|(_, value, _)| (value, needed)));
         }
         let mut links = crate::links::links(cid.codec(), &data).map_err(|e| invalid(format!("{cid}: {e}")))?;
-        links.extend(crate::store::mount_point(cid.codec(), &data));
+        links.extend(crate::store::followed(cid.codec(), &data));
         stack.extend(links.into_iter().rev().map(|link| (link, needed)));
         blocks.push(cid);
     }

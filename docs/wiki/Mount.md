@@ -264,6 +264,37 @@ $ ls outer.zip@zip/inner.zip@zip/       # a zip in a zip
 
 What the `zip` view shows is in [[Views#Zips]].
 
+### Linking a view: `hk view`
+
+`hk view zip photos.zip photos` (since 0.15.6) makes `photos/` the same directory as
+`photos.zip@zip/`, under a name of its own, which is listed like any other.
+
+- **It's of the file's contents, not its name.** It keeps them, so `photos.zip` can be
+  changed, moved or deleted, and `photos/` stays as it was. On other machines in the
+  mesh, the contents are copied along with the folder that has the link.
+- **If the file is an anchor, the view follows it**: `photos/` is whatever the anchor is
+  now. If that stops being a zip, opening `photos/` fails with "Not a directory".
+- `rmdir photos` or `hk fs rm photos` removes the link, whatever is in it. `rm -r` fails,
+  as it tries to delete each file inside first, and those are read-only.
+- The file and the new name are both paths in the soup. The file can't be inside another
+  view yet (`outer.zip@zip/inner.zip`).
+
+It's stored as a UnixFS symlink with one of two targets, which the mount shows as the
+view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor:
+
+| Target | What it shows |
+|---|---|
+| `/cid/<cid>@zip` | those contents, always |
+| `/anchors/<anchor>@zip` | whatever the anchor is now |
+
+- The name after `@` is looked up by each machine's own `hk`. One that doesn't have that
+  view shows a plain symlink, and still keeps and copies what it's of.
+- Anywhere but in the mount it's an ordinary symlink: `hk get` writes it out as one, which
+  leads nowhere, and Kubo doesn't know to fetch what it's of. A folder published as a
+  [[Capabilities|capability]] has the symlink, without the file.
+- An ordinary symlink works too, and follows the file's name instead:
+  `ln -s photos.zip@zip photos`.
+
 ## Extended attributes and tags
 
 Each path has extended attributes, which `getfattr -d <path>` lists (since 0.8.25):

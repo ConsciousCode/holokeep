@@ -21,7 +21,7 @@ use crate::model::Link;
 use crate::store::overlay::{CHUNK, Partial};
 use crate::store::{Catalog, Mount};
 
-use super::{At, Inode, Inodes, Soup, errno, store_errno, to_anchor};
+use super::{At, Inode, Inodes, Soup, errno, in_soup, store_errno, to_anchor};
 
 /// How long an anchor's left quiet, nothing of it open to write, before
 /// what's been written is committed: long enough for an editor's save,
@@ -1873,14 +1873,15 @@ impl Soup {
         Ok(())
     }
 
-    /// Remove an empty directory, or a mount point, whatever's in it: the
-    /// link goes, and the anchor is as it was, as an unmount.
+    /// Remove an empty directory, or a mount point or a linked view,
+    /// whatever's in it: the link goes, and what it's to is as it was, as
+    /// an unmount.
     pub fn rmdir(&self, parent: u64, name: &OsStr) -> Result<(), Errno> {
         let (anchor, rel) = self.overlay_of(parent)?;
         let rel = rel.join(name);
         let catalog = self.catalog()?;
         match self.kind_kept(&catalog, &Inode::Path(anchor.clone(), rel.clone(), None))? {
-            Kind::Symlink(target) if to_anchor(&target) => {
+            Kind::Symlink(target) if in_soup(&target) => {
                 drop(catalog);
                 return self.unlink(parent, name);
             },
@@ -2095,11 +2096,11 @@ impl Soup {
         Ok(None)
     }
 
-    /// Whether a path of an anchor is a mount point. One is never taken as
+    /// Whether a path of an anchor is a mount point or a linked view. One is never taken as
     /// an empty directory to rename over, so no anchor's link is lost to
     /// a rename.
     fn mount_point_at(&self, catalog: &Catalog, anchor: &Link, rel: &Path) -> Result<bool, Errno> {
-        Ok(matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None))?, Kind::Symlink(target) if to_anchor(&target)))
+        Ok(matches!(self.kind_kept(catalog, &Inode::Path(anchor.clone(), rel.to_path_buf(), None))?, Kind::Symlink(target) if in_soup(&target)))
     }
 
     /// Where a loose file of `anchors/` is kept.

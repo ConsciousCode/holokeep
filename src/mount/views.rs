@@ -9,6 +9,9 @@
 //! name, as `name@@` is; and an `@` with no view's name after it is only a
 //! letter, so `first.last@gmail.com` is never anything else.
 //!
+//! A view linked by `hk view` is a symlink this shows as the view itself, as
+//! it shows a mount point as its anchor.
+//!
 //! What a file in a view is, is worked out of its block and the views gone
 //! through to it, so a zip in a zip is `a.zip@zip/b.zip@zip/`. Nothing
 //! that's read this way is kept in the soup.
@@ -21,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use fuser::{Errno, FileAttr, FileType};
 
-use super::{Cached, Entry, Inode, Soup, errno};
+use super::{Cached, Entry, Inode, Soup, Via, errno};
 use crate::cid::{BaseCid as _, CidRef as _};
 use crate::export::Kind;
 use crate::model::Link;
@@ -198,6 +201,28 @@ impl Soup {
         self.attr(ino)
     }
 
+    /// What a symlink in `dir` is, if it's a view linked by `hk view`, of
+    /// contents or of what an anchor is now: none if the view's not known
+    /// here, or what it's of isn't here to be had. What it's of isn't
+    /// opened till something's looked up in it.
+    pub(super) fn view_linked(&self, catalog: &Catalog, dir: u64, target: &[u8], via: Via) -> Result<Option<Inode>, Errno> {
+        let Some((of, inside)) = crate::view::linked(target).and_then(|(of, view)| Some((of, Inside::named(view)?))) else {
+            return Ok(None);
+        };
+        let block = if crate::claim::is_anchor(&of) {
+            Self::anchor_root(catalog, &self.as_seen_in(catalog, dir, of)?)?
+        } else {
+            Some(of)
+        };
+        let Some(block) = block else {
+            return Ok(None);
+        };
+        if !self.reachable(catalog, &block)? {
+            return Ok(None);
+        }
+        Ok(Some(Inode::View(Source { block, steps: Vec::new() }, inside, Vec::new(), via)))
+    }
+
     /// The file a name in a directory is, if it's a block yet or is in a
     /// view itself.
     fn source_named(&self, dir: u64, name: &OsStr) -> Result<Source, Errno> {
@@ -270,6 +295,11 @@ impl Soup {
 
     /// What's at a path in a view of a source.
     pub(super) fn view_kind(&self, catalog: &Catalog, (source, inside): (&Source, Inside), path: &[u8]) -> Result<Kind, Errno> {
+        // A directory, whatever's in it: not read to say so, as a linked
+        // view is listed beside files nobody's opened
+        if path.is_empty() {
+            return Ok(Kind::Directory(Meta::default()));
+        }
         let archive = self.archive(catalog, source)?.ok_or(Errno::ENOENT)?;
         Ok(match kind_of(&archive.at(path).ok_or(Errno::ENOENT)?) {
             (FileType::Directory, _, meta) => Kind::Directory(meta),
@@ -300,7 +330,8 @@ impl Soup {
         let catalog = self.catalog()?;
         match inode {
             Inode::View(source, inside, path, via) => {
-                let archive = self.archive(&catalog, &source)?.ok_or(Errno::ENOENT)?;
+                // One linked may be of an anchor that's no longer such a file
+                let archive = self.archive(&catalog, &source)?.ok_or(Errno::ENOTDIR)?;
                 let mut inodes = self.inodes();
                 Ok(archive.list(&path).into_iter().map(|(name, found)| {
                     let path = if path.is_empty() { name.to_vec() } else { [path.as_slice(), b"/", name].concat() };

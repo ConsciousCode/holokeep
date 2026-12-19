@@ -226,14 +226,14 @@ impl Inodes {
     /// another, as the kernel takes a renamed mount point to be.
     fn via_moved(&mut self, from: &(u64, Vec<u8>), to: &(u64, Vec<u8>)) {
         for (index, inode) in self.all.iter_mut().enumerate() {
-            let (Inode::Path(_, _, via) | Inode::Node(_, via)) = &*inode else {
+            let (Inode::Path(_, _, via) | Inode::Node(_, via) | Inode::View(_, _, _, via)) = &*inode else {
                 continue;
             };
             if via.as_ref() != Some(from) {
                 continue;
             }
             let mut moved = inode.clone();
-            if let Inode::Path(_, _, via) | Inode::Node(_, via) = &mut moved {
+            if let Inode::Path(_, _, via) | Inode::Node(_, via) | Inode::View(_, _, _, via) = &mut moved {
                 *via = Some(to.clone());
             }
             self.by_key.remove(&Self::key(inode));
@@ -491,6 +491,12 @@ fn to_anchor(target: &[u8]) -> bool {
     std::str::from_utf8(name).ok().and_then(|name| name.parse::<Link>().ok()).is_some_and(|cid| crate::claim::is_anchor(&cid))
 }
 
+/// Whether a symlink's target is somewhere in the soup: to an anchor, or a
+/// view of something (see `view::linked`).
+fn in_soup(target: &[u8]) -> bool {
+    to_anchor(target) || crate::view::linked(target).is_some()
+}
+
 /// Where a path of an anchor is in its work directory, under `work`.
 fn work_path(work: &Path, anchor: &Link, rel: &Path) -> PathBuf {
     let dir = work.join(anchor.to_string());
@@ -643,11 +649,11 @@ impl Soup {
         catalog.root_anchor().map_err(store_errno)
     }
 
-    /// A symlink's target as it's shown: one to `/anchors/<anchor>` is to
-    /// it where the soup's mounted.
+    /// A symlink's target as it's shown: one to `/anchors/<anchor>`, or a
+    /// view's, is to it where the soup's mounted.
     fn shown(&self, target: Vec<u8>) -> Vec<u8> {
         match &self.dir {
-            Some(dir) if to_anchor(&target) => [dir.as_os_str().as_bytes(), &target].concat(),
+            Some(dir) if in_soup(&target) => [dir.as_os_str().as_bytes(), &target].concat(),
             _ => target,
         }
     }
@@ -660,7 +666,7 @@ impl Soup {
             return Ok(target.to_path_buf());
         };
         let kept = Path::new("/").join(rest);
-        if to_anchor(kept.as_os_str().as_bytes()) {
+        if in_soup(kept.as_os_str().as_bytes()) {
             return Ok(kept);
         }
         let mut names = rest.components();
@@ -781,7 +787,8 @@ impl Soup {
                     let kind = self.kind(catalog, &mounted)?;
                     Ok((mounted, kind))
                 },
-                None => Ok((inode, Kind::Symlink(self.shown(target)))),
+                None => Ok(self.view_linked(catalog, dir, &target, Some((dir, name.to_vec())))?
+                    .map_or_else(|| (inode, Kind::Symlink(self.shown(target))), |view| (view, Kind::Directory(Meta::default())))),
             },
             Kind::Directory(_) => Ok((
                 match inode {
@@ -794,23 +801,27 @@ impl Soup {
         }
     }
 
-    /// What a link in `dir` mounts, if it's to an anchor itself (not into
-    /// one), which is nothing yet or something here, and isn't above
-    /// `dir`.
-    ///
-    /// Within another user's view of an anchor, a link to an anchor is to
-    /// their view of it, as they see it, not this user's own.
-    fn mount_point(&self, catalog: &Catalog, dir: u64, target: &[u8], via: Via) -> Result<Option<Inode>, Errno> {
-        let Some(mut anchor) = crate::claim::anchor_target(target) else {
-            return Ok(None);
-        };
+    /// The anchor a link in `dir` is to: within another user's view of an
+    /// anchor, their view of it, as they see it, not this user's own.
+    fn as_seen_in(&self, catalog: &Catalog, dir: u64, anchor: Link) -> Result<Link, Errno> {
         if let Inode::Path(within, ..) = self.inode(dir)?
             && let Some((_, owner)) = crate::claim::viewed(&within)
             && catalog.user().map_err(store_errno)?.as_ref() != Some(&owner)
             && let Some(theirs) = crate::claim::view(&anchor, &owner)
         {
-            anchor = theirs;
+            return Ok(theirs);
         }
+        Ok(anchor)
+    }
+
+    /// What a link in `dir` mounts, if it's to an anchor itself (not into
+    /// one), which is nothing yet or something here, and isn't above
+    /// `dir`.
+    fn mount_point(&self, catalog: &Catalog, dir: u64, target: &[u8], via: Via) -> Result<Option<Inode>, Errno> {
+        let Some(anchor) = crate::claim::anchor_target(target) else {
+            return Ok(None);
+        };
+        let anchor = self.as_seen_in(catalog, dir, anchor)?;
         if let Some(service) = self.served.route(catalog, &anchor)? {
             if self.above(catalog, dir)?.contains(&anchor) {
                 return Ok(None);
@@ -4470,6 +4481,85 @@ mod tests {
         // One replaced is opened as it is now
         save(&soup, &anchor, "report.docx", &zip(&[("other", b"", 0, 0)]));
         assert_eq!(names(&soup, &format!("{top}/report.docx@zip")), ["other"]);
+    }
+
+    /// A view linked by `hk view` is a directory of its own, of the contents
+    /// the file had, which it keeps, so it's the same once the file's gone;
+    /// or of a file anchor, of whatever that is. It's listed without what
+    /// it's of being opened, and goes and moves as a mount point does.
+    #[test]
+    fn a_linked_view_is_the_file_opened_up_with_the_file_gone() {
+        use crate::store::RefIndex as _;
+        use crate::view::{Inside, zip::tests::zip};
+        let scratch = Scratch::new("mount-view-links");
+        let (soup, anchor, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        let top = format!("anchors/{anchor}");
+        let path = |name: &str| format!("{top}/{name}");
+        let link = |file: &str, name: &str| {
+            let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+            crate::fs::link_view(&mut catalog, Inside::Zip, Path::new(&path(file)), Path::new(&path(name)))
+        };
+        save(&soup, &anchor, "photos.zip", &zip(&[("2019/cat", b"a cat", 8, 0o100_644)]));
+        let of = link("photos.zip", "dir/photos").expect("link");
+        assert!(link("photos.zip", "dir/photos").is_err(), "there already");
+        assert!(link("a", "not").is_err(), "no zip");
+        assert!(link("dir", "not").is_err(), "no file");
+        assert!(link("photos.zip", "never/not").is_err(), "in no directory");
+        assert!(link("photos.zip", "a/not").is_err(), "in a file");
+        let at = |name: &str| ino(&soup, &path(name)).map(|attr| attr.ino.0);
+        let dir = at("dir").expect("dir");
+        let listed = || soup.list(dir).expect("list").into_iter().find(|(name, ..)| name == b"photos").map(|(_, ino, kind)| (ino, kind));
+        assert_eq!(listed(), Some((at("dir/photos").expect("photos"), FileType::Directory)));
+        assert_eq!(read(&soup, &path("dir/photos/2019/cat")), b"a cat");
+        let photos = at("dir/photos").expect("photos");
+        assert_eq!(soup.inodes().parent(photos), dir);
+
+        // What it's of is where the link is, and held by it
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        soup.unlink(at("").expect("top"), OsStr::new("photos.zip")).expect("unlink");
+        soup.commit();
+        let symlink = crate::fs::find(&catalog, Path::new(&path("dir/photos"))).expect("find").at.expect("there");
+        assert!(catalog.backrefs(of.multihash()).expect("backrefs").iter().any(|from| from.as_ref() == symlink.multihash()), "held by the link");
+        let named = catalog.names_of([of.multihash()]).expect("names").remove(0);
+        assert_eq!(named.into_iter().collect::<Vec<_>>(), [(PathBuf::from(path("dir/photos")), crate::store::names::Standing::Now)]);
+        assert_eq!(read(&soup, &path("dir/photos/2019/cat")), b"a cat");
+
+        // Nothing's written in it; it's moved and removed as a link
+        assert!(soup.create(at("dir/photos").expect("photos"), OsStr::new("new")).is_err());
+        let held = at("dir/photos").expect("photos");
+        soup.rename(dir, OsStr::new("photos"), at("").expect("top"), OsStr::new("moved"), false).expect("rename");
+        assert_eq!(at("moved"), Ok(held), "as the kernel takes it to be");
+        soup.commit();
+        assert_eq!(names(&soup, &path("moved")), ["2019"]);
+        assert!(soup.rename(at("").expect("top"), OsStr::new("dir"), at("").expect("top"), OsStr::new("moved"), false).is_err(), "never replaced as an empty directory");
+        soup.rmdir(at("").expect("top"), OsStr::new("moved")).expect("rmdir");
+        soup.commit();
+        assert_eq!(at("moved"), Err(Errno::ENOENT));
+
+        // A symlink made to a view by its CID is one; by any other name, it's
+        // only a symlink
+        let made = soup.symlink(at("").expect("top"), OsStr::new("made"), Path::new(&format!("/mnt/soup/cid/{of}@zip"))).expect("symlink");
+        assert_eq!(made.kind, FileType::Symlink, "what symlink makes");
+        assert_eq!(soup.link(made.ino.0).expect("readlink"), format!("/mnt/soup/cid/{of}@zip").into_bytes());
+        assert_eq!(names(&soup, &path("made")), ["2019"]);
+        soup.symlink(at("").expect("top"), OsStr::new("later"), Path::new(&format!("/cid/{of}@later"))).expect("symlink");
+        let later = ino(&soup, &path("later")).expect("later");
+        assert_eq!((later.kind, soup.link(later.ino.0).expect("readlink")), (FileType::Symlink, format!("/mnt/soup/cid/{of}@later").into_bytes()));
+
+        // Of a file anchor, it's of what that is, and an error if that's no zip
+        save(&soup, &anchor, "live.zip", &zip(&[("one", b"1", 0, 0)]));
+        let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        let located = crate::fs::locate(&catalog, Path::new(&path("live.zip"))).expect("there");
+        let live = crate::fs::promote(&mut catalog, &located).expect("promote");
+        assert_eq!(link("live.zip", "live").expect("link"), live);
+        assert_eq!(names(&soup, &path("live")), ["one"]);
+        for (data, then) in [(zip(&[("two", b"2", 0, 0)]), Ok(1)), (b"no zip".to_vec(), Err(Errno::ENOTDIR))] {
+            let block = AnyCid::V1(Importer::default().add_file(&data[..], &mut catalog).expect("import").cid);
+            catalog.set_anchor(&live, &block).expect("set");
+            assert_eq!(soup.list(at("live").expect("live")).map(|entries| entries.len()), then);
+        }
+        assert_eq!(soup.list(at("").expect("top")).expect("the rest is listed still").iter().filter(|(name, ..)| name == b"live").count(), 1);
     }
 
     /// A name with `@^` after it is the directories what it is, is in: a

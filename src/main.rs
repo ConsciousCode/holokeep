@@ -173,6 +173,19 @@ enum Command {
     /// has, or anchors/<anchor>/…
     #[command(subcommand)]
     Fs(FsCommand),
+    /// Link what's inside a file at a name of the soup, as a directory to
+    /// read: `hk view zip photos.zip photos` is what `photos.zip@zip` is,
+    /// but it's of the file's contents, which it keeps, so the file can be
+    /// changed or removed. Of a file that's an anchor, it's of whatever
+    /// that is now. `rmdir` or `hk fs rm` takes it away
+    View {
+        /// How to open it: zip
+        view: String,
+        /// The file, by its path in the soup
+        file: PathBuf,
+        /// Where to link it, where there's nothing yet
+        name: PathBuf,
+    },
     /// The repo's accounts
     #[command(subcommand)]
     Account(AccountCommand),
@@ -2243,6 +2256,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Protect(command) => protect(&repo_dir(args.repo)?, command),
         Command::Cap(command) => cap(args.repo, command),
         Command::Fs(command) => soup_fs(args.repo, command),
+        Command::View { view, file, name } => link_view(args.repo, &view, &file, &name),
         Command::Device(command) => device(&repo_dir(args.repo.clone())?, command),
         Command::Anchor(command) => anchor(args.repo.as_ref(), open_repo(args.repo.clone())?, command),
         Command::Block(command) => block(args.repo, command),
@@ -4814,6 +4828,19 @@ fn find(repo: Option<PathBuf>, words: &[String]) -> anyhow::Result<()> {
     Ok(out.flush()?)
 }
 
+/// `hk view`: link what's inside a file.
+fn link_view(repo: Option<PathBuf>, view: &str, file: &Path, name: &Path) -> anyhow::Result<()> {
+    use holokeep::{fs, view::Inside};
+    let inside = Inside::named(view.as_bytes()).with_context(|| format!("no view {view} is known: there's {}", Inside::ALL.map(Inside::name).join(", ")))?;
+    let dir = repo_dir(repo)?;
+    let mut repo = open_repo(Some(dir.clone()))?;
+    fetch_through_node(&mut repo, &dir);
+    commit_whats_written(&dir, &repo);
+    let of = fs::link_view(&mut repo, inside, &fs::soup_path(file), &fs::soup_path(name))?;
+    out!("{of}");
+    Ok(())
+}
+
 fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     use holokeep::fs;
     let dir = repo_dir(repo)?;
@@ -4854,6 +4881,9 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                 if let Some(mounted) = fs::mount_point(&repo, &cid).unwrap_or_default() {
                     out!("anchor\t{mounted}");
                     out!("which is\t{}", repo.anchor_value(&mounted)?.map_or_else(|| "nothing yet".to_owned(), |value| value.to_string()));
+                }
+                if let Some((of, view)) = fs::view_at(&repo, &cid).unwrap_or_default() {
+                    out!("view\t{view}, of {of}");
                 }
                 stat_said(&repo, &located, &cid)?;
                 if let Some(claims) = repo.claims() {

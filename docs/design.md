@@ -95,6 +95,10 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
 - **A view is asked for by name** (`report.docx@zip`), rather than chosen by what a file
   looks like, as a file may have several good readings and picking one says what the file
   *is*. What files look like only suggests views (`report.docx@/`).
+- **A linked view is a symlink** (`/cid/<cid>@zip`), as a mount point is, so that it fits
+  in a UnixFS directory, and it links to what it's of, so that keeping it keeps that.
+  The view's name is each machine's own to look up, which is fine for views built in; one
+  whose code comes from the soup should be linked by its CID, as names change.
 - **Kubo's layout is the default**, so a file has the same CID here as in IPFS.
   Other layouts can be added, as they're strategy traits.
 - **If there's a second layout, it should be content-defined**, not trickle. Trickle

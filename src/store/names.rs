@@ -96,11 +96,16 @@ fn joined(path: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 impl Climb<'_> {
-    /// What links to a node, and by what name.
+    /// What links to a node, and by what name: none, for a symlink that's a
+    /// view of it, whose own name is where it is.
     fn links_to(&self, node: Id) -> Result<Vec<(Id, Vec<u8>)>> {
         Ok(self.catalog.db.conn()
-            .prepare_cached("SELECT DISTINCT node, name FROM unixfs_links WHERE target = ?1")?
-            .query_map([node], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .prepare_cached(
+                "SELECT node, name FROM unixfs_links WHERE target = ?1
+                 UNION SELECT r.source, x'' FROM refs r JOIN unixfs_nodes n ON n.block = r.source
+                     WHERE r.target = ?1 AND n.type = ?2 AND substr(n.data, 1, 5) = CAST('/cid/' AS BLOB)",
+            )?
+            .query_map(rusqlite::params![node, i64::try_from(u64::from(crate::unixfs::DataType::Symlink)).unwrap_or_default()], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -271,7 +276,8 @@ impl Climb<'_> {
         let now = self.now.entry(path.to_vec()).or_insert_with(|| {
             let at = crate::fs::find(catalog, Path::new(OsStr::from_bytes(path))).ok().and_then(|found| found.at)?;
             let value = crate::fs::mount_point(catalog, &at).ok().flatten().and_then(|anchor| catalog.anchor_value(&anchor).ok().flatten());
-            Some([Some(at), value].into_iter().flatten().map(|cid| cid.multihash().to_bytes()).collect())
+            let viewed = crate::fs::view_at(catalog, &at).ok().flatten().map(|(of, _)| of);
+            Some([Some(at), value, viewed].into_iter().flatten().map(|cid| cid.multihash().to_bytes()).collect())
         });
         match now {
             Some(now) if now.iter().any(|now| now == whole) => Standing::Now,
