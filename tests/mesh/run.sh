@@ -327,6 +327,14 @@ scenario_edits() {
     wait_for "what two makes to be tagged by its name, with no \`file\` there" sh_on one 'hk tag ls /soup/wiki/other.md | grep -qx "ext:.md"'
     wait_for "the note to be of it" sh_on one 'hk attr get xdg.comment /soup/wiki/other.md | grep -qx "said on one"'
     wait_for "the tag to be of it, once" sh_on one '[ "$(cat /soup/tags/said/*)" = "saved over" ]'
+    # What's made from it is heard of too, and is out of date once it's changed
+    sh_on one 'echo made > /soup/wiki/made.pdf; hk derive add /soup/wiki/made.pdf /soup/wiki/other.md --by hand' >/dev/null || fail "one couldn't say what's made from what"
+    wait_for "two to hear what's made from it" sh_on two 'hk derive ls /soup/wiki/other.md | grep -qx "into	wiki/made.pdf	by hand"'
+    ! sh_on two 'hk derive ls --stale' | grep made.pdf >/dev/null || fail "it's not out of date yet"
+    sh_on two 'echo saved over again > /soup/wiki/other.md'
+    wait_for "one to find it's out of date" sh_on one 'hk derive ls --stale | grep -q "^wiki/made.pdf	from wiki/other.md	changed since	by hand$"'
+    sh_on one 'rm /soup/wiki/made.pdf; echo saved over > /soup/wiki/other.md'
+    wait_for "two to read it as it was" holds two /soup/wiki/other.md "saved over"
     sh_on one 'hk find "on one"' | grep -q '^wiki/other.md	said on one$' || fail "a note isn't found by its words"
     # Hard links moved in, as mv and cp -a keep them, are two names for
     # what the file was, each written on its own after. In an anchor of

@@ -246,3 +246,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.14.0 (schema 27): new files are only noted as they're added, and read by the node in
   the background, as the user found the 4x slower add "pretty bad"; `hk find` looks in
   text by an index of words, and takes 0.55 s, not 2.7 ([[new-files-are-read-later]]).
+- 0.15.0 (schema 28): `derive` claims, that one thing was made from others, and what's
+  made from something changed since (`hk derive ls --stale`;
+  [[derive-is-of-what-it-was]]). Left: the trial of words brought up unasked on my own
+  notes, and saying `derive` without being asked.

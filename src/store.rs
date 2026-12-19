@@ -37,6 +37,7 @@ mod attrs;
 mod claims;
 mod compact;
 mod delta;
+mod derives;
 pub mod find;
 mod git;
 mod ipld;
@@ -262,7 +263,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 27;
+pub const SCHEMA: i64 = 28;
 
 /// How long a write waits for another writer, by default, before failing
 /// as busy.

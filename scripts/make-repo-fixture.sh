@@ -30,6 +30,8 @@ h tag rm again "$hello" >/dev/null
 h tag add again "$hello" >/dev/null
 h attr set xdg.comment "$hello" "a first note" >/dev/null
 h attr set xdg.comment "$hello" "noted in $name" >/dev/null
+# Said to be made from something else
+h derive add "$big" "$hello" --by fixture >/dev/null
 # Wanted once, by a keep nearer it than the tree's
 h keep add --copies 1 "$big" >/dev/null
 anchor=$(h anchor new)
@@ -101,6 +103,7 @@ cat > "$out/expect.txt" <<EXPECT
 tree $tree
 hello $hello
 noted $hello
+made $big
 big $big
 anchor $anchor
 root $root

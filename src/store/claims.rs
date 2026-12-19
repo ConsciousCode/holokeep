@@ -34,6 +34,7 @@ use crate::multihash::Multihash;
 use super::{BlockIndex, BlockSource, BlockStore, Db, Error, Id, Key, Put, RefIndex, Result, Store, query_keys, split_cid};
 
 mod attrs;
+mod derives;
 pub(super) mod kept;
 
 pub(super) const NAME: &str = "claims";
@@ -138,6 +139,10 @@ pub(super) const DISSOLVED_PUBLIC: &str =
 pub(super) const DISSOLVED_ATTR: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN attr_claims a ON a.id = c.id
      WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND a.data = ?3";
+
+pub(super) const DISSOLVED_DERIVE: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN derive_claims d ON d.id = c.id
+     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND d.data = ?3";
 
 pub(super) const DISSOLVED_OTHER: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim
@@ -505,7 +510,7 @@ const SCHEMA: &str =
          CREATE TABLE IF NOT EXISTS claims (
              id INTEGER PRIMARY KEY,
              claim INTEGER UNIQUE REFERENCES multihashes (id),
-             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr'))
+             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr', 'derive'))
          );
          -- The keeps, few among many claims, found without reading every
          -- claim. Partial, so it's never taken for a walk of another kind,
@@ -628,6 +633,19 @@ const SCHEMA: &str =
              text TEXT,
              data BLOB NOT NULL
          );
+         -- What's made from what: the claim, and each thing it says its
+         -- targets are from, to find it by. It only says so, so these
+         -- aren't among what refers to a block, which would keep it.
+         CREATE TABLE IF NOT EXISTS derive_claims (
+             id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
+             data BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS derive_from (
+             source INTEGER NOT NULL REFERENCES multihashes (id),
+             claim INTEGER NOT NULL REFERENCES derive_claims (id) ON DELETE CASCADE,
+             PRIMARY KEY (source, claim)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS derive_from_claim ON derive_from (claim);
          -- Which time a group claim's made, where it isn't the first.
          CREATE TABLE IF NOT EXISTS group_n (
              claim INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
@@ -1675,6 +1693,7 @@ impl ClaimStore {
                     .ok_or_else(|| Error::Invalid { store: NAME, reason: "a public claim of no targets".into() })
             },
             "attr" => self.attr(id).map(Claim::Attr),
+            "derive" => self.derive(id).map(Claim::Derive),
             _ => Err(Error::Invalid { store: NAME, reason: format!("a claim of kind {kind}") }),
         }
     }
@@ -2124,6 +2143,10 @@ impl ClaimStore {
                 .prepare_cached(DISSOLVED_ATTR)?
                 .query_row(params![target, prefix, claim.block().data()], |r| r.get(0))
                 .optional()?,
+            Claim::Derive(_) => self.db.conn()
+                .prepare_cached(DISSOLVED_DERIVE)?
+                .query_row(params![target, prefix, claim.block().data()], |r| r.get(0))
+                .optional()?,
             Claim::Public(public) => self.db.conn()
                 .prepare_cached(
                     DISSOLVED_PUBLIC,
@@ -2295,6 +2318,12 @@ impl ClaimStore {
         if let Claim::Attr(attr) = claim {
             conn.prepare_cached("INSERT INTO attr_claims (id, name, text, data) VALUES (?1, ?2, ?3, ?4)")?
                 .execute(params![row, attr.name(), attr.value().map(ToString::to_string), claim.block().data()])?;
+        }
+        if let Claim::Derive(derive) = claim {
+            conn.prepare_cached("INSERT INTO derive_claims (id, data) VALUES (?1, ?2)")?.execute(params![row, claim.block().data()])?;
+            for source in derive.from() {
+                conn.prepare_cached("INSERT OR IGNORE INTO derive_from (source, claim) VALUES (?1, ?2)")?.execute([self.db.intern(source.multihash())?, row])?;
+            }
         }
         let mut stmt = conn.prepare_cached("INSERT OR IGNORE INTO claim_targets (claim, target, prefix) VALUES (?1, ?2, ?3)")?;
         for target in claim.target() {
@@ -2937,7 +2966,7 @@ impl ClaimStore {
 /// constraint, which doesn't touch how rows are stored, is rewritten in
 /// place, as `SQLite` documents for such changes.
 fn widen_kinds(db: &Db) -> Result<()> {
-    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr'))";
+    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr', 'derive'))";
     let conn = db.conn();
     let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'claims'", [], |row| row.get(0))?;
     if sql.contains(KINDS) {

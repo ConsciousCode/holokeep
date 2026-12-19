@@ -49,15 +49,13 @@ note in parentheses after each is not part of the claim.
 {"as": "unixfs", "claim": "same", "target": [{"/": "bafkrei…"}, {"/": "bafybei…"}]}   (a file and its whole multihash)
 {"claim": "public", "mode": "serve", "target": [{"/": "bafybei…"}]}   (anyone's who asks, unannounced)
 {"claim": "name", "name": "theseus", "target": [{"/": "bafzaaj…"}, {"/": "bafyqah…"}]}   (a device's key and its certificate)
+{"claim": "derive", "by": "pandoc", "from": [{"/": "bafkrei…"}], "target": [{"/": "bafybei…"}]}   (what something was made from)
 ```
 
 A node running an older build doesn't know the `copies` field, so it
 treats a keep that has one as ordinary data rather than as a keep. The same
 applies to `lost` claims, `grant` claims, sets with a `for` field, and
-`same`, `public`, `name` and `attr` claims, and groups with an `n`.
-
-One more claim type is planned but not yet implemented: `derive` (that one
-thing was made from another).
+`same`, `public`, `name`, `attr` and `derive` claims, and groups with an `n`.
 
 ## Dissolved and precipitated
 
@@ -166,6 +164,28 @@ After those come text files that have every word in their first 64 KiB, marked
 `(in its text)`: the hundred that have them most, best first. In text a word must match
 whole, so `rhub` doesn't find `rhubarb`, though it does in a name. Each machine finds
 only the text it has indexed itself (see [[Importing]]).
+
+## Derive
+
+A `derive` claim says that its targets were made from the things in `from`, all of
+them together: a PDF from its Markdown and pictures, a transcript from a recording.
+`by` says how, if given.
+
+```
+hk derive add <made> <from>… [--by <how>]
+hk derive ls <path>                # what it was made from, and what was made from it
+hk derive ls --stale               # everything made from what's changed since
+hk derive rm <made> [<from>…]      # take it back
+```
+
+Like a note, it's said of contents, but it isn't said again of what replaces them. If
+you edit the Markdown, the PDF is still made from the Markdown as it was, so it's listed
+as `changed since`, and `--stale` finds it. Make the PDF again and say so again, and
+it's up to date.
+
+It only says where something came from. It doesn't keep the source, so deleting the
+source is still up to you, and nothing is made for you: no command is run when a source
+changes. `hk fs stat` shows both directions, as `made from` and `made into`.
 
 ## Same
 

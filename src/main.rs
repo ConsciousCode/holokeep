@@ -115,6 +115,10 @@ enum Command {
     /// attributes say it, without their `user.`
     #[command(subcommand)]
     Attr(AttrCommand),
+    /// Say what a file was made from, as a PDF from its Markdown, so what's
+    /// out of date can be told. It's only said: it keeps nothing
+    #[command(subcommand)]
+    Derive(DeriveCommand),
     /// Find what's in the soup by words: each in its path, in a note or
     /// anything else said of it, or in a tag it has, whatever its case, and
     /// one at least in its own name or said of it. Then the text files that
@@ -563,6 +567,32 @@ impl AskArgs {
     const fn any(self) -> bool {
         self.ask || self.ask_all
     }
+}
+
+#[derive(Subcommand, Debug)]
+enum DeriveCommand {
+    /// Say something was made from others, all of them together, as each is
+    /// now, printing the claim. Changed, either's no longer what that's of
+    Add {
+        made: Named,
+        #[arg(required = true)]
+        from: Vec<Named>,
+        /// What made it, or how, as `pandoc`
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Take back that something was made from others, or from anything if
+    /// none's named, printing the tombs
+    Rm { made: Named, from: Vec<Named> },
+    /// List what something was made from (`from`) and what was made from it
+    /// (`into`), and how; or, naming nothing, everything that's been made,
+    /// a line for each thing it's from
+    Ls {
+        what: Option<Named>,
+        /// Only what's made from something that's changed since
+        #[arg(long, conflicts_with = "what")]
+        stale: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2156,6 +2186,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Keep(command) => keep_here_or_there(args.repo, command),
         Command::Lost(command) => lost(args.repo, command),
         Command::Same(command) => same(args.repo, command),
+        Command::Derive(command) => derive(args.repo, command),
         Command::Public(command) => public(args.repo, command),
         Command::Watch(command) => watch(args.repo, command),
         Command::Overlay(command) => overlay(args.repo, command),
@@ -2168,17 +2199,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Device(command) => device(&repo_dir(args.repo.clone())?, command),
         Command::Anchor(command) => anchor(args.repo.as_ref(), open_repo(args.repo.clone())?, command),
         Command::Block(command) => block(args.repo, command),
-        Command::Repo(RepoCommand::Stat) => {
-            let repo = open_repo(args.repo)?;
-            for (volume, form, blocks) in repo.stats()? {
-                out!("{volume}\t{form}\t{blocks}");
-            }
-            for space in repo.space()? {
-                out!("{}\tbytes\t{}", space.volume, space.bytes);
-                out!("{}\tfree-bytes\t{}", space.volume, space.free);
-            }
-            Ok(())
-        },
+        Command::Repo(RepoCommand::Stat) => repo_stat(&open_repo(args.repo)?),
         Command::Repo(RepoCommand::Trash) => trash(&open_repo(args.repo)?),
         Command::Repo(RepoCommand::Compact { dry_run, long }) => compact(&open_repo(args.repo)?, Compact { dry_run, long }),
         Command::Repo(RepoCommand::Reindex) => {
@@ -4286,7 +4307,7 @@ fn stat_said(repo: &Catalog, located: &holokeep::fs::Found, cid: &Link) -> anyho
             }
         }
     }
-    Ok(())
+    made_said(repo, cid, ["made from", "made into"])
 }
 
 /// What's said of as being at a path: the anchor, at the top of one or a
@@ -4316,6 +4337,101 @@ fn said_of(repo: &Catalog, named: Named) -> anyhow::Result<Link> {
         },
         Err(e) => short_named(repo, &path, e.into()),
     }
+}
+
+/// What something named is now, its contents: for an anchor, what it is.
+fn contents_of(repo: &Catalog, named: Named) -> anyhow::Result<Link> {
+    let what = match &named {
+        Named::Path(path) => holokeep::fs::find(repo, &holokeep::fs::soup_path(path)).ok().and_then(|located| located.at),
+        Named::Cid(_) => None,
+    };
+    let what = what.map_or_else(|| said_of(repo, named), Ok)?;
+    if holokeep::claim::is_anchor(&what) {
+        return repo.anchor_value(&what)?.with_context(|| format!("{what}: nothing yet"));
+    }
+    Ok(what)
+}
+
+/// A block's names, as they're listed, or itself by its CID if it has none.
+fn names_shown(cid: &Link, names: &Names) -> Vec<String> {
+    if names.is_empty() { vec![brief(cid)] } else { shown(names, "changed since").collect() }
+}
+
+/// How something was made, as it's listed after what it was made from.
+fn by_shown(derive: &holokeep::claim::Derive) -> String {
+    derive.by().map(|by| format!("\tby {}", one_line(by))).unwrap_or_default()
+}
+
+/// What a block was made from, and into, a line each: its name, and how.
+fn made_said(repo: &Catalog, cid: &Link, labels: [&str; 2]) -> anyhow::Result<()> {
+    let [from, into] = labels;
+    for (label, is_source, said) in [(from, true, repo.made_from(cid.multihash())?), (into, false, repo.made_into(cid.multihash())?)] {
+        for derive in said {
+            let others = if is_source { derive.from() } else { derive.target() };
+            for (other, names) in others.iter().zip(repo.names_of(others.iter().map(|other| other.multihash()))?) {
+                for name in names_shown(other, &names) {
+                    out!("{label}\t{name}{}", by_shown(&derive));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Everything that's been made and is there still, a line for each thing
+/// it's from; or only where that's changed since.
+fn list_made(repo: &Catalog, stale: bool) -> anyhow::Result<()> {
+    for derive in repo.all_made()? {
+        let made = repo.names_of(derive.target().iter().map(|cid| cid.multihash()))?;
+        let from = repo.names_of(derive.from().iter().map(|cid| cid.multihash()))?;
+        for (made, names) in derive.target().iter().zip(&made).filter(|(_, names)| may_be_now(names)) {
+            for (source, sources) in derive.from().iter().zip(&from) {
+                if stale && !sources.values().any(|standing| *standing == Standing::Older) {
+                    continue;
+                }
+                for (made, source) in names_shown(made, names).iter().flat_map(|made| names_shown(source, sources).into_iter().map(move |source| (made, source))) {
+                    out!("{made}\tfrom {source}{}", by_shown(&derive));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `hk repo stat`: how many blocks each volume has in each form, and its
+/// size.
+fn repo_stat(repo: &Catalog) -> anyhow::Result<()> {
+    for (volume, form, blocks) in repo.stats()? {
+        out!("{volume}\t{form}\t{blocks}");
+    }
+    for space in repo.space()? {
+        out!("{}\tbytes\t{}", space.volume, space.bytes);
+        out!("{}\tfree-bytes\t{}", space.volume, space.free);
+    }
+    Ok(())
+}
+
+/// `hk derive`: what's made from what.
+fn derive(repo: Option<PathBuf>, command: DeriveCommand) -> anyhow::Result<()> {
+    let mut repo = repo_as_written(repo)?;
+    let several = |repo: &Catalog, named: Vec<Named>| named.into_iter().map(|named| contents_of(repo, named)).collect::<anyhow::Result<Vec<_>>>();
+    match command {
+        DeriveCommand::Add { made, from, by } => {
+            let (made, from) = (contents_of(&repo, made)?, several(&repo, from)?);
+            if let Some(claim) = repo.batch(|repo| repo.say_made(&made, &from, by.as_deref()))? {
+                out!("{claim}");
+            }
+        },
+        DeriveCommand::Rm { made, from } => {
+            let (made, from) = (contents_of(&repo, made)?, several(&repo, from)?);
+            for tomb in repo.batch(|repo| repo.unsay_made(&made, &from))? {
+                out!("{tomb}");
+            }
+        },
+        DeriveCommand::Ls { what: Some(what), .. } => made_said(&repo, &contents_of(&repo, what)?, ["from", "into"])?,
+        DeriveCommand::Ls { what: None, stale } => list_made(&repo, stale)?,
+    }
+    Ok(())
 }
 
 /// The repo, with what's been written through the mount committed, so

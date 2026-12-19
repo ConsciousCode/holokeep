@@ -11,7 +11,8 @@
 //! are the same, read through a lens (see `same`). And `Public`, which
 //! says its targets and what they link to may be given to anyone who
 //! asks, and whether to say so. And `Attr`, which says something of its
-//! targets by name, as a note about a file.
+//! targets by name, as a note about a file. And `Derive`, which says what
+//! its targets were made from.
 //!
 //! Signatures are claims about claims, rather than inside them, so equal
 //! claims stay equal blocks whoever makes them, and small ones dissolve.
@@ -314,6 +315,21 @@ pub struct Attr {
     prev: Vec<Link>,
 }
 
+/// "The targets were made from these", each from all of them together, as
+/// a PDF from its Markdown and its pictures; by something, if that's said.
+///
+/// It's only said: it keeps none of what they're from. `n` counts which
+/// time, since a tomb is forever.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Derive {
+    /// Sorted by CID bytes and distinct.
+    target: Vec<Link>,
+    /// Sorted by CID bytes and distinct, and none of them a target.
+    from: Vec<Link>,
+    by: Option<String>,
+    n: u64,
+}
+
 /// Any claim this understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
@@ -332,6 +348,7 @@ pub enum Claim {
     Public(Public),
     Name(Name),
     Attr(Attr),
+    Derive(Derive),
 }
 
 /// Sort links by their bytes and drop repeats, making them a set.
@@ -732,6 +749,42 @@ impl Attr {
     pub fn prev(&self) -> &[Link] { &self.prev }
 }
 
+impl Derive {
+    /// The targets as made from these, if there's one of each at least,
+    /// none's made from itself, and what it's by, if it's said, is something.
+    pub fn new(target: impl IntoIterator<Item = Link>, from: impl IntoIterator<Item = Link>, by: Option<String>) -> Option<Self> {
+        let (target, from) = (set(target), set(from));
+        let fit = !target.is_empty() && !from.is_empty() && !from.iter().any(|from| target.contains(from)) && by.as_ref().is_none_or(|by| !by.is_empty());
+        fit.then_some(Self { target, from, by, n: 0 })
+    }
+
+    /// The same, but the `n`th time.
+    #[must_use]
+    pub const fn again(mut self, n: u64) -> Self {
+        self.n = n;
+        self
+    }
+
+    fn fields(&self) -> BTreeMap<String, Ipld> {
+        let mut map = BTreeMap::from([("from".to_owned(), links(&self.from))]);
+        if let Some(by) = &self.by {
+            map.insert("by".to_owned(), Ipld::String(by.clone()));
+        }
+        if self.n > 0 {
+            map.insert("n".to_owned(), Ipld::Integer(self.n.into()));
+        }
+        map
+    }
+
+    pub fn target(&self) -> &[Link] { &self.target }
+
+    /// What the targets were made from.
+    pub fn from(&self) -> &[Link] { &self.from }
+
+    /// What made them, or how, if it's said.
+    pub fn by(&self) -> Option<&str> { self.by.as_deref() }
+}
+
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -790,6 +843,20 @@ fn parse_attr(map: &mut BTreeMap<String, Ipld>, target: Vec<Link>) -> Option<Att
         None => Vec::new(),
     };
     Some(Attr::new(target, name, value)?.at(at).after(prev))
+}
+
+/// A derive claim's fields but its type and targets, taken from its map.
+fn parse_derive(map: &mut BTreeMap<String, Ipld>, target: Vec<Link>) -> Option<Derive> {
+    let Ipld::List(from) = map.remove("from")? else {
+        return None;
+    };
+    let by = match map.remove("by") {
+        Some(Ipld::String(by)) => Some(by),
+        Some(_) => return None,
+        None => None,
+    };
+    let n = parse_n(map)?;
+    Some(Derive::new(target, link_list(from)?, by)?.again(n))
 }
 
 /// A public claim's mode and time from its map, taken out of it.
@@ -934,6 +1001,7 @@ impl Claim {
             Self::Public(public) => public.target(),
             Self::Name(name) => name.target(),
             Self::Attr(attr) => attr.target(),
+            Self::Derive(derive) => derive.target(),
         }
     }
 
@@ -955,6 +1023,7 @@ impl Claim {
             Self::Public(_) => "public",
             Self::Name(_) => "name",
             Self::Attr(_) => "attr",
+            Self::Derive(_) => "derive",
         }
     }
 
@@ -1052,6 +1121,7 @@ impl Claim {
                 ("name", map)
             },
             Self::Attr(attr) => ("attr", attr.fields()),
+            Self::Derive(derive) => ("derive", derive.fields()),
         };
         map.insert("claim".to_owned(), Ipld::String(kind.to_owned()));
         map.insert("target".to_owned(), links(self.target()));
@@ -1180,6 +1250,7 @@ impl Claim {
             "public" => Self::Public(parse_public(&mut map, target.clone())?),
             "name" => Self::Name(parse_name(&mut map, target.clone())?),
             "attr" => Self::Attr(parse_attr(&mut map, target.clone())?),
+            "derive" => Self::Derive(parse_derive(&mut map, target.clone())?),
             _ => return None,
         };
         // Nothing else, sorted and distinct already, and canonical dag-cbor
@@ -1475,6 +1546,19 @@ mod tests {
         assert_eq!(name.multihash(), claim.cid().multihash());
         assert!(!crate::keys::is_key(&name) && name != root);
         assert_ne!(User::new(crate::keys::Key::generate().expect("key").id(), hidden).expect("user").name(), name, "another root, another name");
+    }
+
+    #[test]
+    fn a_derive_claim_says_what_its_targets_were_made_from() {
+        let (pdf, text, picture) = (cid(b"pdf"), cid(b"text"), cid(b"picture"));
+        let made = Derive::new([pdf.clone()], [text.clone(), picture, text.clone()], None).expect("derive");
+        assert_eq!(made.from().len(), 2, "a set");
+        for claim in [made.clone(), made.again(2), Derive::new([pdf.clone()], [text.clone()], Some("pandoc".to_owned())).expect("derive")].map(Claim::Derive) {
+            assert_eq!(Claim::parse(claim.block().data()), Some(claim));
+        }
+        assert!(Derive::new([pdf.clone()], [], None).is_none(), "from nothing");
+        assert!(Derive::new([pdf.clone()], [pdf.clone(), text.clone()], None).is_none(), "from itself");
+        assert!(Derive::new([pdf], [text], Some(String::new())).is_none());
     }
 
     #[test]

@@ -3955,6 +3955,12 @@ fn fixture_says(repo: &Catalog, name: &str, expect: &std::collections::HashMap<S
         assert_eq!(notes(noted), [format!("noted in {name}")], "{name}");
         assert_eq!(claims.tagged(tag("again").multihash()).expect("tagged"), std::slice::from_ref(noted), "{name}");
     }
+    let from = |of: &Link| repo.made_from(of.multihash()).expect("made").into_iter().map(|derive| (derive.from().to_vec(), derive.by().map(str::to_owned))).collect::<Vec<_>>();
+    if let Some(made) = expect.get("made") {
+        assert_eq!(from(made), [(vec![expect["hello"].clone()], Some("fixture".to_owned()))], "{name}");
+    }
+    repo.say_made(&expect["hello"], std::slice::from_ref(&expect["tree"]), None).expect("said").expect("a claim");
+    assert_eq!(from(&expect["hello"]), [(vec![expect["tree"].clone()], None)], "{name}");
     repo.set_attr(&expect["hello"], Attr::NOTE, Some(Value::Text("later".into()))).expect("said");
     assert_eq!(notes(&expect["hello"]), ["later"], "{name}");
     for _ in 0..2 {

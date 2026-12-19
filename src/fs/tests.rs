@@ -448,6 +448,62 @@ fn what_s_said_of_a_file_is_said_of_what_s_saved_over_it() {
     assert!(notes(&catalog, &at(&catalog, "vault/notes")).is_empty());
 }
 
+/// What's made from a file is of it as it was: once it's changed, that can
+/// be told. It can be taken back, some or all, and said again; and it
+/// keeps nothing, as it's only said.
+#[test]
+fn what_s_made_from_something_is_of_it_as_it_was() {
+    use crate::claim::Claim;
+    use crate::store::{RefIndex as _, names::Standing};
+    let scratch = Scratch::new("fs-derive");
+    let (mut catalog, vault, files) = soup(&scratch);
+    let at = |catalog: &Catalog, path: &str| find(catalog, Path::new(path)).expect("found").at.expect("there");
+    let (pdf, text, picture) = (at(&catalog, "vault/School/z.txt"), at(&catalog, "vault/notes/a.md"), at(&catalog, "vault/notes/b.md"));
+    let from = |catalog: &Catalog, made: &Link| -> Vec<(usize, Option<String>)> {
+        catalog.made_from(made.multihash()).expect("made").iter().map(|derive| (derive.from().len(), derive.by().map(str::to_owned))).collect()
+    };
+    let both = [text.clone(), picture.clone()];
+    let said = catalog.say_made(&pdf, &both, Some("pandoc")).expect("said").expect("a claim");
+    assert!(catalog.say_made(&pdf, &both, Some("pandoc")).expect("said").is_none(), "once");
+    assert!(catalog.say_made(&pdf, std::slice::from_ref(&pdf), None).is_err() && catalog.say_made(&pdf, &[], None).is_err());
+    assert_eq!(from(&catalog, &pdf), [(2, Some("pandoc".to_owned()))]);
+    for source in &both {
+        let into = catalog.made_into(source.multihash()).expect("into");
+        assert_eq!(into.iter().map(crate::claim::Derive::target).collect::<Vec<_>>(), [std::slice::from_ref(&pdf)]);
+        assert!(catalog.backrefs(source.multihash()).expect("backrefs").iter().all(|by| by.to_bytes() != said.multihash().to_bytes()), "not referred to, or it'd be kept");
+    }
+
+    // Said of one, it stands for the other; and all can be said again
+    assert_eq!(catalog.unsay_made(&pdf, std::slice::from_ref(&picture)).expect("unsaid").len(), 1);
+    assert_eq!(from(&catalog, &pdf), [(1, Some("pandoc".to_owned()))]);
+    assert!(catalog.made_into(picture.multihash()).expect("into").is_empty());
+    assert_eq!(catalog.unsay_made(&pdf, &[]).expect("unsaid").len(), 1);
+    assert!(from(&catalog, &pdf).is_empty() && catalog.all_made().expect("all").is_empty());
+    let again = catalog.say_made(&pdf, std::slice::from_ref(&text), Some("pandoc")).expect("said").expect("a claim");
+    assert_eq!(catalog.all_made().expect("all").into_iter().map(|derive| Claim::Derive(derive).cid()).collect::<Vec<_>>(), [again]);
+
+    // Heard again, as from another machine, one small enough to be its own
+    // CID is the one here
+    let small = Claim::Derive(crate::claim::Derive::new([picture], [text.clone()], None).expect("derive"));
+    assert!(small.dissolves());
+    let rows = |catalog: &Catalog| -> i64 { catalog.db().conn().query_row("SELECT count(*) FROM derive_claims", [], |row| row.get(0)).expect("count") };
+    let before = rows(&catalog);
+    for _ in 0..2 {
+        catalog.put_claim(&small).expect("put");
+    }
+    assert_eq!(rows(&catalog), before + 1);
+
+    // The Markdown's edited: the PDF's from what it was
+    write(&files.join("notes/a.md"), "edited since");
+    let value = add(&mut catalog, &files);
+    catalog.set_anchor(&vault, &value).expect("set");
+    let edited = at(&catalog, "vault/notes/a.md");
+    assert!(catalog.made_into(edited.multihash()).expect("into").is_empty(), "not from what it is now");
+    let standing = |cid: &Link| catalog.names_of([cid.multihash()]).expect("names").remove(0).into_values().collect::<Vec<_>>();
+    assert_eq!((standing(&pdf), standing(&text)), (vec![Standing::Now], vec![Standing::Older]));
+    assert_eq!(from(&catalog, &pdf).len(), 1);
+}
+
 /// Words are found in names, notes and tags, through mount points and in
 /// what's mounted nowhere; a folder's name isn't every file's in it.
 #[test]
