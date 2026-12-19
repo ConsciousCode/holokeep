@@ -324,6 +324,7 @@ scenario_edits() {
     wait_for "two to hear one's note" sh_on two 'hk attr get xdg.comment /soup/wiki/other.md | grep -qx "said on one"'
     sh_on two 'echo saved over > /soup/wiki/other.md'
     wait_for "one to read what's saved over it" holds one /soup/wiki/other.md "saved over"
+    wait_for "what two makes to be tagged by its name, with no \`file\` there" sh_on one 'hk tag ls /soup/wiki/other.md | grep -qx "ext:.md"'
     wait_for "the note to be of it" sh_on one 'hk attr get xdg.comment /soup/wiki/other.md | grep -qx "said on one"'
     wait_for "the tag to be of it, once" sh_on one '[ "$(cat /soup/tags/said/*)" = "saved over" ]'
     sh_on one 'hk find "on one"' | grep -q '^wiki/other.md	said on one$' || fail "a note isn't found by its words"

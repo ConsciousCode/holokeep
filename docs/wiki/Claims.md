@@ -142,7 +142,8 @@ note, where it came from, or anything else. An `attr` claim says it (since
 **Tags follow files too.** A tag on the old contents is given to the new ones.
 The old contents then lose it, unless they're still somewhere in the soup;
 otherwise `tags/` would list a file once for every time it was saved. Tags that
-start with `mime:` don't move, since they describe the contents.
+start with `mime:` aren't given to the new ones, since they describe the
+contents: the new ones get their own (see [[Importing]]).
 
 ```
 hk note <path> <text>              # say something of it, in place of what was

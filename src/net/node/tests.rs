@@ -486,9 +486,11 @@ async fn a_scan_reports_only_what_no_member_has() {
     // The other has one of them
     forget(&a, gone);
 
+    // Each scan's waited for to its end, as a report can change before it,
+    // and another isn't started till then
     b.scan_lost().expect("scan");
     let lost_at = |node: &Node, block: &Block| node.catalog().lost_at(&link(block)).expect("lost");
-    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_some())).await, "never reported");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].lost_scan.is_none() && n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_some())).await, "never reported");
     assert!(lost_at(&b, gone).is_some());
     assert_eq!(lost_at(&b, held), None, "a member holds it");
     assert!(!has(&b, held), "asked about, not fetched");
@@ -496,7 +498,7 @@ async fn a_scan_reports_only_what_no_member_has() {
     // The other has it after all: asked again, the report's taken back
     a.catalog().put_block(gone, CidVersion::V1).expect("put");
     b.scan_lost().expect("scan");
-    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_none())).await, "never taken back");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].lost_scan.is_none() && n[1].catalog().lost_at(&link(gone)).is_ok_and(|at| at.is_none())).await, "never taken back");
     assert!(!has(&b, gone), "and not fetched");
 
     // With a member away, it might be with them, so nothing's even asked
@@ -509,7 +511,7 @@ async fn a_scan_reports_only_what_no_member_has() {
     b.members().add(&PeerId::random()).expect("add");
     let said = b.scan_lost().expect("scan");
     assert!(said.contains("1 away"), "says who's away: {said}");
-    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(held)).is_ok_and(|at| at.is_none())).await, "not taken back with a member away");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].lost_scan.is_none() && n[1].catalog().lost_at(&link(held)).is_ok_and(|at| at.is_none())).await, "not taken back with a member away");
     assert_eq!(lost_at(&b, deep), None, "not with a member away");
 
     // Away for a whole ttl, it's gone, and no longer waited for
@@ -517,7 +519,7 @@ async fn a_scan_reports_only_what_no_member_has() {
     b.catalog().db().conn().execute("UPDATE presence SET absent = 1e9 WHERE absent = 0 AND peer != ?1", [a.peer_id().to_string()]).expect("gone");
     let said = b.scan_lost().expect("scan");
     assert!(said.contains("not waiting for those gone for"), "says who's not waited for: {said}");
-    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].catalog().lost_at(&link(deep)).is_ok_and(|at| at.is_some())).await, "waited for one that's gone");
+    assert!(within(Duration::from_secs(10), &mut [&mut a, &mut b], |n| n[1].lost_scan.is_none() && n[1].catalog().lost_at(&link(deep)).is_ok_and(|at| at.is_some())).await, "waited for one that's gone");
 
     // With every member out of reach, it's this node that's cut off
     b.heard.clear();

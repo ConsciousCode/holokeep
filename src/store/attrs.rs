@@ -30,10 +30,6 @@ pub type Heads = Vec<(Link, Attr)>;
 /// The most claims looked back through for where one came from.
 const FURTHEST: usize = 10_000;
 
-/// What tags a machine worked out begin with: of the contents alone,
-/// where `ext:` is of the name, which is what it was.
-const WORKED_OUT: &str = "mime:";
-
 impl Catalog {
     fn claim_store(&self) -> Result<&ClaimStore> {
         self.claims.as_deref().ok_or(Error::NoClaims)
@@ -220,13 +216,12 @@ impl Catalog {
 
     /// Say of one block what was said of the one it replaces, or of the
     /// anchor it names if it's a mount point now, as a folder made an
-    /// anchor is. Returns the tags it was given.
+    /// anchor is. Returns the tags that one had.
     fn carry_one(&self, was: &Link, now: &Link) -> Result<Vec<Link>> {
         let claims = self.claim_store()?;
         let mut said = self.attrs_of(was.multihash())?;
         said.retain(|name, _| !name.starts_with(Attr::WORKED_OUT));
-        let mut tags = claims.tags(was.multihash())?;
-        tags.retain(|tag| crate::claim::tag_name(tag).is_none_or(|name| !name.starts_with(WORKED_OUT)));
+        let tags = claims.tags(was.multihash())?;
         if said.is_empty() && tags.is_empty() {
             return Ok(tags);
         }
@@ -237,7 +232,10 @@ impl Catalog {
             self.carry_attr(now, &heads, &already.remove(&name).unwrap_or_default())?;
         }
         let has = claims.tags(now.multihash())?;
-        for tag in tags.iter().filter(|tag| !has.contains(tag)) {
+        // What type it is was worked out of what it had in it, and is again
+        // of what it has now (`tags::sniff`); `ext:` is of its name
+        let typed = |tag: &Link| crate::claim::tag_name(tag).is_some_and(|name| name.starts_with(crate::tags::sniff::MIME));
+        for tag in tags.iter().filter(|tag| !has.contains(tag) && !typed(tag)) {
             self.tag(now, tag)?;
         }
         Ok(tags)

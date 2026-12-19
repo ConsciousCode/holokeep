@@ -412,7 +412,7 @@ fn what_s_said_of_a_file_is_said_of_what_s_saved_over_it() {
     assert!(!catalog.attrs_of(second.multihash()).expect("attrs").contains_key("hk.mtime"), "what's worked out isn't");
     assert_eq!(tags(&catalog, &second), ["family"]);
     assert_eq!(notes(&catalog, &first), ["the first letter"], "what it was has its note");
-    assert_eq!(tags(&catalog, &first), ["mime:text/plain"], "and only what its contents are");
+    assert!(tags(&catalog, &first).is_empty(), "but no tags, or it would be listed once for each save");
 
     // As it was again, what's said is what was said last, and it's tagged
     say(&catalog, &second, "alpha");

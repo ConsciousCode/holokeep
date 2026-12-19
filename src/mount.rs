@@ -2455,6 +2455,42 @@ mod tests {
         assert_ne!(time("deep"), old);
     }
 
+    /// Whatever comes to be under a name is tagged by it, and by what's in
+    /// it, as files unpacked are; another name adds its own, and other
+    /// contents are another type, which what they replaced no longer lists.
+    #[test]
+    fn what_s_written_is_tagged_by_its_name_and_contents() {
+        let scratch = Scratch::new("mount-sniffed");
+        let (soup, anchor, _) = writable(&scratch);
+        let top = format!("anchors/{anchor}");
+        let tags = |rel: &str| {
+            let said = soup.xattr(ino(&soup, &format!("{top}/{rel}")).expect("path").ino.0, OsStr::new("user.xdg.tags")).unwrap_or_default();
+            let mut tags: Vec<String> = String::from_utf8(said).expect("utf-8").split(',').filter(|tag| !tag.is_empty()).map(str::to_owned).collect();
+            tags.sort();
+            tags
+        };
+        let dir = ino(&soup, &top).expect("top").ino.0;
+        // As `unzip` does: directories, and files in them
+        let deep = soup.mkdir(soup.mkdir(dir, OsStr::new("out")).expect("mkdir").ino.0, OsStr::new("deep")).expect("mkdir").ino.0;
+        for (name, data) in [("a.TXT", b"some words\n".as_slice()), ("none", b"\0\x01\x02\x03"), ("empty.txt", b"")] {
+            let (_, fh) = soup.create(deep, OsStr::new(name)).expect("create");
+            soup.write(fh, 0, data).expect("write");
+            soup.release(fh);
+        }
+        soup.commit();
+        assert_eq!(tags("out/deep/a.TXT"), ["ext:.txt", "mime:text/*", "mime:text/plain"]);
+        assert!(tags("out/deep/none").is_empty() && tags("out/deep/empty.txt").is_empty());
+        assert!(tags("a").is_empty(), "what was there already isn't looked at");
+
+        soup.rename(deep, OsStr::new("a.TXT"), dir, OsStr::new("a.md"), false).expect("rename");
+        soup.commit();
+        assert_eq!(tags("a.md"), ["ext:.md", "ext:.txt", "mime:text/*", "mime:text/plain"]);
+
+        save(&soup, &anchor, "a.md", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0");
+        assert_eq!(tags("a.md"), ["ext:.md", "ext:.txt", "mime:image/*", "mime:image/png"]);
+        assert!(ino(&soup, "tags/mime:text%2Fplain").is_err(), "nothing's listed as what it was");
+    }
+
     /// What says no mtime itself is shown with the one its import said: in
     /// an anchor, by CID, and once it's copied out to be written to.
     #[test]
@@ -4468,14 +4504,14 @@ mod tests {
         for name in ["art", "copy"] {
             assert_eq!(soup.xattr(at(name), note), Ok(b"a webtoon".to_vec()), "{name}");
         }
-        assert_eq!(soup.xattr_names(at("copy")), Ok(b"user.hk.cid\0user.any\0user.xdg.comment\0".to_vec()));
+        assert_eq!(soup.xattr_names(at("copy")), Ok(b"user.hk.cid\0user.xdg.tags\0user.any\0user.xdg.comment\0".to_vec()));
         // Its tags are as well, and what it was gives them up
         let tags = |name: &str| soup.xattr(at(name), OsStr::new("user.xdg.tags"));
         save(&soup, &anchor, "page", b"first");
         soup.set_xattr(at("page"), OsStr::new("user.xdg.tags"), b"said").expect("tagged");
         for data in [b"second".as_slice(), b"a third"] {
             save(&soup, &anchor, "page", data);
-            assert_eq!(tags("page"), Ok(b"said".to_vec()));
+            assert!(tags("page").is_ok_and(|tags| tags.split(|&byte| byte == b',').any(|tag| tag == b"said")));
             assert_eq!(names(&soup, "tags/said").len(), 1, "once, not for each save");
         }
         save(&soup, &anchor, "art", b"some other kind");

@@ -238,3 +238,49 @@ fn a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps() {
         assert!(ext(none).is_empty(), "{none}");
     }
 }
+
+/// What `file` says is a type and its kind, and what it reads as text is
+/// text too; what it doesn't know is nothing.
+#[test]
+fn what_file_says_is_a_type_and_its_kind() {
+    use super::sniff::{mimes, sniff};
+    assert_eq!(mimes("image/png; charset=binary"), ["mime:image/png", "mime:image/*"]);
+    assert_eq!(mimes("text/x-c; charset=us-ascii"), ["mime:text/x-c", "mime:text/*"]);
+    assert_eq!(mimes("application/json; charset=utf-8"), ["mime:application/json", "mime:application/*", "mime:text/plain", "mime:text/*"]);
+    for none in ["application/octet-stream; charset=binary", "inode/x-empty; charset=binary", "cannot open `x' (No such file or directory)", ""] {
+        assert!(mimes(none).is_empty(), "{none}");
+    }
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0".to_vec();
+    assert_eq!(sniff(&[b"some words\n".to_vec(), png, Vec::new()]).expect("file"), [vec!["mime:text/plain", "mime:text/*"], vec!["mime:image/png", "mime:image/*"], vec![]]);
+    // More than one `file` is asked of many: each answer's still its own file's
+    let many: Vec<Vec<u8>> = (0..9).map(|n| if n % 3 == 0 { b"%PDF-1.4\n".to_vec() } else { b"words\n".to_vec() }).collect();
+    let pdfs: Vec<bool> = sniff(&many).expect("file").iter().map(|tags| tags.iter().any(|tag| tag == "mime:application/pdf")).collect();
+    assert_eq!(pdfs, (0..9).map(|n| n % 3 == 0).collect::<Vec<_>>());
+    assert!(sniff(&[]).expect("none").is_empty());
+}
+
+/// Only what's new under its name is looked at; and nothing is where what
+/// was there isn't held here, as all of it would seem new.
+#[test]
+fn what_s_new_is_told_only_from_what_s_held() {
+    use super::sniff::fresh;
+    let scratch = crate::testutil::Scratch::new("tags-fresh");
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let dir = scratch.path().join("dir");
+    std::fs::create_dir_all(dir.join("in")).expect("mkdir");
+    let mut add = |name: &str, data: &str| {
+        std::fs::write(dir.join(name), data).expect("write");
+        Link::from(crate::import::Importer::default().add_path(&dir, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid)
+    };
+    let (first, second) = (add("in/a", "one"), add("in/b", "two"));
+    let names = |was: Option<&Link>| {
+        let mut names: Vec<String> = fresh(&catalog, was, &second).into_iter().map(|(name, _)| name.display().to_string()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(None), ["a", "b"]);
+    assert_eq!(names(Some(&first)), ["b"]);
+    assert!(names(Some(&second)).is_empty());
+    let elsewhere: Link = "bafybeif4hekdjhgrtrwe7j5z6znyki4ghzla2eutcy7nwksdcfcdshamra".parse().expect("cid");
+    assert!(names(Some(&elsewhere)).is_empty(), "not held here");
+}

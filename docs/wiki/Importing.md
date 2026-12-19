@@ -71,9 +71,9 @@ By default, `hk add` skips names starting with `.`, as Kubo does when run
 without `--hidden`. Overlay mounts (writes made through `hk mount`; see
 [[Mount]]) do include hidden files when they import.
 
-## Extension tags
+## Extension and type tags
 
-`hk add` tags each file it adds with its name's extension, lowercased: `IMG_0042.JPG`
+Each file that comes into the soup under a name is tagged with the name's extension, lowercased: `IMG_0042.JPG`
 gets `ext:.jpg`. When that extension wraps another, as a compressor's (`gz`, `bz2`,
 `xz`, `zst`, `lz4`, `lz`, `lzma`, `z`) or a leftover's (`bak`, `orig`, `old`) does, the
 two together are a tag too: `backup.tar.gz` gets both `ext:.gz` and `ext:.tar.gz`, and
@@ -88,18 +88,27 @@ still counts as one: `syslog.1.gz` gets `ext:.gz` and `ext:.1.gz` (since 0.8.31;
 `libfoo.so.1` got `ext:.1`). Each file gets a claim of its own, as `hk tag add` makes, so `hk tag rm`
 removes one without touching the rest.
 
-Only `hk add` does this. Files written through the mount (with `cp`, `mv` or an editor)
-get no extension tag, nor did files added before 0.8.7 (nor `ext:.tar.gz` and the
-like before 0.8.8).
-
-`scripts/tag-backfill.py` tags what's already in the soup, once: it walks the mounted
-soup and gives each committed file the `ext:` tags of its name, and `mime:` tags of
-what `file` sniffs of its first 64 KiB: `mime:image/png` with `mime:image/*`, and
+It's tagged with its type too, as `file` sniffs it of its first 64 KiB: `mime:image/png` with `mime:image/*`, and
 `mime:text/plain` with `mime:text/*` too for anything `file` reads as text, such as
 JSON or SVG. A MIME type is a best guess for finding things by, not the one thing a
 file is. What `file` doesn't recognize (`application/octet-stream`) and empty files get
 none. Under `tags/` these show as `mime:image%2Fpng` (see [[Mount#Tags and queries]]).
-It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone
+
+This is done for (since 0.13.3; before, only `hk add` gave `ext:` tags, and nothing `mime:`):
+
+- what `hk add` and `hk watch add` add;
+- what's new, renamed or changed in a watched folder or through the mount, as files
+  unpacked by `unzip` are, once it's committed. A renamed file gets its new name's tags
+  and keeps its old one's, as it was known by that too. What's saved over a file is
+  sniffed afresh, so the new contents have the type they are now.
+
+Only tags that are missing are given, and only to what's new under its name, so a tag
+taken off with `hk tag rm` stays off till the file is renamed or changed. The tags
+follow a moment after the commit, as `file` isn't run while the catalog is held for
+writing. A machine with no `file` command gives `ext:` tags alone.
+
+`scripts/tag-backfill.py` gives the same tags to what was in the soup before that: it
+walks the mounted soup and looks at each committed file. It only reports what it would do unless given `--apply`; `--no-mime` tags by name alone
 and reads nothing. `--fix-versions` also takes off the `ext:.1`-style tags the older
 rule gave a version's last number. Sniffing fetches whatever this machine doesn't hold, a second or more
 a file, so it reads `--jobs` files at once (16 by default). With `--apply` the `ext:`

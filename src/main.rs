@@ -1988,7 +1988,7 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
                 client.ask(vec!["keep".to_owned(), "add".to_owned(), added.root.to_string()])?;
             }
             if !client.is_visitor() {
-                ask_said(added, &mut |words| client.ask(words).map(drop).map_err(anyhow::Error::from))?;
+                ask_said(&added, &mut |words| client.ask(words).map(drop).map_err(anyhow::Error::from))?;
             }
         },
         Command::Cat { cid } => {
@@ -2067,7 +2067,7 @@ fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
             if !no_keep {
                 local.ask(&["keep".to_owned(), "add".to_owned(), added.root.to_string()])?;
             }
-            ask_said(added, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
+            ask_said(&added, &mut |words| local.ask(&words).map(drop).map_err(anyhow::Error::from))?;
         },
         Command::Cat { cid } => {
             let cid = cid.block(Some(&dir.to_path_buf()))?;
@@ -2117,7 +2117,8 @@ fn run(args: Args) -> anyhow::Result<()> {
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
-            open_repo(args.repo)?.batch_breathing(|repo| {
+            let mut repo = open_repo(args.repo)?;
+            let added = repo.batch_breathing(|repo| {
                 let added = if nocopy {
                     add(&importer, &path, quiet, &mut InPlace::new(repo))?
                 } else {
@@ -2126,8 +2127,10 @@ fn run(args: Args) -> anyhow::Result<()> {
                 if !no_keep {
                     repo.keep_as(&added.root, copies)?;
                 }
-                say_added(repo, added)
-            })
+                added.mtimes.iter().try_for_each(|(cid, mtime)| repo.say_mtime(cid, *mtime))?;
+                anyhow::Ok(added)
+            })?;
+            Ok(holokeep::tags::sniff::tag_files(&mut repo, &added.files)?)
         },
         Command::Cat { cid } => {
             let cid = cid.block(args.repo.as_ref())?;
@@ -4013,11 +4016,11 @@ fn share(dir: Option<&PathBuf>, repo: &Catalog, anchor: &Link, who: &str, comman
     reload(&place)
 }
 
-/// What `hk add` has added: its root, each tag for what it's of, and when
+/// What `hk add` has added: its root, each file that isn't empty, and when
 /// each file and directory was last modified.
 struct Added {
     root: Link,
-    tags: Vec<(String, Link)>,
+    files: Vec<(PathBuf, Link)>,
     mtimes: Vec<(Link, i64)>,
 }
 
@@ -4030,22 +4033,20 @@ fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink)
     if path == Path::new("-") {
         let root = importer.add_file(std::io::stdin().lock(), sink)?;
         out!("{}", root.cid);
-        return Ok(Added { root: root.cid.into(), tags: Vec::new(), mtimes: Vec::new() });
+        return Ok(Added { root: root.cid.into(), files: Vec::new(), mtimes: Vec::new() });
     }
 
     // Report paths relative to the parent, like Kubo
     let base = path.parent().unwrap_or_else(|| Path::new(""));
-    let (mut tags, mut mtimes) = (Vec::new(), Vec::new());
+    let (mut files, mut mtimes) = (Vec::new(), Vec::new());
     let mut report = |p: &Path, link: &dag::DagLink| {
         if !quiet {
             let rel = p.strip_prefix(base).unwrap_or(p);
             out!("added {} {}", link.cid, rel.display());
         }
         mtimes.extend(holokeep::import::mtime(p).map(|mtime| (link.cid.clone().into(), mtime)));
-        if let Some(name) = p.file_name()
-            && std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file())
-        {
-            tags.extend(holokeep::tags::extensions(name).into_iter().map(|tag| (tag, Link::from(link.cid.clone()))));
+        if std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+            files.push((p.to_path_buf(), link.cid.clone().into()));
         }
     };
     let Some(root) = importer.add_path(path, sink, &mut report)? else {
@@ -4054,27 +4055,29 @@ fn add(importer: &Importer, path: &Path, quiet: bool, sink: &mut impl BlockSink)
     if quiet {
         out!("{}", root.cid);
     }
-    Ok(Added { root: root.cid.into(), tags, mtimes })
+    Ok(Added { root: root.cid.into(), files, mtimes })
 }
 
-/// Tag what's been added, and say when it was last modified.
-fn say_added(repo: &Catalog, added: Added) -> anyhow::Result<()> {
-    for (tag, cid) in added.tags {
-        repo.tag(&cid, &tag_cid(&tag, false)?)?;
-    }
-    for (cid, mtime) in added.mtimes {
-        repo.say_mtime(&cid, mtime)?;
-    }
-    Ok(())
-}
 
 /// Ask a node to tag what's been added, and say when it was last modified,
 /// a few hundred blocks at a time.
 #[cfg(feature = "net")]
-fn ask_said(added: Added, ask: &mut impl FnMut(Vec<String>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+fn ask_said(added: &Added, ask: &mut impl FnMut(Vec<String>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    use std::io::Read as _;
+    use holokeep::tags::{extensions, sniff};
     let mut by_tag: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-    for (tag, cid) in added.tags {
-        by_tag.entry(tag).or_default().push(cid.to_string());
+    for files in added.files.chunks(sniff::BATCH) {
+        // One that's gone since reads as empty, which is of no type
+        let heads: Vec<Vec<u8>> = files.iter().map(|(path, _)| {
+            let mut head = Vec::new();
+            let read = std::fs::File::open(path).and_then(|file| file.take(sniff::SNIFFED.try_into().unwrap_or(u64::MAX)).read_to_end(&mut head));
+            read.map_or_else(|_| Vec::new(), |_| head)
+        }).collect();
+        for ((path, cid), types) in files.iter().zip(sniff::sniff(&heads)?) {
+            for tag in path.file_name().map(extensions).unwrap_or_default().into_iter().chain(types) {
+                by_tag.entry(tag).or_default().push(cid.to_string());
+            }
+        }
     }
     for (tag, cids) in by_tag {
         for some in cids.chunks(500) {
@@ -5622,8 +5625,12 @@ fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
             let importer = importer(&chunker, max_file_links, hidden)?;
             let canonical = std::fs::canonicalize(&path).with_context(|| format!("watching {}", path.display()))?;
             let base = canonical.parent().unwrap_or_else(|| Path::new("")).to_owned();
+            let mut files = Vec::new();
             repo.batch_breathing(|repo| {
                 let mut report = |p: &Path, link: &dag::DagLink| {
+                    if std::fs::symlink_metadata(p).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+                        files.push((p.to_path_buf(), link.cid.clone().into()));
+                    }
                     if !quiet {
                         out!("added {} {}", link.cid, p.strip_prefix(&base).unwrap_or(p).display());
                     }
@@ -5639,7 +5646,8 @@ fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
                     out!("watching {} on {}", mount.path.display(), mount.anchor);
                 }
                 anyhow::Ok(())
-            })
+            })?;
+            Ok(holokeep::tags::sniff::tag_files(&mut repo, &files)?)
         },
         WatchCommand::Ls { files, path } => {
             let path = path.map(|path| std::fs::canonicalize(&path).unwrap_or(path));

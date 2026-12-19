@@ -209,7 +209,13 @@ impl Remounts {
                     let importing = mount.clone();
                     let root = tokio::task::spawn_blocking(move || {
                         let mut catalog = crate::store::Catalog::open_repo(&dir).map_err(|e| e.to_string())?;
-                        catalog.remount(&importing).map_err(|e| e.to_string())
+                        let was = catalog.anchor_value(&importing.anchor).map_err(|e| e.to_string())?;
+                        let root = catalog.remount(&importing).map_err(|e| e.to_string())?;
+                        let fresh = crate::tags::sniff::fresh(&catalog, was.as_ref(), &root);
+                        if let Err(e) = crate::tags::sniff::tag_files(&mut catalog, &fresh) {
+                            eprintln!("not all that's new in {} was tagged with its type: {e}", importing.path.display());
+                        }
+                        Ok(root)
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));

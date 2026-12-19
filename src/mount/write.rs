@@ -654,6 +654,7 @@ impl Committer {
                 }
                 self.changes(&anchor) == changes
             };
+            let was = catalog.anchor_shown(&anchor).ok().flatten();
             let imported = import(catalog, &mount, &still);
             self.imported(&mount.path);
             let gave_way = holding.borrow().is_none();
@@ -667,6 +668,10 @@ impl Committer {
                         (was != it.pace).then_some(it.pace)
                     });
                     eprintln!("{anchor} is {value} now");
+                    let fresh = crate::tags::sniff::fresh(catalog, was.as_ref(), &value);
+                    if let Err(e) = crate::tags::sniff::tag_files(catalog, &fresh) {
+                        eprintln!("not all that's new in {anchor} was tagged with its type: {e}");
+                    }
                     if self.folds.load(Ordering::Relaxed) {
                         self.fold(catalog, &mount);
                     }
