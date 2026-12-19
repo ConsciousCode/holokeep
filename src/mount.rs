@@ -1972,7 +1972,7 @@ impl Filesystem for Soup {
         match self.rename(parent.0, name, newparent.0, newname, flags.contains(RenameFlags::RENAME_NOREPLACE)) {
             Ok(()) => {
                 if let Some((asker, moved)) = moving {
-                    asker.note(&moved);
+                    asker.note(moved);
                 }
                 reply.ok();
             },

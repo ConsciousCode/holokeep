@@ -204,6 +204,27 @@ you edit the Markdown, the PDF is still made from the Markdown as it was, so it'
 as `changed since`, and `--stale` finds it. Make the PDF again and say so again, and
 it's up to date.
 
+`hk shell`, naming no machine, runs your own shell and watches every command you type in
+it the same way. It signs nothing: what each command made is kept in a list on this
+machine, `seen.db` in the repo, which is never sent anywhere.
+
+```
+hk shell                                  # your shell, till you exit
+hk derive seen [<path>…]                  # what was made, and from what
+hk derive seen --sign <path>…             # say so, as `hk derive add` does, of these and what's under them
+hk derive seen --forget <path>…           # take them off the list
+```
+
+- What a program made after reading several files, up to 20, is listed as `from any of`
+  them. It isn't signed by `--sign`: use `hk derive add` with the right one. Above 20,
+  it's a build, and isn't listed.
+- What's written by the shell itself, as by `echo`, isn't judged, nor is anything hidden,
+  as in `.git/`.
+- A file is listed once it's committed, some seconds to some minutes after. If what it
+  was made from was changed before its first commit, it isn't listed, since the contents
+  it was made from were never kept.
+- Whether the command failed isn't known, as only the shell is told.
+
 It only says where something came from. It doesn't keep the source, so deleting the
 source is still up to you, and nothing is made for you: no command is run when a source
 changes. `hk fs stat` shows both directions, as `made from` and `made into`.

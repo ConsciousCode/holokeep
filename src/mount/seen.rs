@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::{Inode, Soup};
-use crate::making::{Asker, Event};
+use crate::making::{Asker, Event, Stamp, Was};
 use crate::model::Link;
 
 /// How the kernel says a file's opened to be run: what's run isn't read.
@@ -14,6 +14,12 @@ const TO_RUN: i32 = 0x20;
 fn under_anchors(anchor: &Link, rel: &Path) -> PathBuf {
     let top = Path::new("anchors").join(anchor.to_string());
     if rel.as_os_str().is_empty() { top } else { top.join(rel) }
+}
+
+/// How a file stands, as whoever asks the mount is told it does.
+fn stamp(attr: &fuser::FileAttr) -> Option<Stamp> {
+    let since = attr.mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(Stamp::new(attr.size, i64::try_from(since.as_secs()).ok()?, i64::from(since.subsec_nanos())))
 }
 
 impl Soup {
@@ -42,8 +48,9 @@ impl Soup {
         // Opened to write, it may be to change what's there: if it's only
         // to replace it, the kernel has it emptied next (see `saw_emptied`)
         if flags & libc::O_TRUNC == 0 {
-            let was = self.catalog().ok().and_then(|catalog| self.described(&catalog, ino).ok()).and_then(|(cid, _)| cid);
-            asker.note(&Event::Read { pid: asker.pid, path: path.clone(), was: was.map(|cid| cid.to_string()) });
+            let block = self.catalog().ok().and_then(|catalog| self.described(&catalog, ino).ok()).and_then(|(cid, _)| cid);
+            let stamp = if block.is_some() { None } else { self.attr(ino).ok().and_then(|attr| stamp(&attr)) };
+            asker.note(Event::Read { pid: asker.pid, path: path.clone(), was: Was { block: block.map(|cid| cid.to_string()), stamp } });
         }
         if write {
             self.watching.opened(&asker, fh, path, self.dir.as_deref().unwrap_or_else(|| Path::new("")));
@@ -63,7 +70,7 @@ impl Soup {
         if let Some(asker) = self.watching.asker(thread)
             && let Some(path) = self.seen_at(ino)
         {
-            asker.note(&Event::Emptied { pid: asker.pid, path });
+            asker.note(Event::Emptied { pid: asker.pid, path });
         }
     }
 

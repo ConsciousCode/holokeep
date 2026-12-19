@@ -270,6 +270,7 @@ itself, on a socket of the repo's (`shell.sock`, placed as `serve.sock` is), so 
 other process to run, and keeps an anchor for it (see [[#Machine anchors]]). Any other
 anchor can be served as the shell too (`hk serve add <anchor> shell`).
 
+With no machine named, `hk shell` runs your shell here, watched (see [[Claims#Derive]]).
 `hk shell <machine>` opens a shell on a machine, by the name `machines/` gives it or its
 peer ID, and `hk shell <machine> <command>` runs a command there instead. In place of a
 machine it takes the shell's anchor, or a path of the soup mounting it, as

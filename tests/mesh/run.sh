@@ -339,7 +339,13 @@ scenario_edits() {
     sh_on one 'hk derive ls /soup/wiki/loud.txt | grep -qx "from	wiki/other.md	by tr"' || fail "what a command made isn't said to be from what it read"
     sh_on one 'cd /soup/wiki && hk derive run sh -c "cat other.md made.pdf > both.txt"' || fail "one couldn't watch what's made of two"
     ! sh_on one 'hk derive ls /soup/wiki/both.txt' | grep from >/dev/null || fail "said to be from one of two files read"
-    sh_on one 'rm /soup/wiki/loud.txt /soup/wiki/both.txt'
+    # What a shell's commands make is kept, and said only once signed
+    sh_on one 'cd /soup/wiki && echo "cat other.md | tr a-z n-za-m > seen.txt" | hk shell' || fail "one couldn't watch a shell"
+    ! sh_on one 'hk derive ls /soup/wiki/seen.txt' | grep from >/dev/null || fail "what a shell made was said unasked"
+    sh_on one 'hk derive seen | grep -qx "wiki/seen.txt	from wiki/other.md	by tr"' || fail "what a shell made wasn't seen"
+    sh_on one 'hk derive seen --sign /soup/wiki/seen.txt' >/dev/null || fail "one couldn't sign what it saw"
+    sh_on one 'hk derive ls /soup/wiki/seen.txt | grep -qx "from	wiki/other.md	by tr" && [ -z "$(hk derive seen)" ]' || fail "what was signed isn't said, or is still listed"
+    sh_on one 'rm /soup/wiki/loud.txt /soup/wiki/both.txt /soup/wiki/seen.txt'
     sh_on one 'rm /soup/wiki/made.pdf; echo saved over > /soup/wiki/other.md'
     wait_for "two to read it as it was" holds two /soup/wiki/other.md "saved over"
     sh_on one 'hk find "on one"' | grep -q '^wiki/other.md	said on one$' || fail "a note isn't found by its words"

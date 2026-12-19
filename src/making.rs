@@ -7,32 +7,87 @@
 //! that one opens, closes and renames. With nothing watched there's no
 //! such directory, and looking for it is all an open costs.
 //!
-//! What's noted is judged once the command ends, by `made`: conservatively,
-//! as opening a file isn't using it, and what's said is signed.
+//! What's noted is judged once the command ends, by `Job`: conservatively,
+//! as opening a file isn't using it, and what's said is signed. A shell's
+//! commands are watched the same way (`jobs`), but what they make is only
+//! kept here, to be said if the user says so (`seen`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+pub mod jobs;
+pub mod seen;
 
 /// Where in a repo what's being watched is noted.
 pub const DIR: &str = "making";
 /// The most parents looked through for one that's watched.
 const DEEPEST: usize = 64;
-/// How many fields an event is written as, each ended by a NUL.
-const FIELDS: usize = 5;
+/// How many fields an event is written as, each ended by a NUL: the job
+/// it's of, then its own.
+const FIELDS: usize = 6;
+/// How much is noted before it's begun anew, so a shell open for weeks
+/// doesn't fill the disk.
+const LONGEST: u64 = 1 << 20;
+/// The most files noted as read by one process: past it, all that counts is
+/// that there were many.
+const MANY: usize = 1000;
+
+/// How a file stood, to tell if it's been changed since: its size, and
+/// when it was last modified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    size: u64,
+    secs: i64,
+    nanos: i64,
+}
+
+impl Stamp {
+    pub const fn new(size: u64, secs: i64, nanos: i64) -> Self {
+        Self { size, secs, nanos }
+    }
+
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let meta = fs::symlink_metadata(path)?;
+        Ok(Self::new(meta.size(), meta.mtime(), meta.mtime_nsec()))
+    }
+
+    fn written(self) -> String {
+        format!("{} {} {}", self.size, self.secs, self.nanos)
+    }
+
+    fn parsed(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        Some(Self { size: parts.next()?.parse().ok()?, secs: parts.next()?.parse().ok()?, nanos: parts.next()?.parse().ok()? })
+    }
+}
+
+/// What a file was when it was read: its block, or how it stood if it
+/// wasn't committed yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Was {
+    pub block: Option<String>,
+    pub stamp: Option<Stamp>,
+}
+
+/// An event, and the process group of who did it: in a shell, the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Noted {
+    pub job: u32,
+    pub event: Event,
+}
 
 /// Something a process of a watched command did. Paths are the soup's,
 /// under `anchors/` or `cid/`, so they're the same however it's reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A file opened to read, or to change what's in it, and the block it
-    /// was, if it was one yet.
-    Read { pid: u32, path: PathBuf, was: Option<String> },
+    /// A file opened to read, or to change what's in it.
+    Read { pid: u32, path: PathBuf, was: Was },
     /// A file opened to write, by its handle.
     Opened { pid: u32, path: PathBuf, file: String, mount: PathBuf },
     /// A file written to, by each process the first time it does, and what
@@ -46,38 +101,41 @@ pub enum Event {
     Moved { from: PathBuf, to: PathBuf },
 }
 
-impl Event {
+impl Noted {
     fn written(&self) -> Vec<u8> {
         let path = |path: &Path| path.as_os_str().as_bytes().to_vec();
         let text = |text: &str| text.as_bytes().to_vec();
-        let fields: [Vec<u8>; FIELDS] = match self {
-            Self::Read { pid, path: at, was } => [text("read"), text(&pid.to_string()), path(at), text(was.as_deref().unwrap_or_default()), Vec::new()],
-            Self::Opened { pid, path: at, file, mount } => [text("opened"), text(&pid.to_string()), path(at), text(file), path(mount)],
-            Self::Wrote { pid, file, name } => [text("wrote"), text(&pid.to_string()), text(file), text(name), Vec::new()],
-            Self::Emptied { pid, path: at } => [text("emptied"), text(&pid.to_string()), path(at), Vec::new(), Vec::new()],
-            Self::Closed { file } => [text("closed"), text(file), Vec::new(), Vec::new(), Vec::new()],
-            Self::Moved { from, to } => [text("moved"), path(from), path(to), Vec::new(), Vec::new()],
+        let job = text(&self.job.to_string());
+        let own: [Vec<u8>; 5] = match &self.event {
+            Event::Read { pid, path: at, was } => [text("read"), text(&pid.to_string()), path(at), text(was.block.as_deref().unwrap_or_default()), text(&was.stamp.map(Stamp::written).unwrap_or_default())],
+            Event::Opened { pid, path: at, file, mount } => [text("opened"), text(&pid.to_string()), path(at), text(file), path(mount)],
+            Event::Wrote { pid, file, name } => [text("wrote"), text(&pid.to_string()), text(file), text(name), Vec::new()],
+            Event::Emptied { pid, path: at } => [text("emptied"), text(&pid.to_string()), path(at), Vec::new(), Vec::new()],
+            Event::Closed { file } => [text("closed"), text(file), Vec::new(), Vec::new(), Vec::new()],
+            Event::Moved { from, to } => [text("moved"), path(from), path(to), Vec::new(), Vec::new()],
         };
-        fields.into_iter().flat_map(|mut field| {
+        std::iter::once(job).chain(own).flat_map(|mut field| {
             field.push(0);
             field
         }).collect()
     }
 
     fn parsed(fields: &[&[u8]]) -> Option<Self> {
-        let [kind, a, b, c, d] = fields else { return None };
+        let [job, kind, a, b, c, d] = fields else { return None };
         let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        let pid = || std::str::from_utf8(a).ok().and_then(|pid| pid.parse().ok());
-        Some(match *kind {
-            b"read" => Self::Read { pid: pid()?, path: path(b), was: Some(text(c)).filter(|was| !was.is_empty()) },
-            b"opened" => Self::Opened { pid: pid()?, path: path(b), file: text(c), mount: path(d) },
-            b"wrote" => Self::Wrote { pid: pid()?, file: text(b), name: text(c) },
-            b"emptied" => Self::Emptied { pid: pid()?, path: path(b) },
-            b"closed" => Self::Closed { file: text(a) },
-            b"moved" => Self::Moved { from: path(a), to: path(b) },
+        let number = |bytes: &[u8]| std::str::from_utf8(bytes).ok().and_then(|number| number.parse().ok());
+        let pid = || number(a);
+        let event = match *kind {
+            b"read" => Event::Read { pid: pid()?, path: path(b), was: Was { block: Some(text(c)).filter(|block| !block.is_empty()), stamp: Stamp::parsed(&text(d)) } },
+            b"opened" => Event::Opened { pid: pid()?, path: path(b), file: text(c), mount: path(d) },
+            b"wrote" => Event::Wrote { pid: pid()?, file: text(b), name: text(c) },
+            b"emptied" => Event::Emptied { pid: pid()?, path: path(b) },
+            b"closed" => Event::Closed { file: text(a) },
+            b"moved" => Event::Moved { from: path(a), to: path(b) },
             _ => return None,
-        })
+        };
+        Some(Self { job: number(job)?, event })
     }
 }
 
@@ -85,6 +143,13 @@ impl Event {
 #[derive(Debug)]
 pub struct Watch {
     log: PathBuf,
+    reading: File,
+    /// What's noted in from now on, once what's been read of the other is
+    /// all there is.
+    next: Option<File>,
+    /// What's been read of an event not all there yet.
+    part: Vec<u8>,
+    read: u64,
 }
 
 impl Watch {
@@ -103,17 +168,48 @@ impl Watch {
         }
         let log = dir.join(std::process::id().to_string());
         File::create(&log)?;
+        let reading = File::open(&log)?;
         // A command's children left by their own parent become this one's,
         // so they're still found to be under it
         rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
-        Ok(Self { log })
+        Ok(Self { log, reading, next: None, part: Vec::new(), read: 0 })
     }
 
-    /// What's been noted so far.
-    pub fn events(&self) -> io::Result<Vec<Event>> {
-        let noted = fs::read(&self.log)?;
-        let fields: Vec<&[u8]> = noted.split(|&byte| byte == 0).collect();
-        Ok(fields.chunks_exact(FIELDS).filter_map(Event::parsed).collect())
+    fn read_on(&mut self) -> io::Result<()> {
+        let read = self.reading.read_to_end(&mut self.part)?;
+        self.read = self.read.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
+    /// What's been noted since this was last asked.
+    pub fn more(&mut self) -> io::Result<Vec<Noted>> {
+        self.read_on()?;
+        if let Some(next) = self.next.take() {
+            self.reading = next;
+            self.read = 0;
+            self.read_on()?;
+        }
+        if self.read > LONGEST {
+            // Replaced, so that there's always one to note in. What's being
+            // noted in the old one as it goes is read the next time
+            let new = self.log.with_extension("new");
+            File::create(&new)?;
+            self.next = Some(File::open(&new)?);
+            fs::rename(&new, &self.log)?;
+        }
+        let mut found = Vec::new();
+        let fields: Vec<&[u8]> = self.part.split_inclusive(|&byte| byte == 0).collect();
+        let mut used = 0usize;
+        for event in fields.chunks_exact(FIELDS) {
+            if event.last().is_none_or(|last| !last.ends_with(&[0])) {
+                break;
+            }
+            used = event.iter().fold(used, |used, field| used.saturating_add(field.len()));
+            let event: Vec<&[u8]> = event.iter().map(|field| field.strip_suffix(&[0]).unwrap_or(field)).collect();
+            found.extend(Noted::parsed(&event));
+        }
+        self.part.drain(..used);
+        Ok(found)
     }
 }
 
@@ -135,9 +231,10 @@ fn watched(dir: &Path) -> HashMap<u32, PathBuf> {
     entries.filter_map(Result::ok).filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path()))).collect()
 }
 
-/// A process: its id, what it's called, and its parent's id.
+/// A process: its id and its group's, what it's called, and its parent's id.
 struct Process {
     pid: u32,
+    job: u32,
     name: String,
     parent: u32,
 }
@@ -148,24 +245,27 @@ impl Process {
         let status = fs::read(format!("/proc/{thread}/status")).ok()?;
         let status = String::from_utf8_lossy(&status);
         let said = |what: &str| status.lines().find_map(|line| line.strip_prefix(what)?.strip_prefix(":\t")).map(str::to_owned);
-        Some(Self { pid: said("Tgid")?.parse().ok()?, name: said("Name")?, parent: said("PPid")?.parse().ok()? })
+        let pid: u32 = said("Tgid")?.parse().ok()?;
+        let group = rustix::process::getpgid(rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)).ok()?;
+        Some(Self { pid, job: u32::try_from(group.as_raw_nonzero().get()).ok()?, name: said("Name")?, parent: said("PPid")?.parse().ok()? })
     }
 }
 
 /// A process of a watched command, and where what it does is noted.
 pub struct Asker {
     pub pid: u32,
+    job: u32,
     log: PathBuf,
 }
 
 impl Asker {
     /// Note what it's done. Nothing that asked for it fails for this.
-    pub fn note(&self, event: &Event) {
-        note(&self.log, event);
+    pub fn note(&self, event: Event) {
+        note(&self.log, &Noted { job: self.job, event });
     }
 }
 
-fn note(log: &Path, event: &Event) {
+fn note(log: &Path, event: &Noted) {
     // Never made here: it's gone once nobody's watching. Written at once,
     // so that what several threads note isn't mixed
     let noted = OpenOptions::new().append(true).open(log).and_then(|mut log| log.write_all(&event.written()));
@@ -212,7 +312,7 @@ impl Watching {
         let mut parent = asking.parent;
         for _ in 0..DEEPEST {
             if let Some(log) = watched.get(&parent) {
-                return Some(Asker { pid: asking.pid, log: log.clone() });
+                return Some(Asker { pid: asking.pid, job: asking.job, log: log.clone() });
             }
             if parent <= 1 {
                 return None;
@@ -230,7 +330,7 @@ impl Watching {
     /// Note a file opened to write.
     pub fn opened(&self, asker: &Asker, fh: u64, path: PathBuf, mount: &Path) {
         self.open().insert(fh, Writing { log: asker.log.clone(), threads: BTreeSet::new() });
-        asker.note(&Event::Opened { pid: asker.pid, path, file: Self::file(fh), mount: mount.to_path_buf() });
+        asker.note(Event::Opened { pid: asker.pid, path, file: Self::file(fh), mount: mount.to_path_buf() });
     }
 
     /// Note a file being written to, if it's one watched, the first time a
@@ -238,9 +338,9 @@ impl Watching {
     pub fn wrote(&self, fh: u64, thread: u32) {
         let log = self.open().get_mut(&fh).and_then(|writing| writing.threads.insert(thread).then(|| writing.log.clone()));
         if let Some(log) = log
-            && let Some(Process { pid, name, .. }) = Process::of(thread)
+            && let Some(Process { pid, job, name, .. }) = Process::of(thread)
         {
-            note(&log, &Event::Wrote { pid, file: Self::file(fh), name });
+            note(&log, &Noted { job, event: Event::Wrote { pid, file: Self::file(fh), name } });
         }
     }
 
@@ -248,13 +348,13 @@ impl Watching {
     pub fn closed(&self, fh: u64) {
         let writing = self.open().remove(&fh);
         if let Some(writing) = writing {
-            note(&writing.log, &Event::Closed { file: Self::file(fh) });
+            note(&writing.log, &Noted { job: 0, event: Event::Closed { file: Self::file(fh) } });
         }
     }
 }
 
-/// A file a command read, and the block it was then, if it was one.
-pub type Source = (PathBuf, Option<String>);
+/// A file a command read, and what it was then.
+pub type Source = (PathBuf, Was);
 
 /// What a file a command wrote was made from, as far as can be told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,7 +362,7 @@ pub enum From {
     /// What wrote it read only this.
     One(Source),
     /// What wrote it read several, any of which may be only its settings.
-    Several(BTreeSet<PathBuf>),
+    Several(BTreeMap<PathBuf, Was>),
     /// What wrote it read what was there before.
     Itself,
     /// Nothing the command read is in the soup.
@@ -299,72 +399,158 @@ impl Output {
     }
 }
 
-/// What a command made from what.
+/// The paths that are this one or under it.
+fn under<T>(paths: &BTreeMap<PathBuf, T>, top: &Path) -> Vec<PathBuf> {
+    paths.range::<Path, _>((std::ops::Bound::Included(top), std::ops::Bound::Unbounded)).map(|(path, _)| path).take_while(|path| path.starts_with(top)).cloned().collect()
+}
+
+/// Where something is once what it's in, or it, is moved.
+fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+}
+
+/// What a command has done so far, and what it's made from what.
 ///
-/// A file is said to be from another only if what wrote it read one file of the soup and no more, or read none
-/// and the whole command read one, as at the end of a pipe. A program that
-/// reads its settings too is of two, and which it's from isn't known.
-pub fn made(events: &[Event]) -> Vec<Made> {
-    let mut reads: BTreeMap<u32, BTreeMap<PathBuf, Option<String>>> = BTreeMap::new();
-    let mut outputs: BTreeMap<PathBuf, Output> = BTreeMap::new();
-    let mut open: BTreeSet<&str> = BTreeSet::new();
-    for event in events {
+/// A file is said to be from another only if what wrote it read one file of
+/// the soup and no more, or read none and the whole command read one, as at
+/// the end of a pipe. A program that reads its settings too is of two, and
+/// which it's from isn't known.
+#[derive(Debug, Default)]
+pub struct Job {
+    reads: BTreeMap<u32, BTreeMap<PathBuf, Was>>,
+    outputs: BTreeMap<PathBuf, Output>,
+    open: BTreeSet<String>,
+    /// Where each file it's had open to write is now.
+    paths: HashMap<String, PathBuf>,
+}
+
+impl Job {
+    /// Whether anything it wrote is still open.
+    pub fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    pub fn add(&mut self, event: Event) {
         match event {
             // What it wrote itself, read back, is no source of it
-            Event::Read { pid, path, .. } if outputs.get(path).is_some_and(|output| output.pids().contains(pid)) => {},
+            Event::Read { pid, path, .. } if self.outputs.get(&path).is_some_and(|output| output.pids().contains(&pid)) => {},
             Event::Read { pid, path, was } => {
-                reads.entry(*pid).or_default().entry(path.clone()).or_insert_with(|| was.clone());
+                let reads = self.reads.entry(pid).or_default();
+                if reads.len() < MANY {
+                    reads.entry(path).or_insert(was);
+                }
             },
             Event::Opened { pid, path, file, mount } => {
-                let output = outputs.entry(path.clone()).or_default();
-                output.openers.insert(*pid);
+                self.paths.insert(file.clone(), path.clone());
+                let output = self.outputs.entry(path).or_default();
+                output.openers.insert(pid);
                 output.files.insert(file.clone());
-                output.mount.clone_from(mount);
-                open.insert(file);
+                output.mount = mount;
+                self.open.insert(file);
             },
             Event::Wrote { pid, file, name } => {
-                if let Some(output) = outputs.values_mut().find(|output| output.files.contains(file)) {
-                    output.writers.insert(*pid);
-                    output.by = Some(name.clone());
+                if let Some(output) = self.paths.get(&file).and_then(|path| self.outputs.get_mut(path)) {
+                    output.writers.insert(pid);
+                    output.by = Some(name);
                 }
             },
             // Opened only to be written anew
             Event::Emptied { pid, path } => {
-                if let Some(reads) = reads.get_mut(pid) {
-                    reads.remove(path);
+                if let Some(reads) = self.reads.get_mut(&pid) {
+                    reads.remove(&path);
                 }
             },
             Event::Closed { file } => {
-                open.remove(file.as_str());
+                self.open.remove(&file);
             },
             Event::Moved { from, to } => {
-                let moving: Vec<PathBuf> = outputs.keys().filter(|path| path.starts_with(from)).cloned().collect();
-                for path in moving {
-                    if let (Some(output), Ok(rest)) = (outputs.remove(&path), path.strip_prefix(from)) {
-                        outputs.insert(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, output);
+                for path in under(&self.outputs, &from) {
+                    if let (Some(output), Some(now)) = (self.outputs.remove(&path), moved(&path, &from, &to)) {
+                        self.paths.extend(output.files.iter().map(|file| (file.clone(), now.clone())));
+                        self.outputs.insert(now, output);
                     }
                 }
             },
         }
     }
-    let all: BTreeMap<PathBuf, Option<String>> = reads.values().flatten().map(|(path, was)| (path.clone(), was.clone())).collect();
-    outputs.into_iter().map(|(path, output)| {
-        let own: BTreeMap<PathBuf, Option<String>> = output.pids().iter().filter_map(|pid| reads.get(pid)).flatten().map(|(path, was)| (path.clone(), was.clone())).collect();
-        let sources = if own.is_empty() { &all } else { &own };
-        let from = if output.files.iter().any(|file| open.contains(file.as_str())) {
-            From::Open
-        } else if sources.contains_key(&path) {
-            From::Itself
-        } else {
-            let mut each = sources.iter();
-            match (each.next(), each.next()) {
-                (None, _) => From::Nothing,
-                (Some((source, was)), None) => From::One((source.clone(), was.clone())),
-                _ => From::Several(sources.keys().cloned().collect()),
+
+    /// What it's made, and from what.
+    pub fn made(self) -> Vec<Made> {
+        let Self { reads, outputs, open, .. } = self;
+        let gathered = |reads: Vec<&BTreeMap<PathBuf, Was>>| -> BTreeMap<PathBuf, Was> { reads.into_iter().flatten().map(|(path, was)| (path.clone(), was.clone())).collect() };
+        let all = gathered(reads.values().collect());
+        outputs.into_iter().map(|(path, output)| {
+            let own = gathered(output.pids().iter().filter_map(|pid| reads.get(pid)).collect());
+            let sources = if own.is_empty() { &all } else { &own };
+            let from = if output.files.iter().any(|file| open.contains(file)) {
+                From::Open
+            } else if sources.contains_key(&path) {
+                From::Itself
+            } else {
+                let mut each = sources.iter();
+                match (each.next(), each.next()) {
+                    (None, _) => From::Nothing,
+                    (Some((source, was)), None) => From::One((source.clone(), was.clone())),
+                    _ => From::Several(sources.clone()),
+                }
+            };
+            Made { path, mount: output.mount, by: output.by, from }
+        }).collect()
+    }
+}
+
+/// What became of a file that was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    /// It isn't there any more.
+    Gone,
+    Empty,
+    /// It, or what it's from, isn't committed yet.
+    Waiting,
+    /// It's the same block as what it's from.
+    Copy,
+    /// What it's from was changed before it was committed, or it's from
+    /// nothing that's known.
+    Unknown,
+    Made { block: String, from: Vec<(PathBuf, String)> },
+}
+
+/// Find the blocks of a file made and of what it's from, as the mount says
+/// they are now.
+pub fn settle(made: &Made) -> Settled {
+    let at = made.mount.join(&made.path);
+    match fs::symlink_metadata(&at) {
+        Err(_) => return Settled::Gone,
+        Ok(meta) if meta.len() == 0 => return Settled::Empty,
+        Ok(_) => {},
+    }
+    let Ok(block) = block_at(&at) else { return Settled::Gone };
+    let Some(block) = block else { return Settled::Waiting };
+    let sources: Vec<(&PathBuf, &Was)> = match &made.from {
+        From::One((path, was)) => vec![(path, was)],
+        From::Several(read) => read.iter().collect(),
+        From::Itself | From::Nothing | From::Open => return Settled::Unknown,
+    };
+    let mut from = Vec::new();
+    for (path, was) in sources {
+        let source = if let Some(block) = &was.block { block.clone() } else {
+            let at = made.mount.join(path);
+            if was.stamp.is_none() || Stamp::at(&at).ok() != was.stamp {
+                return Settled::Unknown;
+            }
+            match block_at(&at) {
+                Ok(Some(block)) => block,
+                Ok(None) => return Settled::Waiting,
+                Err(_) => return Settled::Unknown,
             }
         };
-        Made { path, mount: output.mount, by: output.by, from }
-    }).collect()
+        if source == block {
+            return Settled::Copy;
+        }
+        from.push((path.clone(), source));
+    }
+    Settled::Made { block, from }
 }
 
 /// The block a file is, as the mount it's reached through says: none if
@@ -381,10 +567,13 @@ pub fn block_at(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Leave an interrupt from the terminal to the command being run, which
-/// gets it too, so that what it made is still judged once it ends.
-pub fn leave_interrupts() {
-    for signal in [libc::SIGINT, libc::SIGQUIT] {
+/// Leave an interrupt from the terminal to the command being run.
+///
+/// It gets it too, so what it made is still judged once it ends. The same
+/// goes for the terminal being closed, and for what's said after a
+/// shell that had the terminal to itself.
+pub fn leave_signals() {
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTTOU] {
         // SAFETY: ignoring a signal runs no code of ours
         unsafe {
             libc::signal(signal, libc::SIG_IGN);
@@ -396,8 +585,12 @@ pub fn leave_interrupts() {
 mod tests {
     use super::*;
 
+    fn was(path: &str) -> Was {
+        Was { block: Some(format!("was {path}")), stamp: None }
+    }
+
     fn read(pid: u32, path: &str) -> Event {
-        Event::Read { pid, path: path.into(), was: Some(format!("was {path}")) }
+        Event::Read { pid, path: path.into(), was: was(path) }
     }
 
     /// Opened, written to by `name` and closed.
@@ -411,11 +604,17 @@ mod tests {
     }
 
     fn one(path: &str) -> From {
-        From::One((path.into(), Some(format!("was {path}"))))
+        From::One((path.into(), was(path)))
+    }
+
+    fn made(events: &[Vec<Event>]) -> Vec<Made> {
+        let mut job = Job::default();
+        events.concat().into_iter().for_each(|event| job.add(event));
+        job.made()
     }
 
     fn judged(events: &[Vec<Event>]) -> Vec<(String, From)> {
-        made(&events.concat()).into_iter().map(|made| (made.path.display().to_string(), made.from)).collect()
+        made(events).into_iter().map(|made| (made.path.display().to_string(), made.from)).collect()
     }
 
     #[test]
@@ -424,7 +623,7 @@ mod tests {
         assert_eq!(pdf, [("a.pdf".into(), one("a.md"))]);
         // Its settings may be the one that matters, or not
         let several = judged(&[vec![read(5, "a.md"), read(5, "conf")], wrote(5, "a.pdf", "pandoc")]);
-        assert_eq!(several, [("a.pdf".into(), From::Several(["a.md".into(), "conf".into()].into()))]);
+        assert_eq!(several, [("a.pdf".into(), From::Several([("a.md".into(), was("a.md")), ("conf".into(), was("conf"))].into()))]);
         assert_eq!(judged(&[wrote(5, "log", "date")]), [("log".into(), From::Nothing)]);
         // Each process of a command is judged by what it read itself
         let each = judged(&[vec![read(5, "a.md")], wrote(5, "a.pdf", "pandoc"), vec![read(6, "b.md")], wrote(6, "b.pdf", "pandoc")]);
@@ -452,7 +651,7 @@ mod tests {
         // A shell opened it for what it ran, having read its script
         let mut opened = wrote(4, "new/x", "sh");
         opened[1] = Event::Wrote { pid: 5, file: "4 new/x".into(), name: "gzip".into() };
-        let found = made(&[vec![read(4, "script"), read(5, "a")], opened, vec![moved]].concat());
+        let found = made(&[vec![read(4, "script"), read(5, "a")], opened, vec![moved]]);
         assert_eq!(found, [Made { path: "done/x".into(), mount: "/soup".into(), by: Some("gzip".into()), from: one("a") }]);
         let open = judged(&[vec![read(5, "a")], wrote(5, "b", "x")[..2].to_vec()]);
         assert_eq!(open, [("b".into(), From::Open)]);
@@ -461,19 +660,33 @@ mod tests {
     #[test]
     fn what_s_noted_is_read_back_whatever_its_name() {
         let scratch = crate::testutil::Scratch::new("making");
-        let watch = Watch::start(scratch.path()).expect("watch");
+        let mut watch = Watch::start(scratch.path()).expect("watch");
         let events = [
-            Event::Read { pid: 1, path: "a\nb\tc".into(), was: None },
+            Event::Read { pid: 1, path: "a\nb\tc".into(), was: Was { block: None, stamp: Some(Stamp::new(7, -1, 5)) } },
+            Event::Read { pid: 1, path: "d".into(), was: was("d") },
             Event::Opened { pid: 2, path: "anchors/x".into(), file: "3.4".into(), mount: "/soup".into() },
             Event::Emptied { pid: 2, path: "anchors/x".into() },
             Event::Wrote { pid: 5, file: "3.4".into(), name: "cat".into() },
             Event::Closed { file: "3.4".into() },
             Event::Moved { from: "x".into(), to: "y".into() },
         ];
+        let events = events.map(|event| Noted { job: 9, event });
         for event in &events {
             note(&watch.log, event);
         }
-        assert_eq!(watch.events().expect("events"), events);
+        assert_eq!(watch.more().expect("events"), events);
+        assert_eq!(watch.more().expect("events"), [], "each once");
+        // However much there is, however it comes
+        let big = Noted { job: 1, event: Event::Read { pid: 2, path: "x".repeat(300_000).into(), was: Was::default() } };
+        for round in 0..20 {
+            let file = OpenOptions::new().append(true).open(&watch.log).expect("log");
+            let (first, rest) = (&big.written()[..100], &big.written()[100..]);
+            (&file).write_all(first).expect("write");
+            assert_eq!(watch.more().expect("events"), [], "round {round}: not all there");
+            (&file).write_all(rest).expect("write");
+            assert_eq!(watch.more().expect("events"), std::slice::from_ref(&big), "round {round}");
+        }
+        assert!(fs::metadata(&watch.log).expect("log").len() <= 2 * LONGEST, "begun anew");
         // This process is watching, not watched; what it runs is watched
         let watching = Watching::new(scratch.path());
         assert!(watching.asker(std::process::id()).is_none());
