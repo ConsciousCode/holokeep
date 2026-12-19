@@ -1388,6 +1388,11 @@ impl Soup {
         self.handles().get(&fh).is_some_and(|handle| handle.writable)
     }
 
+    /// The anchor and path of a file open in a work directory.
+    pub(super) fn written_at(&self, fh: u64) -> Option<(Link, PathBuf)> {
+        self.handles().get(&fh).and_then(|handle| Some((handle.anchor.clone()?, handle.rel.clone())))
+    }
+
     /// Open a file, to write if `write`: what's written goes to a copy of
     /// it in its anchor's work directory. Returns a handle, or 0 for what's
     /// read straight from the soup.

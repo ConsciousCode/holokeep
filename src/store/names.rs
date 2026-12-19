@@ -336,6 +336,23 @@ impl Catalog {
         Ok(trash)
     }
 
+    /// Where an anchor is in the soup now, from its top: the top itself for
+    /// the root anchor. None if nothing there mounts it.
+    pub fn anchor_place(&self, anchor: &Link) -> Result<Option<PathBuf>> {
+        let Some(id) = self.db.lookup(anchor.multihash())? else {
+            return Ok(None);
+        };
+        let paths = self.climb()?.paths_of_anchor(id)?;
+        Ok(paths.iter()
+            .filter(|path| !path.starts_with(b"anchors/"))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            // Where it was mounted once, something else may be now
+            .find(|path| crate::fs::find(self, path).is_ok_and(|found| {
+                (found.anchor.as_ref() == Some(anchor) && found.rel.as_os_str().is_empty())
+                    || found.at.is_some_and(|at| crate::fs::mount_point(self, &at).ok().flatten().as_ref() == Some(anchor))
+            })))
+    }
+
     /// Where each of these blocks is in the soup: the paths, from its top,
     /// of the files and directories it's of. Where it's there now, if it
     /// is; else where an older version of what's there had it; else where

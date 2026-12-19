@@ -468,7 +468,7 @@ Checklist:
   - [x] Search by words over names, notes and tags, what's mounted nowhere included (`hk find`; unit test `words_are_found_in_names_notes_and_tags`)
   - [x] Search in text files too, by an index the node keeps of their words, with what's new read in the background rather than as it's added (unit tests `what_s_new_is_read_once_and_its_words_found` and `words_are_found_in_names_notes_and_tags`; on a copy of a catalog with 42,229 text files, indexed in 7 s)
   - [x] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started (unit tests `what_s_imported_says_when_it_was_modified` and `what_s_imported_is_shown_with_its_mtime`, and the mesh tests' `thin`)
-  - [x] `Derive`: that one file was made from others, as a PDF from its Markdown, and what's made from something changed since (`hk derive`; unit test `what_s_made_from_something_is_of_it_as_it_was`, and the mesh tests' `edits`)
+  - [x] `Derive`: that one file was made from others, as a PDF from its Markdown, and what's made from something changed since (`hk derive`), said by `hk derive run` of what a command makes from the one file it reads (unit tests `what_s_made_from_something_is_of_it_as_it_was` and in `making`, and the mesh tests' `edits`)
   - [ ] What's at a path through the mount itself, as extended attributes
   - [ ] `copies=0`: caches the mesh may drop whole under pressure
   - [ ] Detaching files, not only directories
@@ -652,6 +652,7 @@ $hk tag find <name>                 # the blocks with a tag
 $hk note <path> <text> [--from <url>]  # say something of a file or folder
 $hk attr ls|get|set|rm ...          # what's said of it, and anything else to say, as extended attributes
 $hk derive add <made> <from>... [--by <how>]  # say what it was made from
+$hk derive run [--by <how>] <command>...      # run it, and say what each file it wrote was made from
 $hk derive ls [<path>] [--stale]   # what's made from what, or only what's out of date
 $hk find <word>...                  # what's in the soup, by names, notes, tags and text
 $hk keep add|rm <cid>...            # keep blocks and what they link to, or stop

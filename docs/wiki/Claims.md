@@ -178,6 +178,27 @@ hk derive ls --stale               # everything made from what's changed since
 hk derive rm <made> [<from>…]      # take it back
 ```
 
+`run` says it for you:
+
+```
+hk derive run [--by <how>] <command>…     # as: hk derive run pandoc a.md -o a.pdf
+```
+
+It runs the command, and the mount notes which files of the soup its processes open.
+When it's done, each file it wrote is said to be made from the file read by the process
+that wrote it, if that read **only one**. If it read none itself, as at the end of a
+pipe, it's from the one file the whole command read. `by` is the name of the program that
+wrote it, unless you give another; the rest of the command line isn't kept, as it may
+hold a password. It tells you what it said, and what it didn't and why:
+
+- What read several files is left for you to say with `hk derive add`, as some may be
+  only settings. They're listed.
+- What's changed in place, as by `sed -i`, isn't from anything else.
+- Nothing is said if the command fails, nor of an empty file, nor of a copy, which is the
+  same block.
+- Only what's read and written through a mount on this machine is seen. Files outside the
+  soup aren't, nor is work handed to a program already running.
+
 Like a note, it's said of contents, but it isn't said again of what replaces them. If
 you edit the Markdown, the PDF is still made from the Markdown as it was, so it's listed
 as `changed since`, and `--stale` finds it. Make the PDF again and say so again, and

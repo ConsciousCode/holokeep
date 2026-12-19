@@ -35,6 +35,8 @@ pub mod same;
 pub mod fs;
 pub mod health;
 #[cfg(feature = "fuse")]
+pub mod making;
+#[cfg(feature = "fuse")]
 pub mod mount;
 #[cfg(feature = "fuse")]
 pub mod mounts;

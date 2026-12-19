@@ -581,6 +581,17 @@ enum DeriveCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Run a command, and say what each file it wrote in the soup was made
+    /// from, if what wrote it read only one file there. Nothing's said of
+    /// what read several, as some may be settings, nor if the command fails
+    #[cfg(feature = "fuse")]
+    Run {
+        /// What made it, if not the name of the program that did
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Take back that something was made from others, or from anything if
     /// none's named, printing the tombs
     Rm { made: Named, from: Vec<Named> },
@@ -1484,7 +1495,7 @@ fn main() {
         eprintln!("Error: {e:#}");
         std::process::exit(1);
     }
-    if let Some(&ended) = SHELL_ENDED.get() {
+    if let Some(&ended) = ENDED.get() {
         std::process::exit(ended);
     }
 }
@@ -2225,8 +2236,8 @@ fn run(args: Args) -> anyhow::Result<()> {
     }
 }
 
-/// How the shell `hk shell` ran ended, for hk to end as.
-static SHELL_ENDED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+/// How what `hk shell` or `hk derive run` ran ended, for hk to end as.
+static ENDED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 
 /// Run a shell, or a command, on the machine serving an anchor as its
 /// shell: through this node's, unless it's this one.
@@ -2235,7 +2246,7 @@ fn shell(dir: &Path, target: &str, command: &[String]) -> anyhow::Result<()> {
     let (client, root) = attach_own(dir, target, holokeep::machine::SHELL)?;
     let command = (!command.is_empty()).then(|| command.join(" "));
     let ended = holokeep::shell::client::run(&client, root, command.as_deref(), &mut io::stdout())?;
-    let _ = SHELL_ENDED.set(ended);
+    let _ = ENDED.set(ended);
     Ok(())
 }
 
@@ -2437,7 +2448,8 @@ fn mount(repo: PathBuf, dir: &Path, read_only: bool) -> anyhow::Result<()> {
     // Anchors this node serves are reached through its services
     #[cfg(feature = "net")]
     let node = holokeep::net::mesh::node_key(&repo).ok().map(|key| (repo.clone(), key.public().to_peer_id().to_bytes()));
-    let soup = holokeep::mount::Soup::new(Box::new(move || Catalog::open_repo(&repo)), fetcher);
+    let watched = repo.clone();
+    let soup = holokeep::mount::Soup::new(Box::new(move || Catalog::open_repo(&repo)), fetcher).watching(&watched);
     #[cfg(feature = "net")]
     let soup = match node {
         Some((repo, node)) => soup.serving(repo, node),
@@ -4413,6 +4425,10 @@ fn repo_stat(repo: &Catalog) -> anyhow::Result<()> {
 
 /// `hk derive`: what's made from what.
 fn derive(repo: Option<PathBuf>, command: DeriveCommand) -> anyhow::Result<()> {
+    #[cfg(feature = "fuse")]
+    if let DeriveCommand::Run { by, command } = &command {
+        return derive_run(repo, by.as_deref(), command);
+    }
     let mut repo = repo_as_written(repo)?;
     let several = |repo: &Catalog, named: Vec<Named>| named.into_iter().map(|named| contents_of(repo, named)).collect::<anyhow::Result<Vec<_>>>();
     match command {
@@ -4422,6 +4438,8 @@ fn derive(repo: Option<PathBuf>, command: DeriveCommand) -> anyhow::Result<()> {
                 out!("{claim}");
             }
         },
+        #[cfg(feature = "fuse")]
+        DeriveCommand::Run { .. } => {},
         DeriveCommand::Rm { made, from } => {
             let (made, from) = (contents_of(&repo, made)?, several(&repo, from)?);
             for tomb in repo.batch(|repo| repo.unsay_made(&made, &from))? {
@@ -4432,6 +4450,153 @@ fn derive(repo: Option<PathBuf>, command: DeriveCommand) -> anyhow::Result<()> {
         DeriveCommand::Ls { what: None, stale } => list_made(&repo, stale)?,
     }
     Ok(())
+}
+
+/// How long `hk derive run` waits for what a command wrote to be closed and
+/// committed.
+#[cfg(feature = "fuse")]
+const SETTLING: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `hk derive run`: run a command, then say what it made from what, as the
+/// mount saw it. What it says goes to stderr, as stdout's the command's.
+#[cfg(feature = "fuse")]
+fn derive_run(repo: Option<PathBuf>, by: Option<&str>, command: &[std::ffi::OsString]) -> anyhow::Result<()> {
+    use holokeep::making::{self, From, Watch};
+    use std::os::unix::process::ExitStatusExt as _;
+    let dir = repo_dir(repo.clone())?;
+    anyhow::ensure!(!foreign(&dir), "this repo is another user's: only its owner can say what's made in it");
+    let (program, args) = command.split_first().context("nothing to run")?;
+    // What's written already is committed first, so what's read is a block
+    drop(repo_as_written(repo.clone())?);
+    let watch = Watch::start(&dir).context("watching what it does")?;
+    let mut child = std::process::Command::new(program).args(args).spawn().with_context(|| format!("running {}", program.display()))?;
+    making::leave_interrupts();
+    let status = child.wait()?;
+    let _ = ENDED.set(status.code().unwrap_or_else(|| status.signal().unwrap_or_default().saturating_add(128)));
+    // The last close of each is told to the mount a moment after it's done
+    let started = std::time::Instant::now();
+    let found = loop {
+        let found = making::made(&watch.events()?);
+        if started.elapsed() > SETTLING || !found.iter().any(|made| made.from == From::Open) {
+            break found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    drop(watch);
+    if found.is_empty() {
+        eprintln!("it wrote nothing in the soup, so nothing's said of what it made");
+        return Ok(());
+    }
+    if !status.success() {
+        eprintln!("it failed, so nothing's said of the {} it wrote", files(found.len()));
+        return Ok(());
+    }
+    let mut repo = repo_as_written(repo)?;
+    let judged = judge(&repo, found, by)?;
+    repo.batch(|repo| judged.said.iter().try_for_each(|(made, from, by)| repo.say_made(made, std::slice::from_ref(from), by.as_deref()).map(drop)))?;
+    for (how, paths) in judged.told {
+        eprintln!("{}", match paths.as_slice() {
+            [path] => format!("{path}: {how}"),
+            [path, ..] => format!("{path} and {} more: {how}", paths.len().saturating_sub(1)),
+            [] => how,
+        });
+    }
+    Ok(())
+}
+
+/// What's to be said of what a command wrote.
+#[cfg(feature = "fuse")]
+#[derive(Default)]
+struct Judged {
+    /// What was made from what, and by what.
+    said: Vec<(Link, Link, Option<String>)>,
+    /// What to tell of each file, those told the same together.
+    told: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Find the blocks of what a command wrote, and what each was made from.
+#[cfg(feature = "fuse")]
+fn judge(repo: &Catalog, found: Vec<holokeep::making::Made>, by: Option<&str>) -> anyhow::Result<Judged> {
+    use holokeep::making::{From, block_at};
+    let mut judged = Judged::default();
+    let mut placed = Placed::default();
+    let started = std::time::Instant::now();
+    for made in found {
+        let at = made.mount.join(&made.path);
+        // Gone again by now, as what's only for a while is
+        let Ok(meta) = std::fs::symlink_metadata(&at) else { continue };
+        let mut block = block_at(&at)?;
+        while block.is_none() && started.elapsed() < SETTLING {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            block = block_at(&at)?;
+        }
+        let by = by.map(str::to_owned).or(made.by);
+        let who = by.as_deref().unwrap_or("what wrote it");
+        let how = match (made.from, block) {
+            (From::Nothing, _) => "not said, as nothing it's from is in the soup".to_owned(),
+            (From::Itself, _) => "changed in place, so not said to be from anything".to_owned(),
+            (From::Open, _) => "not said, as it's still open".to_owned(),
+            (From::Several(read), _) => {
+                let first = read.iter().take(5).map(|path| placed.shown(repo, path)).collect::<anyhow::Result<Vec<_>>>()?;
+                let more = if read.len() > first.len() { ", …" } else { "" };
+                format!("not said, as {who} read {}: {}{more}. `hk derive add` says which", files(read.len()), first.join(", "))
+            },
+            (From::One(_), _) if meta.len() == 0 => "not said, as it's empty".to_owned(),
+            (From::One(_), None) => "not said, as it isn't committed yet".to_owned(),
+            (From::One((path, was)), Some(block)) => {
+                let was = match was {
+                    Some(was) => Some(was),
+                    None => block_at(&made.mount.join(&path)).ok().flatten(),
+                };
+                match was {
+                    Some(was) if was == block => "the same as what it's from".to_owned(),
+                    Some(was) => {
+                        judged.said.push((block.parse()?, was.parse()?, by.clone()));
+                        format!("made from {}{}", placed.shown(repo, &path)?, by.map(|by| format!(", by {by}")).unwrap_or_default())
+                    },
+                    None => format!("not said, as {} isn't committed yet", placed.shown(repo, &path)?),
+                }
+            },
+        };
+        judged.told.entry(how).or_default().push(placed.shown(repo, &made.path)?);
+    }
+    Ok(judged)
+}
+
+/// "1 file", or "2 files".
+#[cfg(feature = "fuse")]
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".to_owned() } else { format!("{n} files") }
+}
+
+/// Where anchors are in the soup, as they're looked up.
+#[cfg(feature = "fuse")]
+#[derive(Default)]
+struct Placed(std::collections::HashMap<String, Option<PathBuf>>);
+
+#[cfg(feature = "fuse")]
+impl Placed {
+    /// A path under `anchors/` as it is from the top of the soup, if its
+    /// anchor is somewhere there.
+    fn shown(&mut self, repo: &Catalog, path: &Path) -> anyhow::Result<String> {
+        let mut names = path.components();
+        let (Some(top), Some(name)) = (names.next(), names.next()) else { return Ok(path.display().to_string()) };
+        let name = name.as_os_str().to_string_lossy().into_owned();
+        if top.as_os_str() != "anchors" {
+            return Ok(path.display().to_string());
+        }
+        let place = if let Some(place) = self.0.get(&name) { place.clone() } else {
+            let place = repo.anchor_place(&name.parse()?)?;
+            self.0.insert(name, place.clone());
+            place
+        };
+        let rest = names.as_path();
+        Ok(match place {
+            None => path.display().to_string(),
+            Some(place) if rest.as_os_str().is_empty() => place.display().to_string(),
+            Some(place) => place.join(rest).display().to_string(),
+        })
+    }
 }
 
 /// The repo, with what's been written through the mount committed, so

@@ -56,6 +56,7 @@ use crate::store::overlay;
 
 use crate::rules;
 mod parents;
+mod seen;
 mod served;
 mod write;
 use write::{Committer, Filler, Handle};
@@ -453,6 +454,8 @@ pub struct Soup {
     /// the threads requests of them are answered on.
     served: Arc<served::Servers>,
     pool: served::Pool,
+    /// The commands whose reading and writing is noted (`hk derive run`).
+    watching: crate::making::Watching,
 }
 
 /// A directory's rules file, as read: which it was, and its rules.
@@ -585,7 +588,15 @@ impl Soup {
             dir: None,
             served: Arc::new(served::Servers::none()),
             pool: served::Pool::default(),
+            watching: crate::making::Watching::default(),
         }
+    }
+
+    /// Noting what commands watched in `repo` read and write.
+    #[must_use]
+    pub fn watching(mut self, repo: &Path) -> Self {
+        self.watching = crate::making::Watching::new(repo);
+        self
     }
 
     /// How long the kernel may take what it's told of an inode as still
@@ -1734,7 +1745,7 @@ impl Filesystem for Soup {
         self.finish();
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(&self, req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
         // What's served is read as it is, never from the kernel's cache
         if let Some(ctx) = self.served_ctx_for(ino.0) {
             self.pool.run(move || match ctx.open(ino.0, flags.0) {
@@ -1745,7 +1756,11 @@ impl Filesystem for Soup {
         }
         let write = flags.0 & libc::O_ACCMODE != libc::O_RDONLY;
         let _writing = write.then(|| self.writing());
-        match self.open(ino.0, write, write && flags.0 & libc::O_TRUNC != 0) {
+        let opened = self.open(ino.0, write, write && flags.0 & libc::O_TRUNC != 0);
+        if let Ok(fh) = opened {
+            self.saw_opened(req.pid(), ino.0, fh, flags.0);
+        }
+        match opened {
             // Opened through what's been replaced, it reads what replaced it,
             // which mustn't go in that's cache among what it was
             Ok(fh) if !self.inodes().is_current(ino.0) => reply.opened(FileHandle(fh), FopenFlags::FOPEN_DIRECT_IO),
@@ -1770,7 +1785,7 @@ impl Filesystem for Soup {
         }
     }
 
-    fn write(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags, _flags: OpenFlags, _lock: Option<LockOwner>, reply: ReplyWrite) {
+    fn write(&self, req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags, _flags: OpenFlags, _lock: Option<LockOwner>, reply: ReplyWrite) {
         if self.served.holds(fh.0) {
             let (servers, data) = (Arc::clone(&self.served), data.to_vec());
             self.pool.run(move || match servers.write(fh.0, offset, &data).unwrap_or(Err(Errno::EBADF)) {
@@ -1781,12 +1796,15 @@ impl Filesystem for Soup {
         }
         let _writing = self.writing();
         match self.write(fh.0, offset, data) {
-            Ok(n) => reply.written(u32::try_from(n).unwrap_or(u32::MAX)),
+            Ok(n) => {
+                self.watching.wrote(fh.0, req.pid());
+                reply.written(u32::try_from(n).unwrap_or(u32::MAX));
+            },
             Err(e) => reply.error(e),
         }
     }
 
-    fn copy_file_range(&self, _req: &Request, ino_in: INodeNo, fh_in: FileHandle, offset_in: u64, _ino_out: INodeNo, fh_out: FileHandle, offset_out: u64, len: u64, _flags: CopyFileRangeFlags, reply: ReplyWrite) {
+    fn copy_file_range(&self, req: &Request, ino_in: INodeNo, fh_in: FileHandle, offset_in: u64, _ino_out: INodeNo, fh_out: FileHandle, offset_out: u64, len: u64, _flags: CopyFileRangeFlags, reply: ReplyWrite) {
         // What a server holds is copied as it's read and written, by `cp`
         if self.served.holds(fh_in.0) || self.served.holds(fh_out.0) {
             reply.error(Errno::EXDEV);
@@ -1794,7 +1812,10 @@ impl Filesystem for Soup {
         }
         let _writing = self.writing();
         match self.copy_range((ino_in.0, fh_in.0, offset_in), (fh_out.0, offset_out), len) {
-            Ok(n) => reply.written(u32::try_from(n).unwrap_or(u32::MAX)),
+            Ok(n) => {
+                self.watching.wrote(fh_out.0, req.pid());
+                reply.written(u32::try_from(n).unwrap_or(u32::MAX));
+            },
             Err(e) => reply.error(e),
         }
     }
@@ -1810,6 +1831,7 @@ impl Filesystem for Soup {
         }
         let _writing = self.is_writable(fh.0).then(|| self.writing());
         self.release(fh.0);
+        self.watching.closed(fh.0);
         reply.ok();
     }
 
@@ -1833,7 +1855,7 @@ impl Filesystem for Soup {
         }
     }
 
-    fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, flags: i32, reply: ReplyCreate) {
+    fn create(&self, req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, flags: i32, reply: ReplyCreate) {
         if let Some(ctx) = self.served_ctx_for(parent.0) {
             let name = name.to_owned();
             self.pool.run(move || match ctx.create(parent.0, &name, flags, mode & !umask) {
@@ -1844,7 +1866,10 @@ impl Filesystem for Soup {
         }
         let _writing = self.writing();
         match self.create_with(parent.0, name, mode & !umask) {
-            Ok((attr, fh)) => reply.created(&TTL, &attr, Generation(0), FileHandle(fh), FopenFlags::empty()),
+            Ok((attr, fh)) => {
+                self.saw_made(req.pid(), fh);
+                reply.created(&TTL, &attr, Generation(0), FileHandle(fh), FopenFlags::empty());
+            },
             Err(e) => reply.error(e),
         }
     }
@@ -1943,8 +1968,14 @@ impl Filesystem for Soup {
             return;
         }
         let _writing = self.writing();
+        let moving = self.sees_moving(req.pid(), (parent.0, name), (newparent.0, newname));
         match self.rename(parent.0, name, newparent.0, newname, flags.contains(RenameFlags::RENAME_NOREPLACE)) {
-            Ok(()) => reply.ok(),
+            Ok(()) => {
+                if let Some((asker, moved)) = moving {
+                    asker.note(&moved);
+                }
+                reply.ok();
+            },
             Err(e) => reply.error(e),
         }
     }
@@ -1954,7 +1985,7 @@ impl Filesystem for Soup {
     #[allow(clippy::too_many_arguments, reason = "the trait's")]
     fn setattr(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         mode: Option<u32>,
         _uid: Option<u32>,
@@ -1984,6 +2015,9 @@ impl Filesystem for Soup {
         {
             reply.error(e);
             return;
+        }
+        if size == Some(0) {
+            self.saw_emptied(req.pid(), ino.0);
         }
         let mtime = mtime.map(|time| match time {
             TimeOrNow::SpecificTime(time) => time,

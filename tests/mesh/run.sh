@@ -333,6 +333,13 @@ scenario_edits() {
     ! sh_on two 'hk derive ls --stale' | grep made.pdf >/dev/null || fail "it's not out of date yet"
     sh_on two 'echo saved over again > /soup/wiki/other.md'
     wait_for "one to find it's out of date" sh_on one 'hk derive ls --stale | grep -q "^wiki/made.pdf	from wiki/other.md	changed since	by hand$"'
+    # What a command makes is seen by the mount: from the one file it read,
+    # whatever its program read to run, and from neither if it read two
+    sh_on one 'cd /soup/wiki && hk derive run sh -c "tr a-z A-Z < other.md > loud.txt; tr a-z A-Z < other.md > loud.txt" 2>&1 | grep -qx "wiki/loud.txt: made from wiki/other.md, by tr"' || fail "one couldn't watch what's made"
+    sh_on one 'hk derive ls /soup/wiki/loud.txt | grep -qx "from	wiki/other.md	by tr"' || fail "what a command made isn't said to be from what it read"
+    sh_on one 'cd /soup/wiki && hk derive run sh -c "cat other.md made.pdf > both.txt"' || fail "one couldn't watch what's made of two"
+    ! sh_on one 'hk derive ls /soup/wiki/both.txt' | grep from >/dev/null || fail "said to be from one of two files read"
+    sh_on one 'rm /soup/wiki/loud.txt /soup/wiki/both.txt'
     sh_on one 'rm /soup/wiki/made.pdf; echo saved over > /soup/wiki/other.md'
     wait_for "two to read it as it was" holds two /soup/wiki/other.md "saved over"
     sh_on one 'hk find "on one"' | grep -q '^wiki/other.md	said on one$' || fail "a note isn't found by its words"
