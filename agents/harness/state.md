@@ -378,12 +378,22 @@ git and in the watch.
   clearing out Unsorted and Downloads. The watch on `~/Downloads` stays: they like
   it as a folder that adds whatever's put in it. Its anchor is mounted nowhere;
   the soup's `Downloads` is another.
+- **Attributes** (0.13.0, schema 26, 2026-12-18, [[said-of-contents-and-carried]]):
+  `hk note`, `hk attr`, `hk find`, any `user.*` xattr through the mount; carried with
+  tags to what's saved over a file; tags can be given again; CID ends indexed. **The
+  user must run `hk-update` for it**: the schema's raised, so an older daemon is refused.
+  Limits: what's renamed and edited in one commit loses them, and a file not yet
+  committed can't take one (ENOTSUP), so `cp -a` loses xattrs. **Next, agreed**: mtimes
+  at import as `hk.mtime` attrs, and 1970 in place of the mount's start where none's
+  known; then `derive` claims. **To talk over**: an inventory and cues for what's
+  forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
+  since a point".
 - **`name@^/`** (0.12.11, [[parents-are-name-at-caret]], replacing 0.12.10's
   `@=`): links to each folder a name's block is in; `cid/<short>` and
   `anchors/<short>` link to the full CID, and `hk fs` takes short names there too.
   `hk fs stat` says `within` for the anchor a path is in, `anchor` for a mount
-  point's. Looking up a short name reads every hash: **index CID ends with the next
-  schema change**, as the user asked. `hk fs` and `hk shell` don't take `@^` yet.
+  point's. `hk fs` doesn't take `@^` or `@@`: put off, as the user agreed, till
+  something more general does both.
   An unmounted anchor `…qmmhd4penyyy` mounts the wiki anchor a second time (and
   has its own `.obsidian`): told the user.
 - **Keys by name in listings** (0.12.9, [[keys-shown-by-name]]): each machine

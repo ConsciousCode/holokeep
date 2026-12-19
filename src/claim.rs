@@ -10,7 +10,8 @@
 //! may do in a mesh (see `grants`). And `Same`, which says its targets
 //! are the same, read through a lens (see `same`). And `Public`, which
 //! says its targets and what they link to may be given to anyone who
-//! asks, and whether to say so.
+//! asks, and whether to say so. And `Attr`, which says something of its
+//! targets by name, as a note about a file.
 //!
 //! Signatures are claims about claims, rather than inside them, so equal
 //! claims stay equal blocks whoever makes them, and small ones dissolve.
@@ -46,6 +47,9 @@ pub struct Group {
     /// Sorted by CID bytes and distinct.
     target: Vec<Link>,
     into: Link,
+    /// Which time, from 0, left out when 0: as for a keep, saying so again
+    /// once it's been tombed takes a new claim.
+    n: u64,
 }
 
 /// "Mark a block as collectable." Locally a claim it targets is retracted
@@ -278,6 +282,38 @@ pub struct Name {
     n: u64,
 }
 
+/// What an attribute says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Bytes(Vec<u8>),
+    Integer(i128),
+    Link(Link),
+}
+
+/// "The targets' attribute `name` is `value`", in place of what `prev` say.
+///
+/// A name is an extended attribute's, without its `user.`: `xdg.comment`
+/// is a note, as the mount shows it. Names under `hk.` are what a machine
+/// worked out, not what anyone said. With no value, the targets have none:
+/// taking one away is an attr too, not a tomb, so each name has one
+/// history, by `prev`, as an anchor's sets are.
+///
+/// `prev` may be of other targets: what a file said, saved over, is said
+/// again of what it's become, after the claim it's from. So a claim is
+/// replaced only by one about the same thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attr {
+    /// Sorted by CID bytes and distinct.
+    target: Vec<Link>,
+    name: String,
+    value: Option<Value>,
+    /// When it was first said, in seconds since the epoch, if anyone said it.
+    at: Option<u64>,
+    /// Sorted by CID bytes and distinct; left out when empty.
+    prev: Vec<Link>,
+}
+
 /// Any claim this understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
@@ -295,6 +331,7 @@ pub enum Claim {
     Same(Same),
     Public(Public),
     Name(Name),
+    Attr(Attr),
 }
 
 /// Sort links by their bytes and drop repeats, making them a set.
@@ -311,8 +348,17 @@ impl Group {
     /// A group of the targets, if there are any.
     pub fn new(target: impl IntoIterator<Item = Link>, into: Link) -> Option<Self> {
         let target = set(target);
-        (!target.is_empty()).then_some(Self { target, into })
+        (!target.is_empty()).then_some(Self { target, into, n: 0 })
     }
+
+    /// The same group, but the `n`th time.
+    #[must_use]
+    pub const fn again(mut self, n: u64) -> Self {
+        self.n = n;
+        self
+    }
+
+    pub const fn n(&self) -> u64 { self.n }
 
     pub fn target(&self) -> &[Link] { &self.target }
 
@@ -611,6 +657,87 @@ impl Name {
     pub const fn n(&self) -> u64 { self.n }
 }
 
+impl Attr {
+    /// The longest a name may be, in bytes: what Linux lets an extended
+    /// attribute's be, less its `user.`.
+    pub const LONGEST: usize = 250;
+
+    /// A note about a file, as freedesktop names it.
+    pub const NOTE: &str = "xdg.comment";
+
+    /// Where a file's from.
+    pub const SOURCE: &str = "xdg.origin.url";
+
+    /// What names what a machine worked out begin with.
+    pub const WORKED_OUT: &str = "hk.";
+
+    /// The targets' attribute, if there are any and its name's fit for an
+    /// extended attribute's: not empty, nor longer than `LONGEST`, and
+    /// nothing that isn't printed.
+    pub fn new(target: impl IntoIterator<Item = Link>, name: impl Into<String>, value: Option<Value>) -> Option<Self> {
+        let (target, name) = (set(target), name.into());
+        let fit = !name.is_empty() && name.len() <= Self::LONGEST && !name.chars().any(char::is_control);
+        (!target.is_empty() && fit).then_some(Self { target, name, value, at: None, prev: Vec::new() })
+    }
+
+    /// The same, first said at this time, if anyone said it.
+    #[must_use]
+    pub const fn at(mut self, at: Option<u64>) -> Self {
+        self.at = at;
+        self
+    }
+
+    /// The same, in place of these.
+    #[must_use]
+    pub fn after(mut self, prev: Vec<Link>) -> Self {
+        self.prev = set(prev);
+        self
+    }
+
+    fn fields(&self) -> BTreeMap<String, Ipld> {
+        let mut map = BTreeMap::from([("name".to_owned(), Ipld::String(self.name.clone()))]);
+        if let Some(value) = &self.value {
+            map.insert("value".to_owned(), match value {
+                Value::Text(text) => Ipld::String(text.clone()),
+                Value::Bytes(bytes) => Ipld::Bytes(bytes.clone()),
+                Value::Integer(n) => Ipld::Integer(*n),
+                Value::Link(link) => Ipld::Link(link.clone()),
+            });
+        }
+        if let Some(at) = self.at {
+            map.insert("at".to_owned(), Ipld::Integer(at.into()));
+        }
+        if !self.prev.is_empty() {
+            map.insert("prev".to_owned(), links(&self.prev));
+        }
+        map
+    }
+
+    pub fn target(&self) -> &[Link] { &self.target }
+
+    pub fn name(&self) -> &str { &self.name }
+
+    /// What it says, or none if it takes away what was said.
+    pub const fn value(&self) -> Option<&Value> { self.value.as_ref() }
+
+    /// When it was first said, if anyone said it.
+    pub const fn said(&self) -> Option<u64> { self.at }
+
+    /// The claims this one replaces, where they're about the same thing.
+    pub fn prev(&self) -> &[Link] { &self.prev }
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Bytes(bytes) => f.write_str(&String::from_utf8_lossy(bytes)),
+            Self::Integer(n) => write!(f, "{n}"),
+            Self::Link(link) => write!(f, "{link}"),
+        }
+    }
+}
+
 impl Lost {
     /// A report of the targets lost, if there are any.
     pub fn new(target: impl IntoIterator<Item = Link>, at: u64) -> Option<Self> {
@@ -624,16 +751,48 @@ impl Lost {
 }
 
 /// A serve claim's fields, taken from its map.
+/// Which time a claim's made, taken from its map: 0 if it doesn't say,
+/// and none if what it says is no such thing.
+fn parse_n(map: &mut BTreeMap<String, Ipld>) -> Option<u64> {
+    match map.remove("n") {
+        Some(Ipld::Integer(n)) => u64::try_from(n).ok().filter(|&n| n > 0),
+        Some(_) => None,
+        None => Some(0),
+    }
+}
+
+/// An attr claim's fields but its type and targets, taken from its map.
+fn parse_attr(map: &mut BTreeMap<String, Ipld>, target: Vec<Link>) -> Option<Attr> {
+    let Ipld::String(name) = map.remove("name")? else {
+        return None;
+    };
+    let value = match map.remove("value") {
+        Some(Ipld::String(text)) => Some(Value::Text(text)),
+        Some(Ipld::Bytes(bytes)) => Some(Value::Bytes(bytes)),
+        Some(Ipld::Integer(n)) => Some(Value::Integer(n)),
+        Some(Ipld::Link(link)) => Some(Value::Link(link)),
+        Some(_) => return None,
+        None => None,
+    };
+    let at = match map.remove("at") {
+        Some(Ipld::Integer(at)) => Some(u64::try_from(at).ok()?),
+        Some(_) => return None,
+        None => None,
+    };
+    let prev = match map.remove("prev") {
+        Some(Ipld::List(prev)) if !prev.is_empty() => link_list(prev)?,
+        Some(_) => return None,
+        None => Vec::new(),
+    };
+    Some(Attr::new(target, name, value)?.at(at).after(prev))
+}
+
 /// A public claim's mode and time from its map, taken out of it.
 fn parse_public(map: &mut BTreeMap<String, Ipld>, target: Vec<Link>) -> Option<Public> {
     let Ipld::String(mode) = map.remove("mode")? else {
         return None;
     };
-    let n = match map.remove("n") {
-        Some(Ipld::Integer(n)) => u64::try_from(n).ok().filter(|&n| n > 0)?,
-        Some(_) => return None,
-        None => 0,
-    };
+    let n = parse_n(map)?;
     Some(Public::new(target, mode)?.again(n))
 }
 
@@ -642,11 +801,7 @@ fn parse_name(map: &mut BTreeMap<String, Ipld>, target: Vec<Link>) -> Option<Nam
     let Ipld::String(name) = map.remove("name")? else {
         return None;
     };
-    let n = match map.remove("n") {
-        Some(Ipld::Integer(n)) => u64::try_from(n).ok().filter(|&n| n > 0)?,
-        Some(_) => return None,
-        None => 0,
-    };
+    let n = parse_n(map)?;
     Some(Name::new(target, name)?.again(n))
 }
 
@@ -773,6 +928,7 @@ impl Claim {
             Self::Same(same) => same.target(),
             Self::Public(public) => public.target(),
             Self::Name(name) => name.target(),
+            Self::Attr(attr) => attr.target(),
         }
     }
 
@@ -793,12 +949,19 @@ impl Claim {
             Self::Same(_) => "same",
             Self::Public(_) => "public",
             Self::Name(_) => "name",
+            Self::Attr(_) => "attr",
         }
     }
 
     fn to_ipld(&self) -> Ipld {
         let (kind, mut map) = match self {
-            Self::Group(group) => ("group", BTreeMap::from([("into".to_owned(), Ipld::Link(group.into.clone()))])),
+            Self::Group(group) => {
+                let mut map = BTreeMap::from([("into".to_owned(), Ipld::Link(group.into.clone()))]);
+                if group.n > 0 {
+                    map.insert("n".to_owned(), Ipld::Integer(group.n.into()));
+                }
+                ("group", map)
+            },
             Self::Keep(keep) => {
                 let mut map = BTreeMap::new();
                 if keep.n > 0 {
@@ -868,13 +1031,7 @@ impl Claim {
                 }
                 ("serve", map)
             },
-            Self::Same(same) => {
-                let mut map = BTreeMap::new();
-                if let Some(lens) = &same.as_ {
-                    map.insert("as".to_owned(), Ipld::String(lens.clone()));
-                }
-                ("same", map)
-            },
+            Self::Same(same) => ("same", same.as_.iter().map(|lens| ("as".to_owned(), Ipld::String(lens.clone()))).collect()),
             Self::Public(public) => {
                 let mut map = BTreeMap::from([("mode".to_owned(), Ipld::String(public.mode.clone()))]);
                 if public.n > 0 {
@@ -889,6 +1046,7 @@ impl Claim {
                 }
                 ("name", map)
             },
+            Self::Attr(attr) => ("attr", attr.fields()),
         };
         map.insert("claim".to_owned(), Ipld::String(kind.to_owned()));
         map.insert("target".to_owned(), links(self.target()));
@@ -940,14 +1098,10 @@ impl Claim {
                 let Ipld::Link(into) = map.remove("into")? else {
                     return None;
                 };
-                Self::Group(Group::new(target.clone(), into)?)
+                Self::Group(Group::new(target.clone(), into)?.again(parse_n(&mut map)?))
             },
             "keep" => {
-                let n = match map.remove("n") {
-                    Some(Ipld::Integer(n)) => u64::try_from(n).ok().filter(|&n| n > 0)?,
-                    Some(_) => return None,
-                    None => 0,
-                };
+                let n = parse_n(&mut map)?;
                 let copies = match map.remove("copies") {
                     Some(Ipld::Integer(copies)) => Some(u64::try_from(copies).ok().filter(|&copies| copies > 0)?),
                     Some(_) => return None,
@@ -1020,6 +1174,7 @@ impl Claim {
             },
             "public" => Self::Public(parse_public(&mut map, target.clone())?),
             "name" => Self::Name(parse_name(&mut map, target.clone())?),
+            "attr" => Self::Attr(parse_attr(&mut map, target.clone())?),
             _ => return None,
         };
         // Nothing else, sorted and distinct already, and canonical dag-cbor
@@ -1249,6 +1404,39 @@ mod tests {
         assert_ne!(announced.cid(), served.cid());
         assert_ne!(announced.cid(), again.cid());
         assert_eq!(Claim::Public(Public::new([cid(b"a")], Public::ANNOUNCE).expect("public").again(0)).cid(), announced.cid(), "0 is left out");
+    }
+
+    /// An attribute says one thing by name, in place of what was said; it
+    /// reads back as it was made, and only so. A tag can be given again.
+    #[test]
+    fn an_attribute_is_said_by_name_after_what_it_replaces() {
+        let file = cid(b"a file");
+        let note = |text: &str| Attr::new([file.clone()], Attr::NOTE, Some(Value::Text(text.to_owned()))).expect("attr");
+        let first = Claim::Attr(note("from a webtoon"));
+        assert!(first.dissolves(), "short, it's its own CID");
+        let second = Claim::Attr(note("from the webtoon Some Kind of Love").at(Some(1_797_552_000)).after(vec![first.cid()]));
+        let taken = Claim::Attr(Attr::new([file.clone()], Attr::NOTE, None).expect("attr").after(vec![second.cid()]));
+        let mut all = vec![first, second, taken];
+        for value in [Value::Bytes(vec![0, 255]), Value::Integer(-5), Value::Link(file.clone())] {
+            all.push(Claim::Attr(Attr::new([file.clone()], "other", Some(value)).expect("attr")));
+        }
+        let tag = Claim::Group(Group::new([file.clone()], tag("music").expect("tag")).expect("group").again(1));
+        all.push(tag.clone());
+        for claim in &all {
+            assert_eq!(Claim::parse(claim.block().data()).as_ref(), Some(claim));
+        }
+        let Claim::Group(group) = tag else { panic!("a group") };
+        assert_eq!(group.n(), 1);
+        for unfit in ["", "a\nb", &"x".repeat(Attr::LONGEST + 1)] {
+            assert!(Attr::new([file.clone()], unfit, None).is_none(), "{unfit:?}");
+        }
+        let empty = dagcbor::to_vec(&Ipld::Map(BTreeMap::from([
+            ("claim".to_owned(), Ipld::String("attr".to_owned())),
+            ("name".to_owned(), Ipld::String("a".to_owned())),
+            ("prev".to_owned(), Ipld::List(Vec::new())),
+            ("target".to_owned(), links(&[file])),
+        ]))).expect("cbor");
+        assert_eq!(Claim::parse(&empty), None, "an empty prev is left out");
     }
 
     #[test]

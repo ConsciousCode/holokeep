@@ -1130,6 +1130,21 @@ fn tombs_retract_claims() {
     assert_eq!(names, 0);
 }
 
+/// A tomb is forever, so a tag given again is another claim.
+#[test]
+fn a_tag_taken_away_can_be_given_again() {
+    let router = router();
+    let a = raw(b"a");
+    router.put_block(&a, CidVersion::V1).expect("put");
+    for _ in 0..3 {
+        let claim = router.tag(&link(&a), &tag("music")).expect("tag");
+        assert_eq!(router.tag(&link(&a), &tag("music")).expect("tag"), claim, "once is enough");
+        assert_eq!(tagged(&router, "music"), [link(&a)]);
+        assert_eq!(router.untag(&link(&a), &tag("music")).expect("untag").len(), 1);
+        assert!(tagged(&router, "music").is_empty());
+    }
+}
+
 #[test]
 fn untagging_retags_the_rest() {
     let router = router();
@@ -3888,6 +3903,27 @@ fn holds_a_first_event_now(repo: &Catalog, name: &str) {
     assert_eq!(claims.user_of_root(&root.id()).expect("user"), Some(first.name()), "{name}: the old root names them still");
 }
 
+/// What a fixture says of its blocks is still said, and more can be: notes,
+/// and tags given again.
+fn fixture_says(repo: &Catalog, name: &str, expect: &std::collections::HashMap<String, Link>, fixture_tag: &Link) {
+    use crate::claim::{Attr, Value};
+    let claims = repo.claims().expect("claims");
+    let notes = |of: &Link| -> Vec<String> {
+        repo.attrs_of(of.multihash()).expect("attrs").remove(Attr::NOTE).unwrap_or_default().iter().filter_map(|(_, attr)| attr.value()).map(ToString::to_string).collect()
+    };
+    if let Some(noted) = expect.get("noted") {
+        assert_eq!(notes(noted), [format!("noted in {name}")], "{name}");
+        assert_eq!(claims.tagged(tag("again").multihash()).expect("tagged"), std::slice::from_ref(noted), "{name}");
+    }
+    repo.set_attr(&expect["hello"], Attr::NOTE, Some(Value::Text("later".into()))).expect("said");
+    assert_eq!(notes(&expect["hello"]), ["later"], "{name}");
+    for _ in 0..2 {
+        repo.untag(&expect["tree"], fixture_tag).expect("untag");
+        repo.tag(&expect["tree"], fixture_tag).expect("tag");
+        assert!(claims.tags(expect["tree"].multihash()).expect("tags").contains(fixture_tag), "{name}");
+    }
+}
+
 /// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
 /// still opens, upgraded in place, with all it had.
 #[test]
@@ -3953,6 +3989,7 @@ fn repos_earlier_builds_made_still_open() {
         if let (Some(same), Some(rechunked)) = (expect.get("same"), expect.get("rechunked")) {
             assert_eq!(repo.same_as(same).expect("same as"), [(Some(crate::same::UNIXFS.to_owned()), vec![rechunked.clone()])], "{name}");
         }
+        fixture_says(&repo, &name, &expect, &fixture_tag);
         // And older ones can say what's the same now
         let cbor = block(DAG_CBOR_CODEC, &crate::dagcbor::to_vec(&crate::model::Ipld::String(name.clone())).expect("cbor"));
         let json = block(crate::cid::DAG_JSON_CODEC, &crate::dagjson::to_vec(&crate::model::Ipld::String(name.clone())).expect("json"));
@@ -4175,7 +4212,7 @@ fn what_a_set_wrote_is_kept_with_it() {
     let anchor = repo.new_anchor().expect("anchor");
     let value = link(&raw(b"v"));
     repo.put_block(&raw(b"v"), CidVersion::V1).expect("put");
-    let set = repo.set_anchor_wrote(&anchor, &value, Vec::new(), &[vec![b"a".to_vec(), b"page".to_vec()]]).expect("set");
+    let set = repo.set_anchor_wrote(&anchor, &value, &[], &[vec![b"a".to_vec(), b"page".to_vec()]]).expect("set");
     let read = repo.claim_at(set.multihash()).expect("read").expect("there");
     assert_eq!(read.cid(), set, "the same claim");
     let Claim::Set(read) = read else { panic!("a set") };
@@ -5140,7 +5177,7 @@ fn what_s_lost_is_what_no_member_answers_it_holds() {
 fn what_each_want_asks_reads_no_whole_table() {
     let router = router();
     let conn = router.db.conn();
-    let dissolved = [claims::DISSOLVED_GROUP, claims::DISSOLVED_SET, claims::DISSOLVED_LOST, claims::DISSOLVED_NAME, claims::DISSOLVED_PUBLIC, claims::DISSOLVED_OTHER].map(str::to_owned);
+    let dissolved = [claims::DISSOLVED_GROUP, claims::DISSOLVED_SET, claims::DISSOLVED_LOST, claims::DISSOLVED_NAME, claims::DISSOLVED_PUBLIC, claims::DISSOLVED_ATTR, claims::DISSOLVED_OTHER].map(str::to_owned);
     for sql in [claims::is_public_sql(), claims::same_as_sql(), claims::lost_since_sql(), claims::keeps_sql()].into_iter().chain(dissolved) {
         let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
         let nulls = vec![rusqlite::types::Null; explain.parameter_count()];
@@ -5377,6 +5414,11 @@ fn a_short_name_finds_the_cid_it_ends() {
         assert_eq!(short(cid), cid.to_string(), "in full");
     }
     assert_eq!(repo.by_short(&short(&claimed)).expect("find"), std::slice::from_ref(&claimed));
+
+    // By the index of their ends, not by reading every hash
+    let sql = format!("EXPLAIN QUERY PLAN SELECT multihash FROM multihashes WHERE substr(multihash, -{}) = x'00'", super::short::INDEXED);
+    let plan: String = repo.db.conn().query_row(&sql, [], |row| row.get(3)).expect("plan");
+    assert!(plan.contains("INDEX multihashes_end"), "{plan}");
 
     for none in ["", "homework", "nothing/here", &end(&short(&root), 7), &short(&link(&raw(b"never heard of")))] {
         assert_eq!(repo.by_short(none).expect("find"), Vec::<Link>::new(), "{none}");

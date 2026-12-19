@@ -77,8 +77,9 @@ name too, or any other part of the CID's end from 8 characters up.
   Anything with a `/` in it is only ever a path.
 - **In the mount**, `cid/<short>` and `anchors/<short>` are symlinks to the full
   CID (since 0.12.10): see [[Mount]].
-- **Not indexed yet.** Finding one reads every hash the repo knows, up to a second
-  on a million. An index of their ends waits for the next schema change.
+- **Indexed by their end** (since 0.13.0). Finding one by 12 characters or more is a
+  lookup. With 8 to 11 characters, every hash the repo knows is read, up to a second
+  for a million.
 
 Some CIDs have no short name, and are always shown in full. A CIDv0 isn't in
 base32. [[#Identity CIDs]] end in their contents, not in a hash: a claim about a

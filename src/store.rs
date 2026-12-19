@@ -33,9 +33,11 @@ use crate::dag::{BlockSink, DagLink, Provenance};
 use crate::model::Link;
 use crate::multihash::Multihash;
 
+mod attrs;
 mod claims;
 mod compact;
 mod delta;
+pub mod find;
 mod git;
 mod ipld;
 pub mod merge;
@@ -259,7 +261,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 25;
+pub const SCHEMA: i64 = 26;
 
 /// How long a write waits for another writer, by default, before failing
 /// as busy.
@@ -361,7 +363,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS multihashes (
                  id INTEGER PRIMARY KEY,
                  multihash BLOB UNIQUE NOT NULL
-             );",
+             );
+             -- By the end, as a short name has it (`short`)
+             CREATE INDEX IF NOT EXISTS multihashes_end ON multihashes (substr(multihash, -7));",
         )?;
         conn.busy_timeout(WRITER_WAIT)?;
         let schema: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -3674,7 +3678,17 @@ impl Catalog {
     /// Tag a block, with a claim of its own so it can be retracted alone.
     /// Returns the claim's CID.
     pub fn tag(&self, target: &Link, tag: &Link) -> Result<Link> {
-        let claim = Claim::Group(Group::new([target.clone()], tag.clone()).ok_or(Error::NoClaims)?);
+        let group = Group::new([target.clone()], tag.clone()).ok_or(Error::NoClaims)?;
+        // A tomb is forever, so tagging again once untagged takes the next
+        // time that hasn't been, as a keep does
+        let mut n = 0u64;
+        let claim = loop {
+            let claim = Claim::Group(group.clone().again(n));
+            if !self.claims.as_ref().map(|claims| claims.retracted(&claim.cid())).transpose()?.unwrap_or_default() {
+                break claim;
+            }
+            n = n.saturating_add(1);
+        };
         self.put_claim(&claim)
     }
 
@@ -4166,12 +4180,12 @@ impl Catalog {
     /// which merges a fork: returning the set's CID.
     pub fn set_anchor(&self, anchor: &Link, value: &Link) -> Result<Link> {
         let heads = self.claims.as_ref().ok_or(Error::NoClaims)?.heads(anchor.multihash())?;
-        self.put_set(anchor, value, heads.into_iter().map(|(set, _, _)| set).collect())
+        self.put_set(anchor, value, &heads.into_iter().map(|(set, _, _)| set).collect::<Vec<_>>())
     }
 
     /// Say an anchor is `value`, in place of these of its sets alone: a fork
     /// of any others, merged with them.
-    pub fn set_anchor_after(&self, anchor: &Link, value: &Link, prev: Vec<Link>) -> Result<Link> {
+    pub fn set_anchor_after(&self, anchor: &Link, value: &Link, prev: &[Link]) -> Result<Link> {
         self.put_set(anchor, value, prev)
     }
 
@@ -4179,7 +4193,7 @@ impl Catalog {
     /// nothing: a fork, merged with what it is. What a repo named before
     /// joining a mesh joins what the mesh names so.
     pub fn set_anchor_beside(&self, anchor: &Link, value: &Link) -> Result<Link> {
-        self.put_set(anchor, value, Vec::new())
+        self.put_set(anchor, value, &[])
     }
 
     /// Say an anchor is `value`, in place of these of its sets, having
@@ -4189,13 +4203,15 @@ impl Catalog {
     /// `anchor` may be a user's view of one (see `claim::view`): the set's
     /// then of the anchor, for their view, which counts there if the user
     /// this acts for may write it, and is refused if not.
-    pub fn set_anchor_wrote(&self, anchor: &Link, value: &Link, prev: Vec<Link>, wrote: &[merge::Path]) -> Result<Link> {
+    pub fn set_anchor_wrote(&self, anchor: &Link, value: &Link, prev: &[Link], wrote: &[merge::Path]) -> Result<Link> {
         let latest = self.anchor_history(anchor)?.last().map_or(0, |&(at, _)| at.saturating_add(1));
         let at = now().max(latest);
         let wrote = wrote.iter().map(|path| path.join(&b'/'));
         let (of, owner) = self.written_view(anchor)?;
-        let set = crate::claim::Set::new([of], value.clone(), at).ok_or(Error::NoClaims)?.after(Some(prev)).wrote(wrote).for_view(owner);
-        self.put_claim(&Claim::Set(set))
+        let set = crate::claim::Set::new([of], value.clone(), at).ok_or(Error::NoClaims)?.after(Some(prev.to_vec())).wrote(wrote).for_view(owner);
+        let set = self.put_claim(&Claim::Set(set))?;
+        self.carry(prev, value)?;
+        Ok(set)
     }
 
     /// What a claim saying what an anchor is targets, and whose view it's
@@ -4256,7 +4272,7 @@ impl Catalog {
         self.claims.as_ref().map_or(Ok(true), |claims| claims.may_read(anchor))
     }
 
-    fn put_set(&self, anchor: &Link, value: &Link, prev: Vec<Link>) -> Result<Link> {
+    fn put_set(&self, anchor: &Link, value: &Link, prev: &[Link]) -> Result<Link> {
         // After the latest, so it's what the anchor is even within a second
         self.set_anchor_wrote(anchor, value, prev, &[])
     }

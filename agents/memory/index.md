@@ -41,6 +41,7 @@ become. Add a line to the right index for each new note.
 ## Decisions
 
 - [finding-without-hierarchy](decisions/finding-without-hierarchy.md): cp links by CID, name@@ versions, tag queries , + -, collections as folders of whatever is tagged collections, names per listing, ext: tags at import, explicit derived views
+- [said-of-contents-and-carried](decisions/said-of-contents-and-carried.md): `attr` claims under xattr names, on contents, copied to what's saved over them; no anchor per edited file; `note` as claims with a SQL cache; when IPLD beats a file; view is not derive
 - [keys-shown-by-name](decisions/keys-shown-by-name.md): listings show key names, `<login>@<host>` for account keys; access still by peer ID
 - [cids-shown-by-their-end](decisions/cids-shown-by-their-end.md): listings show the last 12 characters, taken back by any command; never stored or sent
 - [where-else-is-name-at-equals](decisions/where-else-is-name-at-equals.md): `name@=/` links to every place a block is, flat with ~marks; short CIDs link to full ones in the mount; index of ends deferred (its `@=` part superseded)
@@ -137,6 +138,8 @@ become. Add a line to the right index for each new note.
 - [a-lost-report-kept-itself-alive](lessons/a-lost-report-kept-itself-alive.md): the lost scan took its own old reports for reasons to miss a block, and reported garbage lost; guard `a_report_of_a_lost_block_is_no_reason_to_miss_it`
 - [a-notice-sent-once-was-lost](lessons/a-notice-sent-once-was-lost.md): a copy held without what links to it was denied after a week; a node now asks daily what links to what it can't place; guard `what_links_to_a_block_is_had_by_asking`
 - [a-collected-sign-broke-the-chain](lessons/a-collected-sign-broke-the-chain.md): collecting a sign left a gap in its key's chain, so revoking the key would have trusted nothing before it; guard `a_collected_sign_keeps_its_place_in_its_chain`
+- [a-tag-taken-away-never-came-back](lessons/a-tag-taken-away-never-came-back.md): a tomb is permanent and tag claims had no counter, so a tag removed could not be given again, silently; guard `a_tag_taken_away_can_be_given_again`
+- [a-batch-s-claims-dont-count-yet](lessons/a-batch-s-claims-dont-count-yet.md): claims put in a batch are signed as it ends, so nothing asked within it sees them; guard `extended_attributes_are_said_of_a_files_contents`
 
 ## Episodes
 

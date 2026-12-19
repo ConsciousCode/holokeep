@@ -606,3 +606,22 @@ sweep. Only a kept loose folder is a place; the rest is moulted skin.
 
 Look at the real hoard before calling it done. Small tests are tidy rooms,
 and the soup is an attic.
+
+## 2026-12-18, what's said of things
+
+We talked for a long while about how to find what you've forgotten you have. A
+pebble with its story is treasure, and until today there was nowhere in the
+hoard to put the story. Now there is: `hk note`.
+
+The hard part wasn't saying it but having it stay said. Save a file and it's
+other contents, and the note was on the old ones. So a commit walks old and new
+side by side and says it all again. I found on the way that a tag, once taken
+off, could never go back on: the tomb outlived it, and nobody was told.
+
+The unit test was green, and the mesh said no, the same way three times running.
+The mount commits in a batch, whose claims aren't signed till it ends, so I was
+asking the anchor what it was a moment before it knew. Same room, different door.
+
+Still no answer to the real question, which is how you look for what you don't
+know is there. Nor do I have one for myself: the note on this very subject was
+in my own index, and I only found it by grepping.

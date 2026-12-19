@@ -33,6 +33,7 @@ use crate::multihash::Multihash;
 
 use super::{BlockIndex, BlockSource, BlockStore, Db, Error, Id, Key, Put, RefIndex, Result, Store, query_keys, split_cid};
 
+mod attrs;
 pub(super) mod kept;
 
 pub(super) const NAME: &str = "claims";
@@ -114,7 +115,8 @@ pub(super) fn same_as_sql() -> String {
 /// named.
 pub(super) const DISSOLVED_GROUP: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN group_claims g ON g.id = c.id
-     WHERE c.claim IS NULL AND g.into_ = ?1 AND g.into_prefix = ?2 AND t.target = ?3 AND t.prefix = ?4";
+     WHERE c.claim IS NULL AND g.into_ = ?1 AND g.into_prefix = ?2 AND t.target = ?3 AND t.prefix = ?4
+         AND coalesce((SELECT n FROM group_n k WHERE k.claim = c.id), 0) = ?5";
 
 pub(super) const DISSOLVED_SET: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN set_claims s ON s.id = c.id
@@ -132,6 +134,10 @@ pub(super) const DISSOLVED_NAME: &str =
 pub(super) const DISSOLVED_PUBLIC: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN public_claims p ON p.id = c.id
      WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND p.mode = ?3 AND p.n = ?4";
+
+pub(super) const DISSOLVED_ATTR: &str =
+    "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim CROSS JOIN attr_claims a ON a.id = c.id
+     WHERE c.claim IS NULL AND t.target = ?1 AND t.prefix = ?2 AND a.data = ?3";
 
 pub(super) const DISSOLVED_OTHER: &str =
     "SELECT c.id FROM claim_targets t CROSS JOIN claims c ON c.id = t.claim
@@ -499,7 +505,7 @@ const SCHEMA: &str =
          CREATE TABLE IF NOT EXISTS claims (
              id INTEGER PRIMARY KEY,
              claim INTEGER UNIQUE REFERENCES multihashes (id),
-             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate'))
+             kind TEXT NOT NULL CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr'))
          );
          -- The keeps, few among many claims, found without reading every
          -- claim. Partial, so it's never taken for a walk of another kind,
@@ -613,6 +619,19 @@ const SCHEMA: &str =
              id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
              name TEXT NOT NULL,
              n INTEGER NOT NULL DEFAULT 0
+         );
+         -- An attribute's name, and what it says as text, to look for, if
+         -- it's anything; the claim itself holds the rest.
+         CREATE TABLE IF NOT EXISTS attr_claims (
+             id INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             text TEXT,
+             data BLOB NOT NULL
+         );
+         -- Which time a group claim's made, where it isn't the first.
+         CREATE TABLE IF NOT EXISTS group_n (
+             claim INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
+             n INTEGER NOT NULL
          );
          -- What's public, kept by unit: what a public claim names, and
          -- each anchor or group what it names reaches. A unit's reach is
@@ -1564,7 +1583,9 @@ impl ClaimStore {
         let (prefix, into) = self.db.conn()
             .prepare_cached("SELECT g.into_prefix, i.multihash FROM group_claims g JOIN multihashes i ON i.id = g.into_ WHERE g.id = ?1")?
             .query_row([id], pair)?;
+        let n: Option<i64> = self.db.conn().prepare_cached("SELECT n FROM group_n WHERE claim = ?1")?.query_row([id], |row| row.get(0)).optional()?;
         Group::new(self.targets(id)?, link(&prefix, &into)?)
+            .map(|group| group.again(n.and_then(|n| u64::try_from(n).ok()).unwrap_or_default()))
             .ok_or_else(|| Error::Invalid { store: NAME, reason: "a group with no targets".into() })
     }
 
@@ -1653,6 +1674,7 @@ impl ClaimStore {
                     .map(|public| Claim::Public(public.again(u64::try_from(n).unwrap_or_default())))
                     .ok_or_else(|| Error::Invalid { store: NAME, reason: "a public claim of no targets".into() })
             },
+            "attr" => self.attr(id).map(Claim::Attr),
             _ => Err(Error::Invalid { store: NAME, reason: format!("a claim of kind {kind}") }),
         }
     }
@@ -2051,7 +2073,7 @@ impl ClaimStore {
                     .prepare_cached(
                         DISSOLVED_GROUP,
                     )?
-                    .query_row(params![into, into_prefix, target, prefix], |r| r.get(0))
+                    .query_row(params![into, into_prefix, target, prefix, i64::try_from(group.n()).unwrap_or(i64::MAX)], |r| r.get(0))
                     .optional()?
             },
             Claim::Set(set) => {
@@ -2097,6 +2119,10 @@ impl ClaimStore {
                     DISSOLVED_NAME,
                 )?
                 .query_row(params![target, prefix, named.name(), i64::try_from(named.n()).unwrap_or(i64::MAX)], |r| r.get(0))
+                .optional()?,
+            Claim::Attr(_) => self.db.conn()
+                .prepare_cached(DISSOLVED_ATTR)?
+                .query_row(params![target, prefix, claim.block().data()], |r| r.get(0))
                 .optional()?,
             Claim::Public(public) => self.db.conn()
                 .prepare_cached(
@@ -2261,6 +2287,14 @@ impl ClaimStore {
             let (into_prefix, into) = split(group.group())?;
             conn.prepare_cached("INSERT INTO group_claims (id, into_, into_prefix) VALUES (?1, ?2, ?3)")?
                 .execute(params![row, self.db.intern(into.as_ref())?, into_prefix])?;
+            if group.n() > 0 {
+                conn.prepare_cached("INSERT INTO group_n (claim, n) VALUES (?1, ?2)")?
+                    .execute(params![row, i64::try_from(group.n()).unwrap_or(i64::MAX)])?;
+            }
+        }
+        if let Claim::Attr(attr) = claim {
+            conn.prepare_cached("INSERT INTO attr_claims (id, name, text, data) VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![row, attr.name(), attr.value().map(ToString::to_string), claim.block().data()])?;
         }
         let mut stmt = conn.prepare_cached("INSERT OR IGNORE INTO claim_targets (claim, target, prefix) VALUES (?1, ?2, ?3)")?;
         for target in claim.target() {
@@ -2903,7 +2937,7 @@ impl ClaimStore {
 /// constraint, which doesn't touch how rows are stored, is rewritten in
 /// place, as `SQLite` documents for such changes.
 fn widen_kinds(db: &Db) -> Result<()> {
-    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate'))";
+    const KINDS: &str = "CHECK (kind IN ('group', 'keep', 'set', 'tomb', 'sign', 'device', 'lost', 'grant', 'serve', 'same', 'public', 'name', 'next', 'user', 'rotate', 'attr'))";
     let conn = db.conn();
     let sql: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'claims'", [], |row| row.get(0))?;
     if sql.contains(KINDS) {

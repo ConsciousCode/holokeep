@@ -318,6 +318,15 @@ scenario_edits() {
     wait_for "two to read more" holds two /soup/wiki/other.md more
     sh_on two '! test -e /soup/wiki/turns.md' || fail "one brought it back"
     sh_on one '! test -e /soup/wiki/turns.md' || fail "one still shows it"
+    # What one says of a file, two hears, and says of what two saves over it
+    sh_on one 'hk note /soup/wiki/other.md said on one && hk tag add said /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
+    local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'
+    wait_for "two to hear one's note" sh_on two 'hk note /soup/wiki/other.md | grep -qx "said on one"'
+    sh_on two 'echo saved over > /soup/wiki/other.md'
+    wait_for "one to read what's saved over it" holds one /soup/wiki/other.md "saved over"
+    wait_for "the note to be of it" sh_on one 'hk note /soup/wiki/other.md | grep -qx "said on one"'
+    wait_for "the tag to be of it, once" sh_on one '[ "$(cat /soup/tags/said/*)" = "saved over" ]'
+    sh_on one 'hk find "on one"' | grep -q '^wiki/other.md	said on one$' || fail "a note isn't found by its words"
     # Hard links moved in, as mv and cp -a keep them, are two names for
     # what the file was, each written on its own after. In an anchor of
     # their own: writing often to the wiki would slow its commits for what

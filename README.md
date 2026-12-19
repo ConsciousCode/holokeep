@@ -227,6 +227,7 @@ type Tomb struct {
 type Group struct {
   target [Link]
   into Link # id multicodec represents a simple tag
+  n optional Int # which time, since a tomb is forever
 }
 # Targets are the same, read through the lens `as`: none for each codec's
 # data model, or an ADL, such as `unixfs`.
@@ -251,10 +252,19 @@ type Name struct {
   name String
   n optional Int
 }
-# Attributes associated with the targets.
+type AttrValue union {
+  | String string
+  | Bytes bytes
+  | Int int
+  | Link link
+} representation kinded
+# What's said of the targets by name, as an extended attribute; with no
+# value, nothing any more. `at` is when it was first said, if anyone did.
 type Attr struct {
   target [Link]
-  attrs Map
+  name String
+  value optional AttrValue
+  at optional Int
   prev [&Attr] (implicit "[]")
 }
 # Additional structure derived from the targets.
@@ -450,6 +460,10 @@ Checklist:
   - [x] Tag queries in the mount: `tags/a,b+c,-d/` is a sum of products, looked up and never listed, a whole tag name winning; entries named as directories name them, the first known keeping a shared name and the rest told apart by their hash's start, and found by CID, mark or any directory's name too; a symlink to one is a saved search (unit tests `a_query_is_a_sum_of_products_and_a_whole_tag_name_wins`, `blocks_are_named_as_directories_name_them_and_told_apart_when_alike`, `the_soup_by_cid_anchor_and_tag`)
   - [x] Collections: folders of what's tagged `collections`, `@name` in a tag query, named there as the collection names them, and which hold a file in `hk fs stat` (unit test `a_collection_is_a_folder_of_what_s_tagged_collections`)
   - [x] `ext:` tags at import: `hk add` tags each file with its name's extension, lowercased, with what a compressor's or backup's wraps, as `ext:.tar.gz` (unit test `a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps`; `hk add` itself checked by hand)
+  - [x] Attributes: notes, sources and anything an extended attribute says, of contents and so of every copy, said again with their tags of what's saved over them (`hk note`, `hk attr`; unit tests `what_s_said_of_a_file_is_said_of_what_s_saved_over_it` and the mount's `extended_attributes_are_said_of_a_files_contents`, and the mesh tests' `edits`)
+  - [x] Search by words over names, notes and tags, what's mounted nowhere included (`hk find`; unit test `words_are_found_in_names_notes_and_tags`)
+  - [ ] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started
+  - [ ] `Derive`: that one file was made from another, as a PDF from its Markdown
   - [ ] What's at a path through the mount itself, as extended attributes
   - [ ] `copies=0`: caches the mesh may drop whole under pressure
   - [ ] Detaching files, not only directories
@@ -630,6 +644,9 @@ $hk refs [--back] <cid>             # a block's links, or what links to it
 $hk tag add <name> <cid>...         # tag blocks, with a Group claim
 $hk tag ls <cid>                    # a block's tags
 $hk tag find <name>                 # the blocks with a tag
+$hk note <path> [text] [--from <url>]  # say something of a file or folder, or print what's said
+$hk attr ls|set|rm ...              # anything else said of it, as extended attributes
+$hk find <word>...                  # what's in the soup, by names, notes and tags
 $hk keep add|rm <cid>...            # keep blocks and what they link to, or stop
 $hk anchor new                      # an empty identity to hang claims on
 $hk anchor set <anchor> <cid>       # say what an anchor is now

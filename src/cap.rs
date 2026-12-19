@@ -1139,7 +1139,7 @@ pub fn take_in(catalog: &mut crate::store::Catalog, vault: &crate::vault::Vault)
             // Not counting as a visitor's, as without the mesh's grant, it's
             // set as the owner's, after it: the owner key's grants let it write
             if !catalog.sets_of(&anchor)?.iter().any(|(set, ..)| *set == inner_cid) {
-                catalog.set_anchor_wrote(&anchor, &value, prev, &[])?;
+                catalog.set_anchor_wrote(&anchor, &value, &prev, &[])?;
             }
             Ok::<_, Error>(())
         })?;

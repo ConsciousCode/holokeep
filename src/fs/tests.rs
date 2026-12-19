@@ -278,7 +278,7 @@ fn put(catalog: &mut Catalog, scratch: &Scratch, anchor: &Link, rel: &str, data:
         |after| after.first().map(|set| catalog.sets_of(anchor).expect("sets").into_iter().find(|(s, ..)| s == set).expect("set").1),
     );
     let value = catalog.edit_value(base, &Marks::from([(PathBuf::from(rel), Some((cid.clone(), u64::try_from(data.len()).expect("len"))))])).expect("edit");
-    let set = after.map_or_else(|| catalog.set_anchor(anchor, &value), |after| catalog.set_anchor_after(anchor, &value, after));
+    let set = after.map_or_else(|| catalog.set_anchor(anchor, &value), |after| catalog.set_anchor_after(anchor, &value, &after));
     (set.expect("set"), cid)
 }
 
@@ -371,4 +371,130 @@ fn versions_are_numbered_and_counted_back_from_now() {
     let padded: Vec<String> = numbered(&versions).into_iter().map(|version| version.name).collect();
     assert_eq!((padded.first().map(String::as_str), padded.last().map(String::as_str), padded.len()), (Some("01"), Some("10"), 10));
     assert_eq!(named("1", &versions), Some(a));
+}
+
+/// What's said of a file, and its tags, are said of what's saved over it,
+/// and a folder's of what it becomes; what it was keeps its notes, but
+/// gives up its tags once nothing is it.
+#[test]
+fn what_s_said_of_a_file_is_said_of_what_s_saved_over_it() {
+    use crate::claim::{Attr, Value, tag};
+    let scratch = Scratch::new("fs-said");
+    let (mut catalog, vault, files) = soup(&scratch);
+    let at = |catalog: &Catalog, path: &str| find(catalog, Path::new(path)).expect("found").at.expect("there");
+    let notes = |catalog: &Catalog, cid: &Link| -> Vec<String> {
+        catalog.attrs_of(cid.multihash()).expect("attrs").remove(Attr::NOTE).unwrap_or_default().iter().map(|(_, attr)| attr.value().expect("a value").to_string()).collect()
+    };
+    let say = |catalog: &Catalog, cid: &Link, text: &str| catalog.set_attr(cid, Attr::NOTE, Some(Value::Text(text.to_owned()))).expect("said");
+    let tags = |catalog: &Catalog, cid: &Link| -> Vec<String> {
+        catalog.claims().expect("claims").tags(cid.multihash()).expect("tags").iter().filter_map(|tag| crate::claim::tag_name(tag).map(str::to_owned)).collect()
+    };
+    let save = |catalog: &mut Catalog, path: &str, data: &str| {
+        write(&files.join(path), data);
+        let value = add(catalog, &files);
+        catalog.set_anchor(&vault, &value).expect("set");
+    };
+
+    let first = at(&catalog, "vault/notes/a.md");
+    assert!(say(&catalog, &first, "the first letter").is_some());
+    assert!(say(&catalog, &first, "the first letter").is_none(), "said already");
+    say(&catalog, &at(&catalog, "vault/notes"), "letters");
+    for name in ["family", "mime:text/plain"] {
+        catalog.tag(&first, &tag(name).expect("tag")).expect("tagged");
+    }
+    catalog.set_attr(&first, "hk.mtime", Some(Value::Integer(5))).expect("said");
+
+    save(&mut catalog, "notes/a.md", "a again");
+    let second = at(&catalog, "vault/notes/a.md");
+    assert_ne!(first, second);
+    assert_eq!(notes(&catalog, &second), ["the first letter"]);
+    assert_eq!(notes(&catalog, &at(&catalog, "vault/notes")), ["letters"], "the folder's too");
+    assert!(!catalog.attrs_of(second.multihash()).expect("attrs").contains_key("hk.mtime"), "what's worked out isn't");
+    assert_eq!(tags(&catalog, &second), ["family"]);
+    assert_eq!(notes(&catalog, &first), ["the first letter"], "what it was has its note");
+    assert_eq!(tags(&catalog, &first), ["mime:text/plain"], "and only what its contents are");
+
+    // As it was again, what's said is what was said last, and it's tagged
+    say(&catalog, &second, "alpha");
+    save(&mut catalog, "notes/a.md", "a");
+    assert_eq!(at(&catalog, "vault/notes/a.md"), first);
+    assert_eq!(notes(&catalog, &first), ["alpha"]);
+    assert!(tags(&catalog, &first).contains(&"family".to_owned()), "tagged again, once untagged");
+
+    // Another file with a note of its own saved over it keeps its own
+    let other = at(&catalog, "vault/notes/b.md");
+    say(&catalog, &other, "the second");
+    save(&mut catalog, "notes/a.md", "b");
+    assert_eq!(at(&catalog, "vault/notes/a.md"), other);
+    assert_eq!(notes(&catalog, &other), ["the second"]);
+
+    // Still at `b.md`, so saving over one of them leaves it its tags
+    catalog.tag(&other, &tag("kept").expect("tag")).expect("tagged");
+    save(&mut catalog, "notes/a.md", "c");
+    assert!(tags(&catalog, &other).contains(&"kept".to_owned()));
+    let third = at(&catalog, "vault/notes/a.md");
+    assert!(tags(&catalog, &third).contains(&"kept".to_owned()));
+
+    // Taken away, it's not said of what comes after
+    catalog.set_attr(&third, Attr::NOTE, None).expect("taken").expect("a claim");
+    assert!(catalog.set_attr(&third, Attr::NOTE, None).expect("taken").is_none(), "nothing left to take");
+    save(&mut catalog, "notes/a.md", "d");
+    assert!(notes(&catalog, &at(&catalog, "vault/notes/a.md")).is_empty());
+
+    // Made an anchor, a folder's note is the anchor's, and not its link's
+    let folder = locate(&catalog, Path::new("vault/notes")).expect("found");
+    let anchor = promote(&mut catalog, &folder).expect("promoted");
+    assert_eq!(notes(&catalog, &anchor), ["letters"]);
+    assert!(notes(&catalog, &at(&catalog, "vault/notes")).is_empty());
+}
+
+/// Words are found in names, notes and tags, through mount points and in
+/// what's mounted nowhere; a folder's name isn't every file's in it.
+#[test]
+fn words_are_found_in_names_notes_and_tags() {
+    use crate::claim::{Attr, Value, tag};
+    let scratch = Scratch::new("fs-find");
+    let (mut catalog, vault, files) = soup(&scratch);
+    let at = |catalog: &Catalog, path: &str| find(catalog, Path::new(path)).expect("found").at.expect("there");
+    let found = |catalog: &Catalog, words: &[&str]| -> Vec<String> {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        catalog.find_words(&words).expect("found").into_iter().map(|found| found.path.to_string_lossy().into_owned()).collect()
+    };
+    let say = |catalog: &Catalog, cid: &Link, text: &str| catalog.set_attr(cid, Attr::NOTE, Some(Value::Text(text.to_owned()))).expect("said");
+    assert_eq!(found(&catalog, &["school"]), ["vault/School"], "not all that's in it");
+    assert_eq!(found(&catalog, &["SCHOOL", "txt"]), ["vault/School/x/y.txt", "vault/School/z.txt"]);
+    assert!(found(&catalog, &["school", "md"]).is_empty());
+    assert!(found(&catalog, &[" "]).is_empty());
+
+    let a = at(&catalog, "vault/notes/a.md");
+    say(&catalog, &a, "from a Webtoon");
+    catalog.tag(&at(&catalog, "vault/School/z.txt"), &tag("webtoon").expect("tag")).expect("tagged");
+    assert_eq!(found(&catalog, &["webtoon"]), ["vault/notes/a.md", "vault/School/z.txt"], "what a note says first");
+    assert_eq!(found(&catalog, &["webtoon", "notes"]), ["vault/notes/a.md"]);
+    say(&catalog, &a, "from a comic");
+    assert_eq!(found(&catalog, &["webtoon"]), ["vault/School/z.txt"], "what's said now, not what was");
+    say(&catalog, &vault, "everything");
+    assert_eq!(found(&catalog, &["everything"]), ["vault"], "of a mount point's anchor");
+
+    // Mounted nowhere: an anchor, and what's kept loose; but not what
+    // nothing keeps
+    for (name, data) in [("lost/magic.txt", "letters"), ("loose/magic.svg", "lines"), ("dropped/magic.png", "dots")] {
+        write(&scratch.path().join(name), data);
+    }
+    let (lost, loose) = (add(&mut catalog, &scratch.path().join("lost")), add(&mut catalog, &scratch.path().join("loose")));
+    add(&mut catalog, &scratch.path().join("dropped"));
+    let anchor = catalog.new_anchor().expect("anchor");
+    catalog.set_anchor(&anchor, &lost).expect("set");
+    catalog.keep(&loose).expect("keep");
+    assert_eq!(found(&catalog, &["magic"]), [format!("anchors/{anchor}/magic.txt"), format!("cid/{loose}/magic.svg")]);
+    say(&catalog, &anchor, "forgotten");
+    assert_eq!(found(&catalog, &["forgotten"]), [format!("anchors/{anchor}")]);
+    // What's gone from the soup isn't in it, though a version it was in is
+    // kept, as `hk add` keeps what it adds
+    let before = catalog.anchor_value(&vault).expect("value").expect("set");
+    catalog.keep(&before).expect("keep");
+    std::fs::remove_file(files.join("School/z.txt")).expect("remove");
+    let value = add(&mut catalog, &files);
+    catalog.set_anchor(&vault, &value).expect("set");
+    assert!(found(&catalog, &["webtoon"]).is_empty());
 }

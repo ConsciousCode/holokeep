@@ -13,9 +13,8 @@
 //! user has of an anchor ends in their key. So those have no short name,
 //! but for an anchor, which ends in its random bytes.
 
+use std::collections::BTreeSet;
 use std::fmt;
-
-use rusqlite::params_from_iter;
 
 use super::{Catalog, RefIndex as _, Result, decode_key};
 use crate::block::IDENTITY;
@@ -28,6 +27,10 @@ pub const LEN: usize = 12;
 
 /// The fewest characters of a CID's end it's looked for by.
 const LEAST: usize = 8;
+
+/// How many bytes of every multihash's end are indexed (`multihashes_end`),
+/// which is as many as a short name has whole.
+pub(super) const INDEXED: usize = 7;
 
 const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
@@ -75,24 +78,33 @@ fn tails(text: &str) -> Vec<Vec<u8>> {
 impl Catalog {
     /// The blocks, claims and anchors known here whose CIDs end with this
     /// text, 8 characters of one or more: none if it can't be one's end,
-    /// and several if it doesn't tell them apart. It reads every multihash
-    /// known, about 100 ms for a million.
+    /// and several if it doesn't tell them apart. A short name's looked up
+    /// by its end, which is indexed; with fewer characters, every multihash
+    /// known is read, about 100 ms for a million.
     pub fn by_short(&self, text: &str) -> Result<Vec<Link>> {
         let tails = tails(text);
         if tails.is_empty() {
             return Ok(Vec::new());
         }
-        let ends: Vec<String> = tails.iter().map(|tail| format!("substr(multihash, -{}) = ?", tail.len())).collect();
-        let keys: Vec<Vec<u8>> = self.db.conn()
-            .prepare(&format!("SELECT multihash FROM multihashes WHERE {} ORDER BY multihash", ends.join(" OR ")))?
-            .query_map(params_from_iter(&tails), |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let keys: BTreeSet<Vec<u8>> = tails.iter().map(|tail| self.ending(tail)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
         let mut found = Vec::new();
         for key in keys {
             let cids = self.cids_known(&decode_key("router", &key)?)?;
             found.extend(cids.into_iter().find(|cid| ends_apart(cid) && cid.to_string().ends_with(text)));
         }
         Ok(found)
+    }
+
+    /// The multihashes known here that end with these bytes, or with as
+    /// many of them as are indexed.
+    fn ending(&self, tail: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let indexed = tail.len().checked_sub(INDEXED).and_then(|from| tail.get(from..));
+        let sql = format!("SELECT multihash FROM multihashes WHERE substr(multihash, -{}) = ?1", if indexed.is_some() { INDEXED } else { tail.len() });
+        let keys = self.db.conn()
+            .prepare_cached(&sql)?
+            .query_map([indexed.unwrap_or(tail)], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(keys)
     }
 
     /// The CIDs a multihash is known by here: those its block was put

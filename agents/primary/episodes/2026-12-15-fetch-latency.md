@@ -218,3 +218,16 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   each once however many mount points reach it ([[parents-are-name-at-caret]]);
   `hk fs` takes short names under `cid/` and `anchors/`, which it had refused
   while the mount took them; `hk fs stat` says `within` and `anchor` plainly.
+- `@^` and `@@` in `hk fs` put off: "the moving parts argument is compelling",
+  till something more general does both.
+- A workshop on what hierarchy can't hold ([[said-of-contents-and-carried]]).
+  Order agreed: attributes, mtimes at import, `derive`; an inventory, and cues
+  for what's forgotten, "needs more discussion". Checked on the real soup: the
+  Colorado zip holds just what its folder does, and some 44,500 files have no mtime.
+- 0.13.0 (schema 26, 2026-12-18): `attr` claims, `hk note`, `hk attr`, `hk find`,
+  any `user.*` extended attribute through the mount, all carried with tags to
+  what's saved over a file; short CIDs found by an index. Fixed on the way: a tag
+  taken away couldn't be given again ([[a-tag-taken-away-never-came-back]]). The
+  mesh found old contents keeping their tags, from asking in a batch
+  ([[a-batch-s-claims-dont-count-yet]]). On a copy of ender's catalog a note takes
+  about 0.15 s and a search about 3 s; `png`, with 23,560 found, took 7 s.

@@ -154,6 +154,10 @@ const XATTR_ANCHOR: &str = "user.hk.anchor";
 /// untags to make them so.
 const XATTR_TAGS: &str = "user.xdg.tags";
 
+/// What the names of extended attributes anyone may set begin with, which
+/// the claims saying them leave out (`claim::Attr`).
+const XATTR_USER: &str = "user.";
+
 /// The top's inode number.
 const ROOT: u64 = 1;
 
@@ -1190,15 +1194,36 @@ impl Soup {
         Ok((Some(target), tags.into_iter().map(|tag| (crate::claim::tag_name(&tag).map_or_else(|| tag.to_string(), str::to_owned), tag)).collect()))
     }
 
-    /// An extended attribute's value (see `XATTR_CID`, `XATTR_ANCHOR` and
-    /// `XATTR_TAGS`).
+    /// What's said of what an inode is, by attribute, each as its latest
+    /// says: of the anchor, at an anchor's top, else of the block.
+    fn said_of(&self, catalog: &Catalog, ino: u64) -> Result<BTreeMap<String, crate::claim::Value>, Errno> {
+        let (block, anchor) = self.described(catalog, ino)?;
+        let Some(target) = anchor.or(block) else {
+            return Ok(BTreeMap::new());
+        };
+        let said = catalog.attrs_of(target.multihash()).map_err(store_errno)?;
+        Ok(said.into_iter().filter_map(|(name, heads)| Some((name, heads.into_iter().next()?.1.value()?.clone()))).collect())
+    }
+
+    /// An extended attribute's value: what's worked out of the inode (see
+    /// `XATTR_CID`, `XATTR_ANCHOR` and `XATTR_TAGS`), or said of it.
     pub fn xattr(&self, ino: u64, name: &OsStr) -> Result<Vec<u8>, Errno> {
         let catalog = self.catalog()?;
         let said = match name.to_str() {
             Some(XATTR_CID) => self.described(&catalog, ino)?.0.map(|block| block.to_string()),
             Some(XATTR_ANCHOR) => self.described(&catalog, ino)?.1.map(|anchor| anchor.to_string()),
             Some(XATTR_TAGS) => Some(self.tags_of(&catalog, ino)?.1.into_keys().collect::<Vec<_>>().join(",")).filter(|tags| !tags.is_empty()),
-            _ => None,
+            Some(name) => {
+                let Some(name) = name.strip_prefix(XATTR_USER) else {
+                    return Err(Errno::ENODATA);
+                };
+                return match self.said_of(&catalog, ino)?.remove(name) {
+                    Some(crate::claim::Value::Bytes(bytes)) => Ok(bytes),
+                    Some(value) => Ok(value.to_string().into_bytes()),
+                    None => Err(Errno::ENODATA),
+                };
+            },
+            None => None,
         };
         said.map(String::into_bytes).ok_or(Errno::ENODATA)
     }
@@ -1212,14 +1237,21 @@ impl Soup {
                 names.push(0);
             }
         }
+        for name in self.said_of(&*self.catalog()?, ino)?.into_keys() {
+            names.extend_from_slice(XATTR_USER.as_bytes());
+            names.extend_from_slice(name.as_bytes());
+            names.push(0);
+        }
         Ok(names)
     }
 
-    /// Set an inode's tags (`XATTR_TAGS`) to these, tagging and untagging
-    /// what it is, in a writable mount. The others are only said.
+    /// Set an extended attribute of what an inode is, in a writable mount:
+    /// its tags (`XATTR_TAGS`) to these, tagging and untagging it, or any
+    /// other by saying so. Those under `user.hk.` are only worked out.
     pub fn set_xattr(&self, ino: u64, name: &OsStr, value: &[u8]) -> Result<(), Errno> {
         if name.to_str() != Some(XATTR_TAGS) {
-            return Err(if name.as_bytes().starts_with(b"user.hk.") { Errno::EPERM } else { Errno::ENOTSUP });
+            let value = std::str::from_utf8(value).map_or_else(|_| crate::claim::Value::Bytes(value.to_vec()), |text| crate::claim::Value::Text(text.to_owned()));
+            return self.say(ino, name, Some(value));
         }
         if self.work.is_none() {
             return Err(Errno::EROFS);
@@ -1246,7 +1278,22 @@ impl Soup {
         if self.xattr(ino, name).is_err() {
             return Err(Errno::ENODATA);
         }
-        self.set_xattr(ino, name, b"")
+        if name.to_str() == Some(XATTR_TAGS) { self.set_xattr(ino, name, b"") } else { self.say(ino, name, None) }
+    }
+
+    /// Say an attribute of what an inode is, or take it away.
+    fn say(&self, ino: u64, name: &OsStr, value: Option<crate::claim::Value>) -> Result<(), Errno> {
+        let name = name.to_str().and_then(|name| name.strip_prefix(XATTR_USER)).ok_or(Errno::ENOTSUP)?;
+        if name.starts_with(crate::claim::Attr::WORKED_OUT) {
+            return Err(Errno::EPERM);
+        }
+        if self.work.is_none() {
+            return Err(Errno::EROFS);
+        }
+        let _writing = self.writing();
+        let catalog = self.catalog()?;
+        let (block, anchor) = self.described(&catalog, ino)?;
+        catalog.set_attr(&anchor.or(block).ok_or(Errno::ENOTSUP)?, name, value).map(drop).map_err(store_errno)
     }
 
     /// An inode's attributes.
@@ -4367,6 +4414,59 @@ mod tests {
         let dir = ino(&read_only, &top).expect("top").ino.0;
         assert_eq!(read_only.xattr(dir, tags), Ok(b"notes".to_vec()));
         assert_eq!(read_only.set_xattr(dir, tags, b"more"), Err(Errno::EROFS));
+    }
+
+    /// Any other extended attribute is said of the contents: of each file
+    /// with them, whatever mtime each was saved with, and of what's saved
+    /// over one.
+    #[test]
+    fn extended_attributes_are_said_of_a_files_contents() {
+        let scratch = Scratch::new("mount-said");
+        let (soup, anchor, repo) = writable(&scratch);
+        let note = OsStr::new("user.xdg.comment");
+        let at = |name: &str| ino(&soup, &format!("anchors/{anchor}/{name}")).expect("there").ino.0;
+        save(&soup, &anchor, "art", b"some kind of love");
+        save(&soup, &anchor, "copy", b"some kind of love");
+        let cid = |name: &str| soup.xattr(at(name), OsStr::new("user.hk.cid")).expect("cid");
+        assert_ne!(cid("art"), cid("copy"), "each with its own mtime");
+        assert_eq!(soup.xattr(at("art"), note), Err(Errno::ENODATA));
+        soup.set_xattr(at("art"), note, b"a webtoon").expect("said");
+        soup.set_xattr(at("art"), OsStr::new("user.any"), &[0, 255]).expect("said");
+        for name in ["art", "copy"] {
+            assert_eq!(soup.xattr(at(name), note), Ok(b"a webtoon".to_vec()), "{name}");
+        }
+        assert_eq!(soup.xattr_names(at("copy")), Ok(b"user.hk.cid\0user.any\0user.xdg.comment\0".to_vec()));
+        // Its tags are as well, and what it was gives them up
+        let tags = |name: &str| soup.xattr(at(name), OsStr::new("user.xdg.tags"));
+        save(&soup, &anchor, "page", b"first");
+        soup.set_xattr(at("page"), OsStr::new("user.xdg.tags"), b"said").expect("tagged");
+        for data in [b"second".as_slice(), b"a third"] {
+            save(&soup, &anchor, "page", data);
+            assert_eq!(tags("page"), Ok(b"said".to_vec()));
+            assert_eq!(names(&soup, "tags/said").len(), 1, "once, not for each save");
+        }
+        save(&soup, &anchor, "art", b"some other kind");
+        assert_eq!(soup.xattr(at("art"), note), Ok(b"a webtoon".to_vec()), "saved over");
+        assert_eq!(soup.xattr(at("art"), OsStr::new("user.any")), Ok(vec![0, 255]));
+        // Said of one now, it's of that alone
+        soup.set_xattr(at("art"), note, b"another").expect("said");
+        assert_eq!(soup.xattr(at("copy"), note), Ok(b"a webtoon".to_vec()));
+        soup.remove_xattr(at("art"), note).expect("taken");
+        assert_eq!(soup.xattr(at("art"), note), Err(Errno::ENODATA));
+        assert_eq!(soup.remove_xattr(at("art"), note), Err(Errno::ENODATA));
+        assert_eq!(soup.set_xattr(at("art"), OsStr::new("user.hk.mtime"), b"1"), Err(Errno::EPERM), "only worked out");
+        assert_eq!(soup.set_xattr(at("art"), OsStr::new("trusted.any"), b"1"), Err(Errno::ENOTSUP));
+
+        // At a folder's top that's an anchor, of the anchor
+        let top = ino(&soup, &format!("anchors/{anchor}")).expect("top").ino.0;
+        soup.set_xattr(top, note, b"all of it").expect("said");
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        assert!(catalog.attrs_of(anchor.multihash()).expect("attrs").contains_key(crate::claim::Attr::NOTE));
+        drop(catalog);
+        let read_only = Soup::new(Box::new(move || Catalog::open_repo(&repo)), None);
+        let copy = ino(&read_only, &format!("anchors/{anchor}/copy")).expect("copy").ino.0;
+        assert_eq!(read_only.xattr(copy, note), Ok(b"a webtoon".to_vec()));
+        assert_eq!(read_only.set_xattr(copy, note, b"no"), Err(Errno::EROFS));
     }
 
     /// With folding off, as outside tests, what's committed stays in the

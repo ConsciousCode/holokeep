@@ -23,6 +23,13 @@ tree=$(h add -q "$tmp/tree")
 hello=$(h add -q -n "$tmp/tree/hello.txt")
 big=$(h add -q -n "$tmp/tree/sub/big.txt")
 h tag add fixture "$hello" >/dev/null
+# Tagged again once untagged, and said of twice, the second in place of the
+# first
+h tag add again "$hello" >/dev/null
+h tag rm again "$hello" >/dev/null
+h tag add again "$hello" >/dev/null
+h attr set xdg.comment "$hello" "a first note" >/dev/null
+h attr set xdg.comment "$hello" "noted in $name" >/dev/null
 # Wanted once, by a keep nearer it than the tree's
 h keep add --copies 1 "$big" >/dev/null
 anchor=$(h anchor new)
@@ -93,6 +100,7 @@ rm -f "$out"/*.sock
 cat > "$out/expect.txt" <<EXPECT
 tree $tree
 hello $hello
+noted $hello
 big $big
 anchor $anchor
 root $root

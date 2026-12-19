@@ -456,9 +456,9 @@ fn edit(catalog: &mut Catalog, edits: BTreeMap<Vec<u8>, (Link, Marks)>) -> Resul
     let mut done = Vec::new();
     for (anchor, marks) in edits.into_values() {
         let value = catalog.edit_value(catalog.anchor_value(&anchor)?, &marks)?;
-        let heads = catalog.anchor_heads(&anchor)?.into_iter().map(|(set, ..)| set).collect();
+        let heads: Vec<Link> = catalog.anchor_heads(&anchor)?.into_iter().map(|(set, ..)| set).collect();
         let wrote: Vec<crate::store::merge::Path> = marks.keys().map(|rel| rel.components().map(|part| part.as_os_str().as_bytes().to_vec()).collect()).collect();
-        catalog.set_anchor_wrote(&anchor, &value, heads, &wrote)?;
+        catalog.set_anchor_wrote(&anchor, &value, &heads, &wrote)?;
         done.push((anchor, value));
     }
     Ok(done)

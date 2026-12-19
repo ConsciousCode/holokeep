@@ -22,7 +22,7 @@ The table lists each type of claim. Every claim has the fields `claim` and
 
 | Type     | Fields (besides `claim`, `target`)                                                                        | Meaning                                                                                                                                                                                                                                                                                                                                                                                 |
 | -------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `group`  | `into: Link`                                                                                              | The targets belong to the group `into`. If `into` is a raw identity CID (one that holds its bytes inside itself), the group is a simple tag, and those bytes are its name. `hk tag add <name> <cid…>` makes those; `hk tag add --cid <tag> <cid…>` makes one into any block (as do `rm` and `find`). Each target can also be a path of the soup, and `--anchor` tags the anchor a mount point names. |
+| `group`  | `into: Link`, `n: int` (omitted if 0)                                                                                              | The targets belong to the group `into`. If `into` is a raw identity CID (one that holds its bytes inside itself), the group is a simple tag, and those bytes are its name. `hk tag add <name> <cid…>` makes those; `hk tag add --cid <tag> <cid…>` makes one into any block (as do `rm` and `find`). Each target can also be a path of the soup, and `--anchor` tags the anchor a mount point names. `n` counts which time this is that they've been tagged so, as a keep's does (since 0.13.0: before that, a tag taken away could never be given again). |
 | `keep`   | `n: int` (omitted if 0), `copies: int` (omitted to use the mesh's own setting) | Keep the targets and everything they link to. (Older builds could also give a `beyond: [Link]`, where the keep's reach stopped; this build doesn't read a keep that has one.) `n` counts which time this is that they've been kept; it's needed because a tomb (a retraction) is permanent, so keeping something again takes a different claim. `copies`, which is at least 1, says how many failures it should take to lose the data. It applies to the blocks for which this is the nearest keep, and to anchors under them that no keep of their own targets (see [[Replication and Retention#A block's target]]). |
 | `set`    | `value: Link`, `at: int`, `prev: [Link]` (omitted by older builds), `wrote: [bytes]` (omitted when empty), `for: Link` (omitted for the signer's own view) | The targets, which are anchors, have the value `value` as of the time `at` (in seconds since the epoch). This set replaces the earlier sets listed in `prev`; an empty list means it replaces none. `wrote` lists paths under `value` that this set wrote even though they hold the same content as before, which happens when a conflict is resolved by keeping its latest version. Each path is names joined by `/`, and the list is sorted with no duplicates. `for` names a user: the set is for that user's view of the anchors, and it counts there if that user has let the signer write the view (see [[Grants#Grants on anchors]]). See [[Anchors and Names#Forks and merges]] and [[Anchors and Names#Conflicts]]. |
 | `tomb`   | none                                                                                                      | Retract the claims that are its targets.                                                                                                                                                                                                                                                                                                                                              |
@@ -35,6 +35,7 @@ The table lists each type of claim. Every claim has the fields `claim` and
 | `same`   | `as: string` (omitted to compare by each codec's data model)                                              | The targets, of which there are at least two, are the same thing when read in the way `as` names (the *lens*). A `same` claim is never dissolved. See [[#Same]]. |
 | `public` | `mode: string`, `n: int` (omitted if 0)                                                                   | Anyone may have the targets and everything they link to. `mode` is `serve` or `announce`. `n` counts which time this is that they've been made public, because a tomb is permanent. See [[#Public]]. |
 | `name`   | `name: string`, `n: int` (omitted if 0)                                                                   | The device whose key is among the targets is called `name`. The targets are the key and its certificates. `n` counts which time this is, because a tomb is permanent. See [[#Names]]. |
+| `attr`   | `name: string`, `value`: text, bytes, an integer or a `Link` (omitted to take the attribute away), `at: int` (omitted if no one said it), `prev: [Link]` (omitted if empty) | The targets' attribute `name` is `value`, in place of what the attrs listed in `prev` say. `at` is when it was first said, in seconds since the epoch. See [[#Attributes]]. |
 
 Here are some examples. They're shown as dag-json so they're readable; the
 note in parentheses after each is not part of the claim.
@@ -53,11 +54,10 @@ note in parentheses after each is not part of the claim.
 A node running an older build doesn't know the `copies` field, so it
 treats a keep that has one as ordinary data rather than as a keep. The same
 applies to `lost` claims, `grant` claims, sets with a `for` field, and
-`same`, `public` and `name` claims.
+`same`, `public`, `name` and `attr` claims, and groups with an `n`.
 
-Two more claim types are planned but not yet implemented: `attr`
-(attributes, with `prev` history) and `derive` (structure derived from the
-targets).
+One more claim type is planned but not yet implemented: `derive` (that one
+thing was made from another).
 
 ## Dissolved and precipitated
 
@@ -104,6 +104,59 @@ about 24 bytes.
 - **Claims travel with the claims about them.** When a claim is sent, its
   signatures and tombs are sent with it, along with the signatures and tombs
   of those, to any depth.
+
+## Attributes
+
+An **attribute** is something said of a file, folder or anchor by name: a
+note, where it came from, or anything else. An `attr` claim says it (since
+0.13.0).
+
+- **Names are extended attributes' names**, without their `user.`. So the
+  mount shows `xdg.comment` as `user.xdg.comment`, and whatever a program
+  sets there is kept. Two have names of their own on the command line: a note
+  is `xdg.comment`, and where a file's from is `xdg.origin.url`, as
+  freedesktop.org names them. Names that start with `hk.` are for what a
+  machine worked out, and can't be set by hand.
+- **It's said of contents, not of a path.** A note on a file is there under
+  every name the file has, in any folder. Files saved separately with the same
+  contents are different blocks, as each has its own modification time, but
+  they have the same leaves, so a note on one is a note on each.
+- **It follows a file through edits.** When an anchor is set, its old value is
+  compared with the new one. Wherever a path has something else now, what was
+  said of the old contents is said again of the new, by a new claim whose
+  `prev` names the old one. The same goes for folders, whose contents change
+  with every file in them. A file that's renamed and edited before either is
+  committed isn't recognized, so its note stays with the old contents.
+- **Another file's note isn't overwritten.** If the new contents already have
+  that attribute, from a claim the old one doesn't descend from (as when a
+  noted file is copied over another), they keep their own.
+- **Each attribute has one history.** A new claim names in `prev` the ones it
+  replaces. It only replaces them for the same contents: an older version keeps
+  the note it had. Taking an attribute away is a claim too, with no `value`,
+  rather than a tomb. If two machines say different things without knowing of
+  each other, both stand, the latest first, until one is said again.
+- **Anchors have their own.** At an anchor's top, or a mount point, an attribute
+  is the anchor's, which stays the same through every edit. A folder that's made an
+  anchor of its own takes its note along.
+
+**Tags follow files too.** A tag on the old contents is given to the new ones.
+The old contents then lose it, unless they're still somewhere in the soup;
+otherwise `tags/` would list a file once for every time it was saved. Tags that
+start with `mime:` don't move, since they describe the contents.
+
+```
+hk note <path> [text…]             # say something of it, or print what's said
+hk note <path> --from <url>        # say where it's from
+hk attr ls <path>                  # everything said of it
+hk attr set <name> <path> <value>
+hk find <word>…                    # what's in the soup with every word in its
+                                   # path, notes or tags
+```
+
+`hk find` looks through everything in the soup as it is now, including anchors
+and kept folders that are mounted nowhere. Every word must match, and at least
+one must match the thing itself rather than only a folder above it. What
+matches by a note is listed first.
 
 ## Same
 

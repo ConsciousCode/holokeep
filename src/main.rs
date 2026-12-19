@@ -10,6 +10,7 @@ use holokeep::{car, claim, dag, export, health, links};
 use holokeep::chunker::ChunkerType;
 use holokeep::dag::{BalancedLayout, BlockSink, NullSink};
 use holokeep::import::Importer;
+use holokeep::claim::{Attr, Value};
 use holokeep::model::Link;
 use holokeep::cid::{BaseCid, CidRef};
 use holokeep::store::names::{Names, Standing, may_be_now};
@@ -92,6 +93,35 @@ enum Command {
     /// Tag blocks, and find them by their tags
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Say something of a file or folder, or print what's said of it. It's
+    /// said of its contents, so it's there under any name they have, and is
+    /// said again of what they become when the file's saved. `hk find`
+    /// finds it by its words. The same as its `xdg.comment` (`hk attr`),
+    /// which Dolphin shows as its comment
+    Note {
+        /// A path of the soup, or a CID
+        what: Named,
+        /// The note, in place of any it has
+        text: Vec<String>,
+        /// Where it's from: a URL, or anything (its `xdg.origin.url`)
+        #[arg(long, value_name = "SOURCE")]
+        from: Option<String>,
+        /// Take its note away
+        #[arg(long, conflicts_with = "text")]
+        rm: bool,
+    },
+    /// What's said of files and folders by name, as the mount's extended
+    /// attributes say it, without their `user.`
+    #[command(subcommand)]
+    Attr(AttrCommand),
+    /// Find what's in the soup by words: each in its path, in a note or
+    /// anything else said of it, or in a tag it has, whatever its case, and
+    /// one at least in its own name or said of it. What's mounted nowhere is
+    /// looked through too
+    Find {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
     /// Keep blocks and what they link to, which `hk add` does for what it
     /// adds, or stop. A keep holds what's fixed by its CID; an anchor holds
     /// what it is and was by itself, and keeping one says how many copies
@@ -1210,6 +1240,16 @@ enum AnchorCommand {
 }
 
 #[derive(Subcommand, Debug)]
+enum AttrCommand {
+    /// List what's said of something: each attribute, and what it says
+    Ls { what: Named },
+    /// Say an attribute, in place of what it was, printing the claim
+    Set { name: String, what: Named, value: String },
+    /// Take an attribute away, printing the claim saying so
+    Rm { name: String, what: Named },
+}
+
+#[derive(Subcommand, Debug)]
 enum TagCommand {
     /// Tag blocks with a name, printing the claim tagging each: each by
     /// its CID or a path of the soup (`./` before a name that could be a CID)
@@ -2107,7 +2147,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         },
         Command::Dag(command) => dag(args.repo, command),
         Command::Git(GitCommand::Import { git, no_keep }) => git_import(args.repo, &git, no_keep),
-        Command::Tag(command) => tag_here_or_there(args.repo, command),
+        command @ (Command::Tag(_) | Command::Note { .. } | Command::Attr(_) | Command::Find { .. }) => said_and_found(args.repo, command),
         Command::Keep(command) => keep_here_or_there(args.repo, command),
         Command::Lost(command) => lost(args.repo, command),
         Command::Same(command) => same(args.repo, command),
@@ -4180,6 +4220,137 @@ fn fs_log(dir: &Path, repo: &Catalog, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The commands that say things of blocks, and find them by what's said.
+fn said_and_found(repo: Option<PathBuf>, command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::Tag(command) => tag_here_or_there(repo, command),
+        Command::Note { what, text, from, rm } => note(repo, what, &text.join(" "), from, rm),
+        Command::Attr(command) => attr(repo, command),
+        Command::Find { words } => find(repo, &words),
+        _ => Ok(()),
+    }
+}
+
+/// What's said of what's at a path, for `hk fs stat`: what machines say
+/// differently, each.
+fn stat_said(repo: &Catalog, located: &holokeep::fs::Found, cid: &Link) -> anyhow::Result<()> {
+    for (name, heads) in repo.attrs_of(is_at(repo, located, cid).multihash())? {
+        let label = match name.as_str() {
+            Attr::NOTE => "note",
+            Attr::SOURCE => "from",
+            other => other,
+        };
+        for (_, attr) in heads {
+            if let Some(value) = attr.value() {
+                out!("{label}\t{}", one_line(&value.to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What's said of as being at a path: the anchor, at the top of one or a
+/// mount point, which stays it whatever it becomes, else the block.
+fn is_at(repo: &Catalog, located: &holokeep::fs::Found, cid: &Link) -> Link {
+    if let Some(anchor) = located.anchor.as_ref().filter(|_| located.rel.as_os_str().is_empty()) {
+        return anchor.clone();
+    }
+    holokeep::fs::mount_point(repo, cid).unwrap_or_default().unwrap_or_else(|| cid.clone())
+}
+
+/// Text as one line of a listing, each tab and newline in it a space.
+fn one_line(text: &str) -> String {
+    text.trim_end().replace(['\t', '\n', '\r'], " ")
+}
+
+/// What something named is, to say things of.
+fn said_of(repo: &Catalog, named: Named) -> anyhow::Result<Link> {
+    let path = match named {
+        Named::Cid(cid) => return Ok(cid),
+        Named::Path(path) => path,
+    };
+    match holokeep::fs::find(repo, &holokeep::fs::soup_path(&path)) {
+        Ok(located) => match located.at.clone().or_else(|| located.anchor.clone()) {
+            Some(cid) => Ok(is_at(repo, &located, &cid)),
+            None => anyhow::bail!("{}: nothing yet", path.display()),
+        },
+        Err(e) => short_named(repo, &path, e.into()),
+    }
+}
+
+/// The repo, with what's been written through the mount committed, so
+/// that each path is a block to say things of.
+fn repo_as_written(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
+    let dir = repo_dir(repo)?;
+    let repo = open_repo(Some(dir.clone()))?;
+    commit_whats_written(&dir, &repo);
+    Ok(repo)
+}
+
+/// `hk note`: say something of what's named, or print what's said.
+fn note(repo: Option<PathBuf>, what: Named, text: &str, from: Option<String>, rm: bool) -> anyhow::Result<()> {
+    let mut repo = repo_as_written(repo)?;
+    let what = said_of(&repo, what)?;
+    if text.is_empty() && from.is_none() && !rm {
+        for (_, attr) in repo.attrs_of(what.multihash())?.remove(Attr::NOTE).unwrap_or_default() {
+            if let Some(value) = attr.value() {
+                out!("{value}");
+            }
+        }
+        return Ok(());
+    }
+    repo.batch(|repo| {
+        if rm {
+            repo.set_attr(&what, Attr::NOTE, None)?;
+        } else if !text.is_empty() {
+            repo.set_attr(&what, Attr::NOTE, Some(Value::Text(text.to_owned())))?;
+        }
+        if let Some(from) = from {
+            repo.set_attr(&what, Attr::SOURCE, (!from.is_empty()).then_some(Value::Text(from)))?;
+        }
+        anyhow::Ok(())
+    })
+}
+
+/// `hk attr`: what's said of things, by name.
+fn attr(repo: Option<PathBuf>, command: AttrCommand) -> anyhow::Result<()> {
+    let mut repo = repo_as_written(repo)?;
+    let (name, what, value) = match command {
+        AttrCommand::Ls { what } => {
+            for (name, heads) in repo.attrs_of(said_of(&repo, what)?.multihash())? {
+                for (_, attr) in heads {
+                    if let Some(value) = attr.value() {
+                        out!("{name}\t{}", one_line(&value.to_string()));
+                    }
+                }
+            }
+            return Ok(());
+        },
+        AttrCommand::Set { name, what, value } => (name, what, Some(Value::Text(value))),
+        AttrCommand::Rm { name, what } => (name, what, None),
+    };
+    anyhow::ensure!(!name.starts_with(Attr::WORKED_OUT), "{name}: names that begin with {} are only worked out", Attr::WORKED_OUT);
+    let what = said_of(&repo, what)?;
+    if let Some(claim) = repo.batch(|repo| repo.set_attr(&what, &name, value))? {
+        out!("{claim}");
+    }
+    Ok(())
+}
+
+/// `hk find`: what every word is of, and its note.
+fn find(repo: Option<PathBuf>, words: &[String]) -> anyhow::Result<()> {
+    let repo = repo_as_written(repo)?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for found in repo.find_words(words)? {
+        let note = repo.attrs_of(found.is.multihash())?.remove(Attr::NOTE).unwrap_or_default();
+        match note.first().and_then(|(_, attr)| attr.value()) {
+            Some(note) => writeln!(out, "{}\t{}", found.path.display(), one_line(&note.to_string()))?,
+            None => writeln!(out, "{}", found.path.display())?,
+        }
+    }
+    Ok(out.flush()?)
+}
+
 fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
     use holokeep::fs;
     let dir = repo_dir(repo)?;
@@ -4206,7 +4377,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                     },
                     None => {},
                 }
-                let Some(cid) = located.at else {
+                let Some(cid) = located.at.clone() else {
                     out!("cid\tnone: the anchor's nothing yet");
                     continue;
                 };
@@ -4221,6 +4392,7 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
                     out!("anchor\t{mounted}");
                     out!("which is\t{}", repo.anchor_value(&mounted)?.map_or_else(|| "nothing yet".to_owned(), |value| value.to_string()));
                 }
+                stat_said(&repo, &located, &cid)?;
                 if let Some(claims) = repo.claims() {
                     let tags: Vec<String> = claims.tags(cid.multihash())?.iter().map(|tag| claim::tag_name(tag).map_or_else(|| tag.to_string(), ToOwned::to_owned)).collect();
                     if !tags.is_empty() {

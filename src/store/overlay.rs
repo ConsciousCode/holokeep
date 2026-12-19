@@ -604,7 +604,7 @@ impl Catalog {
             Some((was, sets)) if now.as_ref() != Some(&was) => sets,
             _ => self.anchor_heads(&mount.anchor)?.into_iter().map(|(set, ..)| set).collect(),
         };
-        let set = self.set_anchor_wrote(&mount.anchor, &said, prev, &wrote)?;
+        let set = self.set_anchor_wrote(&mount.anchor, &said, &prev, &wrote)?;
         let shown = self.view_of(&mount.anchor, std::slice::from_ref(&set)).map_or(said, |view| view.value);
         self.set_overlay_base(&mount.anchor, &shown, std::slice::from_ref(&set))?;
         Ok(Some(shown))

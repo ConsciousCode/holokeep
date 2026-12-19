@@ -251,6 +251,12 @@ Each path has extended attributes, which `getfattr -d <path>` lists (since 0.8.2
 Setting `user.xdg.tags` (`setfattr -n user.xdg.tags -v "music,old" <path>`, or Dolphin's
 tag panel) tags and untags until the tags are exactly those given; removing it untags
 everything. That needs a writable mount. The `user.hk.*` attributes can only be read.
+
+Any other `user.` attribute can be set to anything (since 0.13.0), and is kept as a
+claim about the file's contents: see [[Claims#Attributes]]. So
+`setfattr -n user.xdg.comment -v "from a webtoon" <path>` is the same as `hk note`. A
+file that's just been written can't be given one until it's committed, some seconds
+later.
 A tag that has no name, made with `hk tag add --cid`, is shown by its CID.
 
 A file in an overlay's work directory, as everything written through the mount is,
@@ -568,7 +574,8 @@ yet synced isn't whole, so it waits.
 
 - `hk fs stat <path>…` reports the anchor the item is `within` and its location there
   (`at`), or `anchor` if it's an anchor's top; its CID and kind; for a mount point, the
-  `anchor` it names and that anchor's current value (`which is`); and the item's tags.
+  `anchor` it names and that anchor's current value (`which is`); what's said of it (its `note`, where it's
+  `from`, and any other attribute by name, see [[Claims#Attributes]]); and its tags.
   (Before 0.12.11, `within` was `anchor` and a mount point's anchor was `mounts`.) It
   reads what's been committed, after asking the mount to commit (above). It also
   accepts `machines/<name>/…`, as `anchors/<anchor>/…` of that machine's anchor, and
