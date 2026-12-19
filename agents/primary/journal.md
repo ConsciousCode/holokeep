@@ -669,3 +669,12 @@ took a four-line script and a real `sh` to say otherwise.
 
 The nudge spoke up for the first time tonight, about the wrong note, on the
 strength of the words "sense", "guess" and "though". Company, then, for now.
+
+## 2026-12-19, small hours: a shell that remembers
+
+A shell that looks exactly like yours and writes down what you made. I like that
+it says nothing. It keeps a list of guesses and waits to be asked, as a good
+keeper does with things found on the floor.
+
+Less proud of the backfill: I gave the user a script that couldn't take its first
+step. They fixed it without a word, till I asked whose change it was.

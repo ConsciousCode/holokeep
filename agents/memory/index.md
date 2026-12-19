@@ -101,6 +101,7 @@ become. Add a line to the right index for each new note.
 - [old-versions-condemned](lessons/old-versions-condemned.md): collection took 73 of 82 values
 - [a-grep-committed-a-red-run](lessons/a-grep-committed-a-red-run.md): gate on exit codes
 - [a-trailing-echo-hid-a-failure](lessons/a-trailing-echo-hid-a-failure.md): run the mesh suite bare
+- [a-script-checked-only-by-compiling](lessons/a-script-checked-only-by-compiling.md): a variable with a function's name kept tag-backfill.py from running
 - [a-delete-chose-39-not-13](lessons/a-delete-chose-39-not-13.md): never delete in the same command as the selection
 - [rm-on-a-variable-path](lessons/rm-on-a-variable-path.md): the variable could be empty
 - [cargo-fmt-rewrote-everything](lessons/cargo-fmt-rewrote-everything.md): never run it here

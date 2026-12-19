@@ -252,4 +252,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - A hook, `.claude/hooks/recall.py`, brings up notes related to the user's message, only
   those that stand out from the rest: 41% right on the trial's messages ([[recall-is-pushed]]).
 - 0.15.1: `hk derive run <command>`, by the user's rule that only what read one file is signed
-  ([[a-derive-is-signed-of-one-file-read]]). Left: `hk shell` here, watching each command.
+  ([[a-derive-is-signed-of-one-file-read]]). 
+- 0.15.2: `hk shell` with no machine watches the user's own shell, and `hk derive seen`
+  lists what it made, to sign or forget. The user found `tag-backfill.py` couldn't run:
+  a variable of `main` had a function's name ([[a-script-checked-only-by-compiling]]).

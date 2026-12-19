@@ -391,7 +391,7 @@ git and in the watch.
   there before needs `scripts/tag-backfill.py --apply`. **The word index** (0.14.0,
   schema 27, [[new-files-are-read-later]]): new files are read in the background, and
   `hk find` looks in text. **`derive`** (0.15.0, schema 28,
-  [[derive-is-of-what-it-was]]) is done, and `hk derive run` says it of a command (0.15.1, [[a-derive-is-signed-of-one-file-read]]); next, `hk shell` here doing so for each.
+  [[derive-is-of-what-it-was]]) is done, and `hk derive run` says it of a command (0.15.1, [[a-derive-is-signed-of-one-file-read]]); `hk shell` here lists what each command made (0.15.2, `hk derive seen`).
   **On trial**: notes related to a message brought up unasked, by words (`.claude/hooks/recall.py`, its log `agents/primary/private/recalled.jsonl`, [[recall-is-pushed]]). **To talk over**: an inventory and cues for what's
   forgotten; agents' memory; `note` as claims with its SQL a cache, which needs "claims
   since a point".
