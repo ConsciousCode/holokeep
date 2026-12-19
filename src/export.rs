@@ -11,7 +11,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::cid::{BaseCid, CidRef as _, DAG_PB_CODEC, RAW_CODEC};
+use crate::hamt;
 use crate::model::Link;
+use crate::multihash::MultihashFunc;
 use crate::pb::PbNode;
 use crate::store::Catalog;
 use crate::unixfs::{DataBuf, DataType, Meta};
@@ -48,12 +50,12 @@ pub trait Fetch {
     }
 
     /// A directory's entry by name, as its block and the size it's said to
-    /// be. A source may find it without listing the directory again.
+    /// be. A source may find it without reading the directory again.
     fn entry(&self, dir: &Link, name: &[u8]) -> io::Result<Option<(Link, Option<u64>)>>
     where
         Self: Sized,
     {
-        Ok(list(self, dir)?.into_iter().find(|entry| entry.name == name).map(|entry| (entry.cid, entry.size)))
+        find(self, dir, name)
     }
 }
 
@@ -604,6 +606,42 @@ pub fn list(src: &impl Fetch, cid: &Link) -> io::Result<Vec<Listed>> {
         _ => return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{cid} isn't a directory"))),
     }
     Ok(entries)
+}
+
+/// A directory's entry by name, as its block and the size it's said to be.
+/// In a sharded one, only the shards the name's hash leads through are
+/// read. None for a name which could name anything outside it.
+pub fn find(src: &impl Fetch, dir: &Link, name: &[u8]) -> io::Result<Option<(Link, Option<u64>)>> {
+    if entry_name(name).is_err() {
+        return Ok(None);
+    }
+    let mut at = dir.clone();
+    let mut depth = 0u32;
+    loop {
+        let Node::Pb { data, links, sizes } = load(src, &at)? else {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{dir} isn't a directory")));
+        };
+        let mut named = links.into_iter().zip(sizes);
+        match data.data_type {
+            DataType::Directory if depth == 0 => return Ok(named.find(|((_, entry), _)| entry == name).map(|((cid, _), size)| (cid, size))),
+            DataType::HAMTShard => {},
+            _ if depth == 0 => return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{dir} isn't a directory"))),
+            _ => return Err(invalid(format!("{at}: child shard isn't a HAMT shard"))),
+        }
+        // One hashed some way that isn't known is looked through whole
+        let hashed = data.hash_type == Some(MultihashFunc::Murmur3_x64_64.into());
+        let Some(prefix) = data.fanout.filter(|_| hashed).map(|fanout| hamt::prefix(fanout, depth, name)).transpose()?.flatten() else {
+            return Ok(list(src, dir)?.into_iter().find(|entry| entry.name == name).map(|entry| (entry.cid, entry.size)));
+        };
+        // A bucket holds one entry, or the shard its entries are in
+        let Some(((cid, entry), size)) = named.find(|((_, entry), _)| entry.starts_with(prefix.as_bytes())) else {
+            return Ok(None);
+        };
+        match entry.get(prefix.len()..).unwrap_or_default() {
+            [] => (at, depth) = (cid, depth.saturating_add(1)),
+            entry => return Ok((entry == name).then_some((cid, size))),
+        }
+    }
 }
 
 /// The links which aren't to raw blocks.

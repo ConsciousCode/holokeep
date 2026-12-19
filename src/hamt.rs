@@ -65,6 +65,19 @@ fn name_hash(name: &[u8]) -> io::Result<u64> {
     Ok(u64::from_be_bytes(*mh.digest()))
 }
 
+/// What the link names at `depth` start with for an entry of this name.
+///
+/// A child shard's is this alone, and the entry's this and then its name.
+/// None for a fanout no one makes, whose bucket indices aren't bytes.
+pub fn prefix(fanout: u64, depth: u32, name: &[u8]) -> io::Result<Option<String>> {
+    let Some(fanout) = u32::try_from(fanout).ok().filter(|fanout| fanout.is_power_of_two() && (2..=256).contains(fanout)) else {
+        return Ok(None);
+    };
+    let hamt = Hamt { fanout };
+    let (index, pad) = (bucket_index(hamt, depth, name_hash(name)?)?, hamt.pad());
+    Ok(Some(format!("{index:0pad$X}")))
+}
+
 struct Entry {
     hash: u64,
     name: Vec<u8>,

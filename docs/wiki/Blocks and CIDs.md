@@ -144,7 +144,8 @@ Values may be nested at most 256 levels deep.
   keeps its `.0`, big integers stay integers, and only the two map shapes
   `{"/": string}` and `{"/": {"bytes": string}}` are reserved.
 - **dag-pb** has its own strict codec for its two structures, PBNode and
-  PBLink. UnixFS is built on top of it.
+  PBLink. In the data model, it's a map of `Links` and `Data`. UnixFS is built on
+  top of it: see [[Views]].
 
 All three codecs pass every test case in `ipld/codec-fixtures`. The
 dag-cbor and dag-json codecs are also differentially fuzzed: they're fed

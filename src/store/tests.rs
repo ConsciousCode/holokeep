@@ -4652,7 +4652,7 @@ fn what_is_said_to_be_the_same_is_checked_through_its_lens_and_joins() {
     let (basic, sharded) = (tree(&mut repo, usize::MAX), tree(&mut repo, 1));
     assert_ne!(basic, sharded);
     repo.say_same(&[basic.clone(), sharded], unixfs).expect("the same entries");
-    assert!(repo.say_same(&[basic, whole.clone()], unixfs).is_err(), "a directory isn't a file");
+    assert!(repo.say_same(&[basic.clone(), whole.clone()], unixfs).is_err(), "a directory isn't a file");
 
     // One value in dag-cbor and dag-json, and bytes as raw or a byte string
     let cbor = block(DAG_CBOR_CODEC, &crate::dagcbor::to_vec(&Ipld::Map([("a".to_owned(), Ipld::Integer(1))].into())).expect("cbor"));
@@ -4664,6 +4664,11 @@ fn what_is_said_to_be_the_same_is_checked_through_its_lens_and_joins() {
     let cid = |b: &Block| link(b.cid().clone());
     repo.say_same(&[cid(&cbor), cid(&json)], None).expect("one value");
     repo.say_same(&[cid(&bytes), cid(&raw(b"hi"))], None).expect("bytes");
+    // dag-pb's is a value like any: a directory's node said in dag-cbor
+    let node = crate::model::decode(crate::cid::DAG_PB_CODEC, &crate::export::Fetch::fetch(&repo, &basic).expect("here")).expect("dag-pb");
+    let said = block(DAG_CBOR_CODEC, &crate::dagcbor::to_vec(&node).expect("cbor"));
+    repo.put_block(&said, CidVersion::V1).expect("put");
+    repo.say_same(&[basic, cid(&said)], None).expect("one node");
     assert!(repo.say_same(&[cid(&cbor), cid(&bytes)], None).is_err());
 
     // Joined: whatever's the same as what's the same, through that lens alone

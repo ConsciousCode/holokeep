@@ -403,6 +403,18 @@ scenario_copies() {
     sh_on one "hk block where $cid" | grep -q "^$two_peer	" || fail "one doesn't say two holds it"
     # Sighted freshly, two needn't be asked again
     ! sh_on one "hk dag health --ask $cid" | grep -q "^asked" || fail "asked again what was sighted"
+
+    # One name of a sharded directory, looked up on two, which has none of
+    # it, takes the shards on its way and no others. Unkept, so it's copied
+    # nowhere but by being asked for
+    local dir shards had
+    sh_on one 'mkdir /tmp/many && cd /tmp/many && for i in $(seq -w 6000); do echo "$i" > "a-rather-long-name-for-a-file-number-$i"; done'
+    dir=$(sh_on one 'hk add -q --no-keep /tmp/many | tail -1')
+    [ "$(on two hk dag get --as unixfs "$dir" a-rather-long-name-for-a-file-number-4321)" = '{"/":{"bytes":"NDMyMQo"}}' ] || fail "two couldn't look a name up"
+    shards=$(sh_on one "hk dag get $dir Links" | grep -o '"Hash":{"/":"bafybei[a-z2-7]*' | grep -o 'bafybei.*')
+    [ "$(wc -l <<<"$shards")" -gt 100 ] || fail "it isn't sharded"
+    had=$(sh_on two "for s in $(tr '\n' ' ' <<<"$shards"); do hk block get \$s >/dev/null 2>&1 && echo \$s; done; true" | wc -l)
+    [ "$had" = 1 ] || fail "two has $had of its shards, for one name"
 }
 
 # A file kept whole on one, of which two has nothing, is read on two by its

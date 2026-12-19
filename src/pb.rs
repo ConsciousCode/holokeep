@@ -9,8 +9,10 @@
 //! <https://ipld.io/specs/codecs/dag-pb/spec/>
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use crate::cid::{self, AnyCid, Cid};
+use crate::model::Ipld;
 use crate::multihash::{DefaultDigest, Inline};
 use crate::varint;
 
@@ -53,6 +55,9 @@ pub enum DecodeError {
 
     #[error("invalid UnixFS data: {0}")]
     Unixfs(&'static str),
+
+    #[error("a link's Name isn't text, which the data model needs it to be")]
+    Name,
 }
 
 impl From<varint::Error> for DecodeError {
@@ -144,6 +149,27 @@ impl<'a> PbNode<'a> {
             put_bytes(&mut buf, 1, data);
         }
         buf
+    }
+
+    /// The node in the data model, as the spec lays it out: `Links`, each
+    /// with its `Hash`, and `Name` and `Tsize` if it says them, and `Data`
+    /// if there's any.
+    pub fn to_ipld(&self) -> Result<Ipld, DecodeError> {
+        let links = self.links.iter().map(|link| {
+            let mut fields = BTreeMap::from([("Hash".to_owned(), Ipld::Link(link.cid()?))]);
+            if let Some(name) = link.name {
+                fields.insert("Name".to_owned(), Ipld::String(std::str::from_utf8(name).map_err(|_| DecodeError::Name)?.to_owned()));
+            }
+            if let Some(tsize) = link.tsize {
+                fields.insert("Tsize".to_owned(), Ipld::Integer(tsize.into()));
+            }
+            Ok(Ipld::Map(fields))
+        }).collect::<Result<_, DecodeError>>()?;
+        let mut node = BTreeMap::from([("Links".to_owned(), Ipld::List(links))]);
+        if let Some(data) = self.data {
+            node.insert("Data".to_owned(), Ipld::Bytes(data.to_vec()));
+        }
+        Ok(Ipld::Map(node))
     }
 
     /// Parse a node, borrowing from `buf`.

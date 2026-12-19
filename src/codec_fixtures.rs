@@ -252,6 +252,12 @@ fn dagpb_round_trip() {
         let value: Value = serde_json::from_slice(&json.bytes)
             .unwrap_or_else(|e| panic!("{}: {e}", json.label()));
         assert_eq!(encode_dag_json(&value).expect(&label), f.bytes, "{label} from dag-json");
+
+        // And in the data model, it's the same value as its siblings
+        let ours = crate::model::decode(DAG_PB_CODEC, &f.bytes).expect(&label);
+        assert_eq!(dagjson::to_vec(&ours).expect(&label), json.bytes, "{label} as dag-json");
+        let cbor = fixtures.iter().find(|c| c.name == f.name && c.codec == "dag-cbor").expect("dag-cbor sibling");
+        assert_eq!(dagcbor::to_vec(&ours).expect(&label), cbor.bytes, "{label} as dag-cbor");
     }
 }
 

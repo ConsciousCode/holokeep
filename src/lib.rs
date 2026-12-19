@@ -32,6 +32,7 @@ pub mod git;
 pub mod export;
 pub mod gateway;
 pub mod same;
+pub mod view;
 pub mod fs;
 pub mod health;
 #[cfg(feature = "fuse")]

@@ -17,7 +17,9 @@ What isn't done, under what it's part of.
   - [ ] Bitswap answering for a whole CID: as one block only up to Bitswap's 2 MiB limit; past it, a trustless gateway streaming a layout, never a whole-blob transfer
   - [ ] Thin clients reading a whole CID, which keep no claims to follow
   - [ ] A whole multihash for every file, not only those kept whole
-  - [ ] Lenses as ADLs' code by CID (WASM), and `View {adl, target}` blocks
+  - [ ] `View {adl, target}` blocks, saying which lens to read another by
+  - [ ] Views in the mount, and one inside a file, as a zip's members
+  - [ ] Lenses' code by CID (WASM)
 - [ ] Purging blocks immediately, across stores and permission tiers
 - [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
 - [ ] Perkeep-style claims
@@ -95,6 +97,8 @@ Each with how it's checked, where that's a test.
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
 - [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] Views: blocks read through a lens, UnixFS's as bytes and maps that fetch only what's asked of them, and dag-pb in the data model (`hk dag get [--as unixfs] <cid> [path]`; unit tests in `view`, and every dag-pb fixture the same value as its dag-json and dag-cbor)
+- [x] One name in a sharded directory found by its hash, without its other shards (`only_what_s_asked_for_is_fetched`)
 - [x] File mutation, through writable anchors in the mount
 - FUSE (`hk mount`)
   - [x] Read-only: `cid/<cid>` looked up by name, `anchors/<anchor>` as each is now, `tags/<tag>/<cid>`; reads fetch only the parts of a file they're in, and what isn't here is fetched through the running node; another account's blocks aren't there

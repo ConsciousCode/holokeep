@@ -8,7 +8,7 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
-use crate::cid::AnyCid;
+use crate::cid::{AnyCid, DAG_CBOR_CODEC, DAG_JSON_CODEC, DAG_PB_CODEC, RAW_CODEC};
 use crate::multihash::DefaultDigest;
 
 /// A link, preserving its CID version.
@@ -26,6 +26,23 @@ pub enum Ipld {
     List(Vec<Self>),
     Map(BTreeMap<String, Self>),
     Link(Link),
+}
+
+/// Whether blocks of a codec are in the data model.
+pub const fn decodes(codec: u64) -> bool {
+    matches!(codec, RAW_CODEC | DAG_PB_CODEC | DAG_CBOR_CODEC | DAG_JSON_CODEC)
+}
+
+/// A block's value, by its codec: a raw one's is its bytes.
+pub fn decode(codec: u64, data: &[u8]) -> Result<Ipld, crate::links::Error> {
+    let invalid = |e: &dyn fmt::Display| crate::links::Error::Invalid(e.to_string());
+    match codec {
+        RAW_CODEC => Ok(Ipld::Bytes(data.to_vec())),
+        DAG_PB_CODEC => crate::pb::PbNode::decode(data).and_then(|node| node.to_ipld()).map_err(|e| invalid(&e)),
+        DAG_CBOR_CODEC => crate::dagcbor::from_slice(data).map_err(|e| invalid(&e)),
+        DAG_JSON_CODEC => crate::dagjson::from_slice(data).map_err(|e| invalid(&e)),
+        codec => Err(crate::links::Error::Codec(codec)),
+    }
 }
 
 impl Serialize for Ipld {

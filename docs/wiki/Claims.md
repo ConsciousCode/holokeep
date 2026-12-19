@@ -238,12 +238,12 @@ and the blocks under it according to the UnixFS rules (the UnixFS ADL, or
 "advanced data layout").
 
 So a `same` claim names a way of reading its targets, called a **lens**,
-and says that the targets read the same through that lens. These are the
-lenses:
+and says that the targets read the same through that lens (see [[Views]]). These
+are the lenses:
 
 | Lens | Reads | So these are the same |
 |---|---|---|
-| none (called `data` by `hk same`) | Each codec's data model: a raw block reads as its bytes | One value encoded in dag-cbor and in dag-json; a raw block and a dag-cbor byte string holding its bytes; one block named by two hash functions |
+| none (called `data` by `hk same`) | Each codec's data model: a raw block reads as its bytes | One value encoded in dag-cbor, dag-json or dag-pb; a raw block and a dag-cbor byte string holding its bytes; one block named by two hash functions |
 | `unixfs` | What the UnixFS ADL reads: a file's contents (a raw block counts as a file of its bytes), a directory's entries (each name's CID), a symlink's target | A file, however it's split into chunks or laid out, and the hash of its whole contents, by any hash function; a directory stored as a basic directory or as a HAMT (a sharded directory) |
 
 A hash of a whole file's contents, taken as one raw CID, is called the

@@ -38,6 +38,7 @@ hk tunnel <machine> <port> [--here <port>]  # a port of a machine's own, reached
 hk anchor root                     # this account's root anchor, the top of hk mount
 hk keep ls                         # what's kept
 hk tag rm <name> <cid>...          # untag blocks, with tombs
+hk dag get [--as unixfs] <cid> [path]   # what a block says, or what's at a path from it, as dag-json
 hk dag export <cid> -o <file.car>  # a DAG as a CARv1, like `ipfs dag export`
 hk dag export <anchor> --claims --history -o <file.car>  # all of it: claims, anchors followed, every version here
 hk dag export <anchor> --claims --sealed-root -o <file.car>  # and the root key, to restore with its passphrase

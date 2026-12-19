@@ -47,6 +47,8 @@ A good first reading order is [[Blocks and CIDs]], [[Claims]],
 them.
 
 - [[Blocks and CIDs]]: what Holokeep stores and how it names it.
+- [[Views]]: blocks read as what they mean, such as a file or a directory, and
+  walking paths through them.
 - [[Importing]]: how files and directories become UnixFS (the IPFS file
   format), producing the same result as Kubo (the reference IPFS
   implementation).

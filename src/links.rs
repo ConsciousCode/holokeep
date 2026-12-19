@@ -10,7 +10,7 @@ const LIBP2P_KEY_CODEC: u64 = 0x72;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("can't follow links in codec 0x{0:x}")]
+    #[error("codec 0x{0:x} isn't one that can be read")]
     Codec(u64),
 
     #[error("{0}")]

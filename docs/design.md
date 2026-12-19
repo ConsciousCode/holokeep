@@ -87,8 +87,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
 - **One small pair of traits for each codec** (`src/serde/`) keeps dag-cbor and
   dag-json to a few hundred lines each, and lets any `Serialize` type be encoded
   directly.
-- **dag-pb stands apart.** UnixFS is better treated as a reading of dag-pb, an
-  advanced data layout (ADL), than built into the codec.
+- **UnixFS is a reading of dag-pb**, an advanced data layout (ADL), rather than part of
+  the codec, as go-unixfsnode has it. It was the first [view](wiki/Views.md), over a zip
+  file's members, as it spans blocks, which is the hard part: a view of one file's bytes
+  can go on top of it. A view asks for blocks and isn't told where they are, so that code
+  from the soup could be given no more than that.
 - **Kubo's layout is the default**, so a file has the same CID here as in IPFS.
   Other layouts can be added, as they're strategy traits.
 - **If there's a second layout, it should be content-defined**, not trickle. Trickle

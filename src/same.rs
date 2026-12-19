@@ -7,9 +7,9 @@
 //! its targets are read, its *lens*, and they're the same if they read
 //! the same through it:
 //!
-//! - No lens: each codec's own data model. dag-cbor and dag-json holding
-//!   one value are the same, and a raw block is its bytes, as a dag-cbor
-//!   byte string holding them is.
+//! - No lens: each codec's own data model. dag-cbor, dag-json and dag-pb
+//!   holding one value are the same, and a raw block is its bytes, as a
+//!   dag-cbor byte string holding them is.
 //! - `unixfs`: what the UnixFS ADL reads. A file is its contents, however
 //!   it's chunked and laid out, and a raw block, a file of its bytes, so
 //!   a whole file's multihash is the same as its root. A directory is its
@@ -18,20 +18,22 @@
 //!
 //! A raw target beside others is checked by its multihash, against what
 //! they read as, so it needn't be fetched: a kept file's whole multihash
-//! is no block anyone can get. Other lenses can't be checked yet.
+//! is no block anyone can get. Other lenses can't be checked yet. What a
+//! lens reads is `view`'s to say, so any there is can be checked.
 
 use std::io::{self, Write};
 
 use sha2::{Digest, Sha256};
 
 use crate::block::IDENTITY;
-use crate::cid::{BaseCid, CidRef, DAG_CBOR_CODEC, DAG_JSON_CODEC, DAG_PB_CODEC, RAW_CODEC};
-use crate::export::{self, Fetch, Kind};
+use crate::cid::{BaseCid, CidRef, RAW_CODEC};
+use crate::export::Fetch;
 use crate::model::{Ipld, Link};
 use crate::multihash::{DefaultDigest, Multihash, MultihashDigest, MultihashFunc};
+use crate::view::{self, Lens, Node};
 
 /// The lens of the UnixFS ADL.
-pub const UNIXFS: &str = "unixfs";
+pub use crate::view::UNIXFS;
 
 /// sha2-256's multihash code.
 const SHA2_256: u64 = 0x12;
@@ -56,51 +58,7 @@ pub enum Error {
 /// Whether the targets are the same, read through `lens`, as a `Same`
 /// claim of them would say.
 pub fn check(src: &impl Fetch, targets: &[Link], lens: Option<&str>) -> Result<(), Error> {
-    match lens {
-        None => data_model(src, targets),
-        Some(UNIXFS) => unixfs(src, targets),
-        Some(lens) => Err(Error::Lens(lens.to_owned())),
-    }
-}
-
-/// The lens's name, as people see it.
-pub fn named(lens: Option<&str>) -> &str {
-    lens.unwrap_or("data")
-}
-
-fn data_model(src: &impl Fetch, targets: &[Link]) -> Result<(), Error> {
-    let mut first: Option<(&Link, Vec<u8>)> = None;
-    for target in targets {
-        let bytes = src.fetch(target).map_err(|e| Error::Io(target.clone(), e))?;
-        let unreadable = || Error::Unreadable(target.clone(), "its data model".to_owned());
-        let value: Ipld = match target.codec() {
-            RAW_CODEC => Ipld::Bytes(bytes),
-            DAG_CBOR_CODEC => crate::dagcbor::from_slice(&bytes).map_err(|_| unreadable())?,
-            DAG_JSON_CODEC => crate::dagjson::from_slice(&bytes).map_err(|_| unreadable())?,
-            _ => return Err(unreadable()),
-        };
-        // Equal values encode alike, canonically
-        let canonical = crate::dagcbor::to_vec(&value).map_err(|_| unreadable())?;
-        match &first {
-            None => first = Some((target, canonical)),
-            Some((other, theirs)) if *theirs != canonical => return Err(Error::Differ((*other).clone(), target.clone())),
-            Some(_) => {},
-        }
-    }
-    Ok(())
-}
-
-/// What a UnixFS target reads as, enough to tell it from others.
-#[derive(PartialEq, Eq)]
-enum Read {
-    /// A file: its length and sha2-256.
-    File(u64, [u8; 32]),
-    /// A directory's entries, as (name, CID), sorted.
-    Directory(Vec<(Vec<u8>, Vec<u8>)>),
-    Symlink(Vec<u8>),
-}
-
-fn unixfs(src: &impl Fetch, targets: &[Link]) -> Result<(), Error> {
+    let lens = Lens::named(lens).ok_or_else(|| Error::Lens(lens.unwrap_or_default().to_owned()))?;
     // Raw targets are checked by their multihashes, against what the others
     // read as, unless they're all raw: then the first is read
     let (raw, read): (Vec<&Link>, Vec<&Link>) = targets.iter().partition(|target| target.codec() == RAW_CODEC);
@@ -112,7 +70,7 @@ fn unixfs(src: &impl Fetch, targets: &[Link]) -> Result<(), Error> {
     };
     let mut first: Option<(&Link, Read, Option<Hashed>)> = None;
     for target in read {
-        let (got, hashed) = read_unixfs(src, target)?;
+        let (got, hashed) = read_through(src, target, lens)?;
         match &first {
             None => first = Some((target, got, hashed)),
             Some((other, theirs, _)) if *theirs != got => return Err(Error::Differ((*other).clone(), target.clone())),
@@ -124,7 +82,7 @@ fn unixfs(src: &impl Fetch, targets: &[Link]) -> Result<(), Error> {
     };
     for target in raw {
         let Some(hashed) = &hashed else {
-            // A raw block is a file, and this isn't one
+            // A raw block is bytes, and this isn't
             return Err(Error::Differ(reference.clone(), target.clone()));
         };
         if !hashed.matches(target)? {
@@ -134,27 +92,42 @@ fn unixfs(src: &impl Fetch, targets: &[Link]) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_unixfs(src: &impl Fetch, target: &Link) -> Result<(Read, Option<Hashed>), Error> {
+/// The lens's name, as people see it.
+pub fn named(lens: Option<&str>) -> &str {
+    lens.unwrap_or(view::DATA)
+}
+
+/// What a target reads as, enough to tell it from others.
+#[derive(PartialEq, Eq)]
+enum Read {
+    /// Bytes: how many, and their sha2-256.
+    Bytes(u64, [u8; 32]),
+    /// A map many blocks may hold, as each key and what it says, sorted.
+    Map(Vec<(Vec<u8>, Vec<u8>)>),
+    /// Any other value. Equal ones encode alike, canonically.
+    Value(Vec<u8>),
+}
+
+fn read_through(src: &impl Fetch, target: &Link, lens: Lens) -> Result<(Read, Option<Hashed>), Error> {
+    if !lens.reads(target.codec()) {
+        return Err(Error::Unreadable(target.clone(), lens.name().to_owned()));
+    }
     let io = |e| Error::Io(target.clone(), e);
-    if !matches!(target.codec(), RAW_CODEC | DAG_PB_CODEC) {
-        return Err(Error::Unreadable(target.clone(), UNIXFS.to_owned()));
-    }
-    match export::stat(src, target).map_err(io)? {
-        Kind::File(..) => {
-            let mut hashed = Hashed::default();
-            export::cat(src, target, &mut hashed).map_err(io)?;
-            Ok((Read::File(hashed.len, hashed.sha256.clone().finalize().into()), Some(hashed)))
-        },
-        Kind::Directory(_) => {
-            let mut entries: Vec<(Vec<u8>, Vec<u8>)> = export::list(src, target).map_err(io)?
-                .into_iter()
-                .map(|entry| (entry.name, entry.cid.to_bytes()))
-                .collect();
+    let canonical = |value: &Ipld| crate::dagcbor::to_vec(value).map_err(|_| Error::Unreadable(target.clone(), lens.name().to_owned()));
+    let mut hashed = Hashed::default();
+    match lens.read(src, target).map_err(io)? {
+        Node::Bytes(bytes) => bytes.write_to(&mut hashed).map_err(io)?,
+        Node::Value(Ipld::Bytes(bytes)) => hashed.write_all(&bytes).map_err(io)?,
+        Node::Value(value) => return Ok((Read::Value(canonical(&value)?), None)),
+        Node::Map(map) => {
+            let mut entries = map.entries().map_err(io)?.into_iter()
+                .map(|(key, value)| Ok((key, canonical(&value)?)))
+                .collect::<Result<Vec<_>, Error>>()?;
             entries.sort();
-            Ok((Read::Directory(entries), None))
+            return Ok((Read::Map(entries), None));
         },
-        Kind::Symlink(to) => Ok((Read::Symlink(to), None)),
     }
+    Ok((Read::Bytes(hashed.len, hashed.sha256.clone().finalize().into()), Some(hashed)))
 }
 
 /// A file's bytes as they're read, hashed with sha2-256, and kept while

@@ -11,7 +11,8 @@ use holokeep::chunker::ChunkerType;
 use holokeep::dag::{BalancedLayout, BlockSink, NullSink};
 use holokeep::import::Importer;
 use holokeep::claim::{Attr, Value};
-use holokeep::model::Link;
+use holokeep::model::{Ipld, Link};
+use holokeep::view::{Lens, Node};
 use holokeep::cid::{BaseCid, CidRef};
 use holokeep::store::names::{Names, Standing, may_be_now};
 use holokeep::store::short::Short;
@@ -1367,6 +1368,21 @@ enum DagCommand {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Print what a block says as dag-json, like `ipfs dag get`, or what's at
+    /// a path from it. A link on the way is followed, and one at the end:
+    /// only the blocks the path goes through are fetched. A path goes by what
+    /// blocks are read as, so by names in a directory only `--as unixfs`
+    Get {
+        cid: Named,
+        /// Names in maps and places in lists, as `Links/0/Name`
+        #[arg(default_value = "")]
+        path: String,
+        /// What blocks are read as: `data`, each codec's data model, or
+        /// `unixfs`, a file as its bytes and a directory as a map of its
+        /// names, however they're kept
+        #[arg(long = "as", default_value = "data")]
+        lens: String,
+    },
     /// Write the DAG under a CID to a `CARv1`, like `ipfs dag export`, which
     /// claims about it are left out of, unless they're asked for
     Export {
@@ -1680,8 +1696,6 @@ fn fetch_through_node(repo: &mut Catalog, dir: &Path) {
 #[allow(clippy::missing_const_for_fn)]
 fn fetch_through_node(_: &mut Catalog, _: &Path) {}
 
-/// Refuse a block another of the host's accounts has here, but this one
-/// doesn't: it's as good as not here.
 /// The repo, having fetched what's under a CID through its running node,
 /// if there is one, and made sure it's this account's to read. A whole
 /// file's CID, which isn't a block, is the layout it's said to be the
@@ -1696,6 +1710,8 @@ fn fetched(repo: Option<PathBuf>, cid: &Link) -> anyhow::Result<Catalog> {
     Ok(repo)
 }
 
+/// Refuse a block another of the host's accounts has here, but this one
+/// doesn't: it's as good as not here.
 fn in_repo(repo: &Catalog, cid: &Link) -> anyhow::Result<()> {
     anyhow::ensure!(repo.visible(cid.multihash())?, "block {cid} not found");
     Ok(())
@@ -5666,6 +5682,12 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
             anyhow::ensure!(missing.is_empty(), "{} blocks aren't here, or on any connected member{}", missing.len(), if asked { ", or on Amino" } else { "" });
             Ok(())
         },
+        DagCommand::Get { cid, path, lens } => {
+            let dir = repo_dir(repo)?;
+            let mut repo = open_repo(Some(dir.clone()))?;
+            fetch_through_node(&mut repo, &dir);
+            dag_get(&repo, &cid.block_in(&repo)?, &path, &lens)
+        },
         DagCommand::Health { cid, ask } => {
             let dir = repo_dir(repo)?;
             let repo = open_repo(Some(dir.clone()))?;
@@ -5733,6 +5755,32 @@ fn dag(repo: Option<PathBuf>, command: DagCommand) -> anyhow::Result<()> {
         },
     }
 }
+
+/// `hk dag get`: what's at a path from a block, read through a lens.
+fn dag_get(repo: &Catalog, cid: &Link, path: &str, lens: &str) -> anyhow::Result<()> {
+    let lens = Lens::named(Some(lens)).with_context(|| format!("no lens {lens} is known: there's data, and unixfs"))?;
+    if !repo.visible(cid.multihash())? {
+        repo.fetch_missing(std::slice::from_ref(cid));
+        in_repo(repo, cid)?;
+    }
+    let value = match lens.walk(repo, cid, path.as_bytes())? {
+        Node::Value(value) => value,
+        Node::Map(map) => Ipld::Map(map.entries()?.into_iter()
+            .map(|(key, value)| Ok((String::from_utf8(key).context("a name in it isn't text, which dag-json can't say")?, value)))
+            .collect::<anyhow::Result<_>>()?),
+        Node::Bytes(bytes) => {
+            let size = bytes.size()?;
+            anyhow::ensure!(size <= SHOWN_MOST, "{} of bytes: `hk cat` writes a file out as it is", health::bytes(size));
+            Ipld::Bytes(bytes.read_at(0, usize::try_from(size)?)?)
+        },
+    };
+    let mut out = io::stdout().lock();
+    out.write_all(&holokeep::dagjson::to_vec(&value)?)?;
+    Ok(out.write_all(b"\n")?)
+}
+
+/// The most bytes shown as dag-json, as base64 and all on one line.
+const SHOWN_MOST: u64 = 1 << 20;
 
 /// The tag a name says: the block its bytes are, or, `by_cid`, the block
 /// it's the CID of.
