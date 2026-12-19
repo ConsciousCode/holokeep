@@ -7,7 +7,7 @@ conventions come first.
 - **Reference, not rationale.** A page says what Holokeep does, precisely
   enough that someone could reimplement it or interoperate with it: its
   formats, encodings, algorithms and constants. The reasons behind the
-  design belong in the README. A page can link to the README, or give a
+  design belong in the repository's `docs/design.md`. A page can link to it, or give a
   reason in one sentence.
 - **What exists.** Describe what the code does now. Mark anything planned
   plainly as "not yet implemented", or list it under a heading that says

@@ -10,9 +10,9 @@ Rust, and its command is `hk`.
 This wiki documents how Holokeep works, in enough detail that you could
 reimplement it or write software that interoperates with it. The wiki is
 itself stored in the soup: it's an anchor named `wiki` in its author's
-root, so editing the wiki is a way of using Holokeep. The README in the
-Holokeep repository explains why the design is the way it is and lays out
-the roadmap. This wiki is the reference.
+root, so editing the wiki is a way of using Holokeep. In the
+Holokeep repository, `docs/design.md` explains why the design is the way it
+is, and `docs/roadmap.md` says what's done and what isn't. This wiki is the reference.
 
 ## The core ideas
 

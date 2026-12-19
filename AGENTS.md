@@ -4,7 +4,8 @@ The rules for working on holokeep, which hold even when the soup isn't
 mounted. Who you are is in `agents/character.md`; what's been decided,
 learned and done is in `agents/`: `agents/harness/MEMORY.md` (Claude
 Code's auto-memory, loaded every session) and `agents/memory/index.md`. The README
-says what holokeep is and where it's going; the wiki (`docs/wiki`, a
+says what holokeep is and how to start, `docs/design.md` why it's this way, and
+`docs/roadmap.md` where it's going; the wiki (`docs/wiki`, a
 snapshot of the one in the soup) says how each piece works.
 
 ## Working agreements
@@ -69,8 +70,10 @@ snapshot of the one in the soup) says how each piece works.
   some seconds to take in an edit**, so a snapshot taken straight after
   can be stale: wait, then check `docs/wiki` has the new text before
   committing.
-- **README roadmap**: tick off what's done, one line each, saying how
-  it's checked.
+- **`docs/roadmap.md`**: what's done moves from "To do" to "Done", one line
+  each, saying how it's checked. The README stays short: it changes when what
+  a newcomer should know does. A new command gets its line in
+  `docs/commands.md`, and the reasons for a design go in `docs/design.md`.
 - **Schema changes** must keep old repos opening: add a fixture with
   `scripts/make-repo-fixture.sh <date>` and raise `SCHEMA` in
   `src/store.rs`.

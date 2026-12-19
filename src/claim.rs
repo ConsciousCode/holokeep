@@ -1,4 +1,5 @@
-//! Claims: sidecar blocks about their targets, which the README describes.
+//! Claims: sidecar blocks about their targets, which
+//! `docs/design.md` describes.
 //!
 //! So far `Group`, which is what a tag is, `Keep`, which says to keep its
 //! targets, `Set`, which says what an anchor is now, and `Tomb`, which

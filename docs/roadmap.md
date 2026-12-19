@@ -1,0 +1,251 @@
+# Roadmap
+
+Where holokeep is going, in four steps that overlap:
+
+1. **Private DHT for replicating file archives**
+2. **Limited distributed mutability and local indexing** (Perkeep parity)
+3. **Social networking**: shares, encrypted puts with friends, subsuming website databases for per-user data pods, BAT/delegated distributed access control (DIDs necessary)
+4. **Abstract transport**: mounts to anchors for arbitrary RPC and Plan 9-esque file access, proxying across the network
+
+## To do
+
+What isn't done, under what it's part of.
+
+- Volumes on other devices, attached where they were last seen (`hk volume add/ls`)
+  - [ ] Repacking blocks which belong together, eg a UnixFS file's leaves, into a whole file
+- Tagging
+  - [ ] Bitswap answering for a whole CID: as one block only up to Bitswap's 2 MiB limit; past it, a trustless gateway streaming a layout, never a whole-blob transfer
+  - [ ] Thin clients reading a whole CID, which keep no claims to follow
+  - [ ] A whole multihash for every file, not only those kept whole
+  - [ ] Lenses as ADLs' code by CID (WASM), and `View {adl, target}` blocks
+- [ ] Purging blocks immediately, across stores and permission tiers
+- [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
+- [ ] Querying
+- [ ] Perkeep-style claims
+- [ ] File mutation
+- FUSE (`hk mount`)
+  - [ ] Moving a file's stored copy to the work directory rather than copying it, when the mesh holds enough other copies
+  - [ ] Conflict claims, so conflicts are found without merging
+  - [ ] An indexed column of CID ends, so a short name is found without reading every hash: with the next schema change
+  - [ ] What's at a path through the mount itself, as extended attributes
+  - [ ] Commands taking a path just written (`hk tag add`, `hk note`) waiting for its commit, where now `hk tag add` says it's not there
+  - [ ] `copies=0`: caches the mesh may drop whole under pressure
+  - [ ] Detaching files, not only directories
+  - [ ] `.git` through the mount as `git-raw`, and exporting objects back into a repository
+  - Live anchors, which are whatever their backing is now, and anchors served by a peer, as 9P mounts
+    - [ ] A persisted anchor showing its last set while its server can't be reached
+    - [ ] A node serving accounts other than its own
+    - [ ] Tunnels through a machine to other hosts
+- P2P private mesh
+  - [ ] Estimating the chance of losing a copy from what's lost
+  - [ ] *If someone asks for it:* reading from a browser, for a device that's none of the user's machines. A web reader the gateway serves, a static page holding a capability in the URL's fragment (never sent), fetching sealed blocks with block access token proofs and opening them in the browser; and requests signed with a key the page keeps, registered as a visitor, for what's private (HTTP Message Signatures, one request each, no handshake). Left out for now: the door already reads sealed anchors for `hk` anywhere, a user's own machines are members, and a browser is one more way in to guard
+  - [ ] A relay that isn't a member: relaying without the swarm key or the mesh's blocks
+  - [ ] Kademlia provider records, once broadcast wants don't scale
+  - [ ] Proving copies: members answering a challenge with a hash of the block, for media that don't look after their own integrity
+- [ ] BitTorrent bridging
+- User ownership model
+  - [ ] Taking back what a revoked device knew: a new swarm key, new read keys for what it could read
+  - [ ] Groups: named roles beyond one mesh
+  - [ ] Shared anchors, deliberately: documents several users write to
+  - [ ] Sharing protected blocks beyond a vault's meshes, by token, which needs a way in for non-members
+- [ ] Peergos BAT with friends
+
+## Done
+
+Each with how it's checked, where that's a test.
+
+- [x] Kubo hash compatibility for imported files
+  - [x] Small file with raw codec
+  - [x] Multi-block file
+  - [x] Directory
+  - [x] HAMT
+- [x] dag-pb, dag-cbor and dag-json codecs
+- [x] Blockstore that keeps what `hk add` imports
+- [x] Retrieval (`hk cat`, `hk get`)
+- [x] CAR import/export
+  - [x] With what's said of a DAG (`hk dag export --claims`), and all that anchors have been (`--history`)
+  - [x] Restoring a user with no device left, from a backup with the sealed root key and the passphrase (`--sealed-root`, `hk device restore`)
+- [x] UnixFSv1 indexing in SQL
+- [x] Backreference indexing
+- [x] Catalog over labelled volumes (the database, the shards)
+- [x] Volumes on other devices, attached where they were last seen (`hk volume add/ls`)
+  - [x] Catching up with shared flatfs volumes by shard mtimes
+  - [x] Replicating until it takes a number of failures to lose a block, counting risks found (disks, machines) and said (`hk volume risk`); since folded into the balance, which counts copies by volume and by node
+  - [x] SQLite volumes holding structure, caught up with by generation (`hk volume add --sqlite`)
+  - [x] Copying to a volume regardless of disk, eg to carry blocks between machines (`hk volume copy`)
+  - [x] Claims on other volumes, dissolved ones stamped by row, following what they're about
+  - [x] Deltas: blocks kept as git-format deltas on others the store keeps, given with the put (git packs' deltas, as they come), compressed, chains at most 50 deep, made whole before their bases go
+  - [x] Finding deltas ourselves (git's way, rolling-hash windows, 6% smaller than git's on ripgrep): what's written over through the mount kept as deltas on the version after it, newest whole
+  - [x] Git objects that come whole (loose, or from members) kept as deltas on the same path's next version, each new commit compared with its parents
+  - [x] Giving databases' free pages back, only when asked (`hk repo compact`)
+- [x] Tagging
+  - [x] Tags as `Group` claims, kept as rows (`hk tag add/ls/find`)
+  - [x] Untagging, by tombstoning the claims (`hk tag rm`)
+  - [x] Keeps, `Keep` claims which say to keep their targets and what they link to: `hk add` keeps what it adds unless `--no-keep` (`hk keep add/rm/ls`)
+  - [x] Dissolved claims, named by identity CIDs
+  - [x] History as a reference, let go of explicitly (`hk anchor forget`)
+  - [x] Anchors as keeps: an anchor holds what it is and was till `hk anchor rm` tombs its sets, whatever names it, so the root's only for convenience (store and node tests of anchors held unkept and unnamed, and let go of)
+  - [x] What each keep and anchor holds kept as rows, its reach short of other holders, as blocks and claims arrive in any order, so whether a block's kept, for whom, and how many copies it wants are lookups and a climb over holders, not walks up the DAG; an anchor under another takes the count of the keep above it (a store test checking each change against a walk afresh; the wiki's "What each holder holds")
+  - [x] A holder whose reach was missed found by its having none and walked, daily and once on upgrade, as most anchors were when a user was named by a first event (`a_holder_whose_reach_was_missed_is_walked_when_looked_for`)
+  - [x] Who's authorized, found stale as a repo opens, worked out again with every holder walked afresh, where before it was worked out alone and a walk made while it was stale stayed short: the likeliest way those anchors were missed (`reach_is_walked_again_when_who_is_authorized_is_found_stale_on_opening`)
+  - [x] Forgetting members gone for good (`hk node forget`)
+  - [x] Seeing what a key signed (`hk device log --claims`), and what revoking it would cost, before it does
+  - [x] Listing what's easily forgotten: anchors no path from the root reaches now, by where they were (`hk anchor ls --unrooted`), and what nothing keeps, by when it was condemned (`hk repo trash`) (`anchors_and_trash_are_listed_by_the_names_theyve_had`)
+  - [x] Reporting what's lost, `Lost` claims: `hk lost scan` finds what was held here, never let go of, that something still refers to, and reports it once every member's said it hasn't got it, as a running node does daily (`hk lost add/rm/ls`, `hk node scan-lost`)
+  - [x] Saying what's the same, `Same` claims through a lens (each codec's data model, or `unixfs`), checked before they're said and joined (`hk same add/rm/ls`)
+  - [x] Kept files saying they're the same as their roots, by their whole CIDs, and those kept before saying so once
+  - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
+  - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
+- FUSE (`hk mount`)
+  - [x] Read-only: `cid/<cid>` looked up by name, `anchors/<anchor>` as each is now, `tags/<tag>/<cid>`; reads fetch only the parts of a file they're in, and what isn't here is fetched through the running node; another account's blocks aren't there
+  - [x] Fetching only what's read: just the blocks a read or listing needs, not the DAGs under them, all of a read's file parts or a directory's entries in one request
+  - [x] Listing without fetching files: a raw entry is a file, as big as its directory says (advisory, as a stat's size is: reading reads what's there)
+  - [x] Writable anchors: files written copied to a work directory, renames and removals by marks, the overlay imported once it settles (Kubo-identical CIDs) and the anchor set once per save (`hk mount`, or `--read-only`)
+  - [x] Copying what's written to on demand: a file opened to write is filled from what the anchor had a chunk at a time, what's read and written first and the rest in the background; `hk anchor set --lazy` points an anchor at a DAG without fetching it
+  - [x] Merging concurrent edits of an anchor: sets name the sets they replace (`prev`), and a fork's heads merge three ways against their common ancestor, name by name, conflicts kept side by side, till the next set settles it
+  - [x] Modes and mtimes, kept in UnixFS rather than per path outside the DAG: shown, set by `chmod`, `touch` and a mode to create with, kept on each committed file's root as Kubo's `--preserve-mode` and `--preserve-mtime` write them, rows of their own in `unixfs_nodes`, and written out by `hk get` (`a_files_mode_and_mtime_are_kept_and_shown`, `get_round_trips`)
+  - [x] Directories' mtimes, moved by what's made, removed or renamed in them and not by files written to, kept on each directory's root and merged as the latest (`a_directorys_mtime_is_when_its_entries_last_changed`, `a_merged_directory_was_changed_when_it_last_was`, `replicas_settle_on_every_write`)
+  - [x] Names for anchors: the account's root anchor at the top, a directory made there a new anchor it names by symlink, late bound and per account (`hk anchor root`)
+  - [x] Merging a joining repo's root names into the user's, as a head of its own
+  - [x] Hard links: a second name, in its anchor or another, for what a file or symlink is now, by its block or copied, each written on its own after; to a file anchor, the anchor itself, as a mount point; so `mv` and `cp -a` move trees with them in (the mesh scenario `edits`)
+  - [x] Copies by block: `cp` of all of a committed file, in the work directory or not, names its block, as `ln` now does too, writing nothing (unit tests `a_whole_file_copied_is_its_block_named_again` and `a_committed_file_left_in_the_work_directory_is_copied_by_its_block`)
+  - [x] Moving between anchors as a rename: what the anchor had by its block, work files moved still backing their history, mount points as links, the anchors they name untouched; marks hold their blocks till committed; no rename over a mount point drops its link (the mesh scenario `edits`)
+  - [x] Mount points: a symlink to an anchor shown as the anchor, a directory of its own wherever it's reached, unless that would loop; directories reached twice are two inodes
+  - [x] Committing what's open once it's synced, never a file caught halfway through being written, at a pace that backs off from at once to every 10 min as an anchor's written to often
+  - [x] Committing reads only what's new or changed: a work file whose fingerprint holds, and whose ranges are what the anchor has there, keeps its link (`whats_committed_and_unchanged_isnt_read_again`); what a mount left is committed as the next serves (`whats_left_uncommitted_is_committed_as_the_mount_serves`)
+  - [x] What's committed folded out of the work directory into the soup, a moment at a time under the lock on changes: moved into the shards or copied out if small, with symlinks, empty directories and the marks the commit took in, so the work directory holds only what's yet to be committed, what's open to write and what the rules skip; a small file written again copied whole as it's opened (`whats_committed_leaves_the_work_directory_and_is_shown_as_it_was`)
+  - [x] What's set elsewhere shows, and is merged with what's written here, not hidden or undone by it
+  - [x] Every committed version kept whole: a work file's blocks moved out before it's changed, so history costs only what changed
+  - [x] Keeping what the root names: the root anchor kept, and mount points links to what they mount, for keeps and collection alike
+  - [x] Rules (`.souprules`, gitignore-like, per directory and at the top of the root): detaching application state (`.obsidian/`, `.git/`) into anchors of its own as it's made, a least pace, by name, path or application
+  - [x] Rules for value: how many copies, by keeps that say (`hk keep add --copies`, `copies=` in rules), the nearest keep on each path deciding and the most of any path winning, for audits and trims alike
+  - [x] Paths from outside the mount: what's at one, its CID, anchor and tags; unlinking a directory whole in one set, reading nothing under it; making a path an anchor of its own (`hk fs stat/rm/anchor`)
+  - [x] Keys by name in listings: each node names its account's own key `<login>@<host>`, and `hk fs log`, `hk device list` and `hk node grant ls` show names, or the end of the peer ID for a key unnamed, revoked or sharing a name (mesh scenario `split`)
+  - [x] Short names for CIDs: listings at a terminal show the last 12 characters, which any command takes back; piped, they're in full (`--full`; every CID listed on a real repo of 1.2 million hashes found again by its short name)
+  - [x] `name@^/` in the mount: a link to each folder what a name is, is in, once however it's reached, older versions through `@@/`, unmounted anchors and kept loose folders included; `cid/<short>` links to the full CID, and `hk fs` takes short names too (mount test `a_name_with_a_caret_after_it_is_the_directories_it_is_in`)
+  - [x] A path's history: each set of the anchor naming it that changed what's there, forks and all (`hk fs log`)
+  - [x] Versions in the mount: `name@@/` lists what a name has been, numbered, each dated by `ls -l`, `name@@/-1` the one before now, gone or not, of files, directories and whole anchors (unit tests `a_name_with_at_at_after_it_is_its_versions` and `versions_are_numbered_and_counted_back_from_now`)
+  - [x] Tag queries in the mount: `tags/a,b+c,-d/` is a sum of products, looked up and never listed, a whole tag name winning; entries named as directories name them, the first known keeping a shared name and the rest told apart by their hash's start, and found by CID, mark or any directory's name too; a symlink to one is a saved search (unit tests `a_query_is_a_sum_of_products_and_a_whole_tag_name_wins`, `blocks_are_named_as_directories_name_them_and_told_apart_when_alike`, `the_soup_by_cid_anchor_and_tag`)
+  - [x] Collections: folders of what's tagged `collections`, `@name` in a tag query, named there as the collection names them, and which hold a file in `hk fs stat` (unit test `a_collection_is_a_folder_of_what_s_tagged_collections`)
+  - [x] `ext:` tags at import: `hk add` tags each file with its name's extension, lowercased, with what a compressor's or backup's wraps, as `ext:.tar.gz` (unit test `a_name_s_extension_is_its_tag_lowercased_with_what_it_wraps`; `hk add` itself checked by hand)
+  - [x] Files made, renamed or changed through the mount or in a watched folder tagged as they're committed, `ext:` by name and `mime:` as `file` sniffs them, and `hk add` sniffs too (unit tests `what_file_says_is_a_type_and_its_kind` and `what_s_written_is_tagged_by_its_name_and_contents`; mesh scenario `edits`, on machines with no `file`)
+  - [x] Attributes: notes, sources and anything an extended attribute says, of contents and so of every copy, said again with their tags of what's saved over them (`hk note`, `hk attr`; unit tests `what_s_said_of_a_file_is_said_of_what_s_saved_over_it` and the mount's `extended_attributes_are_said_of_a_files_contents`, and the mesh tests' `edits`)
+  - [x] Search by words over names, notes and tags, what's mounted nowhere included (`hk find`; unit test `words_are_found_in_names_notes_and_tags`)
+  - [x] Search in text files too, by an index the node keeps of their words, with what's new read in the background rather than as it's added (unit tests `what_s_new_is_read_once_and_its_words_found` and `words_are_found_in_names_notes_and_tags`; on a copy of a catalog with 42,229 text files, indexed in 7 s)
+  - [x] The mtime of what's imported, as an attribute, so that CIDs stay Kubo's; what says none shown as 1970, not when the mount started (unit tests `what_s_imported_says_when_it_was_modified` and `what_s_imported_is_shown_with_its_mtime`, and the mesh tests' `thin`)
+  - [x] `Derive`: that one file was made from others, as a PDF from its Markdown, and what's made from something changed since (`hk derive`), said by `hk derive run` of what a command makes from the one file it reads, and kept to be said or not in a watched `hk shell` (unit tests `what_s_made_from_something_is_of_it_as_it_was` and in `making`, and the mesh tests' `edits`)
+  - [x] Git objects as `git-raw` blocks, named by git's SHA-1, linking as go-ipld-git reads them; importing a repository's loose objects and packs, deltas applied, keeping what its refs name (`hk git import`)
+  - Live anchors, which are whatever their backing is now, and anchors served by a peer, as 9P mounts
+    - [x] Serve claims routing an anchor to a node's service, a 9P2000.L socket its own config names (`hk serve add/rm/show`, `[[serve]]`)
+    - [x] The mount reaching an anchor served by its own node, live: nothing cached, `ENOTCONN` while the server's away
+    - [x] Anchors served by another of the user's machines, over the mesh, through the mount's own node (`/holokeep/serve/1.0.0`)
+    - [x] Other users reaching what's served, as grants on the anchor let them read or write it
+    - [x] Persisting what's served as sets, but for what's `QTTMP` (`hk serve add --persist`)
+    - [x] The machine's shell, served by the node itself (`shell = true`): Plan 9 style clone sessions on a terminal, as the uid the asker acts as there, never nobody, for whoever may write its anchor, root only by root's own config (`hk shell <anchor> [command]`, unit tests in `shell`, and the mesh tests' `shell`: nobody refused, a command as a mapped user in her groups and home, its exit code, a terminal, and root on its own machine)
+    - [x] Machine anchors: a machine serving its shell keeps one, derived from its key, naming its shell; the mount's `machines/` shows them by name, and `hk shell <machine>` opens `machines/<name>/shell` (unit tests in `machine`, the mount's `machines_that_keep_an_anchor_are_shown_by_name`, and the mesh tests' `shell`: by name and by path)
+    - [x] No shell says which machine, and why: refused, not served there, not connected, too old, no answer (the mesh tests' `shell`)
+    - [x] A shell only for devices the user's root key gave `/serve/shell`, which nothing a device signs gives (`hk device grant`, `hk node invite --grant`; unit tests `only_a_users_root_key_gives_their_devices_what_acts_as_them`, `devices_are_given_the_shell_by_their_users_root_key_alone`, `only_devices_given_the_shell_by_their_root_key_reach_it`, and the mesh tests' `shell`: refused till given, then let in)
+    - [x] Tunnels to a machine's own ports, as `ssh -L` does, through its machine anchor, for devices given `/serve/tunnel` (`tunnel = true`, `hk tunnel <machine> <port>`; unit tests `a_tunnel_reaches_a_port_of_this_machines_own`, `hk_tunnel_carries_connections_both_ways`, and the mesh tests' `tunnel`: refused till given, then two connections carried)
+- P2P private mesh
+  - [x] Joining: swarm key, members, tickets, mDNS, identify (`hk node id/invite/join/run/peers`)
+  - [x] Fetching DAGs from other nodes (`hk dag fetch`, and `cat`/`get`/`dag export` through a running node)
+  - [x] Advertising under-replication, sightings, recruiting by rendezvous hashing (`hk node run --copies`, `hk node audit`)
+  - [x] Noticing structure to holders, for backrefs and claims
+  - [x] Auditing as a trickle: what's arrived and a random sample each tick, paced by what it finds; full audits only when asked (`hk node status`)
+  - [x] Trimming surplus copies once they're worth less than their space, confirmed with members first, lowest-ranked first (`hk node run --low-water/--high-water`, `hk node trim`)
+  - [x] Copies weighed against the cost of space rather than counted: more where space is spare, fewer where it's short (`--capacity`, `--copy-loss`; a node test fills three nodes past `copies` and trims one back as it fills)
+  - [x] A copy's worth to its node as a cache: leaves read here for its own ends (a mount, `hk cat`, the gateway) are worth about how many times they're read in a `ttl`, besides their durability, so what's used is kept till space costs more (checked in the mesh suite's `cache` scenario)
+  - [x] A capacity, the most kept here, and handing off copies that aren't surplus to members with room before letting go (`hk node run --capacity`, once `--target`)
+  - [x] Trimming what's used least here first, by the same count as a copy's worth as a cache, so what a node holds under its capacity settles into what's wanted; a member with no room isn't chosen to keep anything
+  - [x] Trims walk from the least used up, each where the last left off, by a rank that orders as the fading counts do at any time and so is indexed once (`uses` tests of the walk and the rank)
+  - [x] Audit and trim as one trickle over one walk, weighing each page both ways, in place of the audit's random sample and trim's own timer, with no change to what's sent between members (a node test of the trickle trimming its page and pausing; a durability test of the walk kept)
+  - [x] A copy newly sighted elsewhere queues the block here for the next trim, as perhaps spare now (a durability test of the queue; the node test of the trickle's trim takes it)
+  - [x] Placement per volume: each volume's capacity stated (`[volume.<name>] capacity`, the repo's own volumes the node's `capacity`), none guessed, so one without takes no copies and a node with none won't start; volumes on one filesystem sharing a fill; new leaves on the cheapest volume with room, trim weighing a copy against its own volume's cost and moving it to a cheaper one here rather than letting go, never beside a copy on the same disk; the node offering its cheapest (store tests of placement and moves, a node test of a trim moving a leaf)
+  - [x] A capacity as a share of the room on a volume's filesystem (`"50%"`: what's kept there and what's free, which holds as the volume fills and moves as the rest of the disk does); the repo's own database and shards one volume, `[volume.default]`, and a repo with no config given one stating half the room (config tests, a store test of a new repo's share holding as a leaf's kept)
+  - [x] Claims collected once they've nothing left to say: retracted, or nothing they're about left; sets once tombed, by `hk anchor forget` or `hk anchor rm`, tombs and signatures after what they target, `device`, `name` and `grant` never; a member keeping a tomb while it holds what it retracts (store tests of each kind, a collect test of a member's answer); a sign leaves its place in its key's chain (unit test `a_collected_sign_keeps_its_place_in_its_chain`), and a wave of it goes in turns (`a_wave_of_whats_due_goes_in_turns`)
+  - [x] Copies counted by volume and by node, `k_volume` and `k_node`, each copy worth half what it adds to each, so one disk a machine is as before and a node settles for a second copy on another disk when no other node will take one, letting it go alone once it's worth less than its space; `hk volume replicate` gone into it (the wiki's "Bits and access"; balance tests of the halves, a store test of second copies, a node test settling for another disk and trimming it); a volume another member mounts never trimmed here, as that would take its copy too (the mesh suite's `shared_volume`, two machines mounting one volume)
+  - [x] `q_node` measured, not said: the share of the time members were out of reach from here, fading over the `ttl`, `copy-loss` its prior worth one member watched for a `ttl`, so copies across nodes are weighed by how often nodes are really away (`hk node status` shows `node loss`; a presence test of a member away half the time, balance tests of the weighing)
+  - [x] A keep reaches a member holding its target only on a shared volume: claims found on a volume are read into the claim index, and a full node still takes claims it's sent (the mesh suite's `shared_volume`: beta hears of alpha's keep and reads the file off the volume with no network; store and push tests)
+  - [x] Structure copied to another volume here when no member will take a copy, never moved: the catalog's own copy stays as the index, and trim thins the extra one; the claims about a block go wherever it's copied, dissolved ones as files named by their CIDs, with their signers' certificates (a store test rebuilding a catalog from that volume alone; a node test settling and thinning structure)
+  - [x] A volume another node writes to, found by catching up, is never trimmed here, before any sighting (`shared_volume` trims before beta has seen alpha's copies; fails without it)
+  - [x] Superblocks: each volume carries, per node, its key and the mesh's sealed with the passphrase, the sealed root, the config, its volumes and members; `hk volume seal`, and `hk volume restore` as a fresh node or `--same-node` (the mesh suite's `superblock`: the keep and the file come back, and the same node is in the mesh again)
+  - [x] Advertising what's let go of, so sightings of members connected since needn't expire
+  - [x] How long a member may be away before its copies are made again elsewhere, as how long sightings last (`ttl` in `config.toml`; `hk node status` says it, checked in the mesh tests)
+  - [x] What the daemon, mounts and commands are doing: who's writing to the database, by `/proc/locks`; each one's threads, CPU, disk reads and writes and open files, by `/proc`; and what each says it's busy with and what found the database busy (`hk node activity`; unit tests in `doing`, and tried on a stuck mount)
+  - [x] Which build the daemon and mounts run: `hk node version` says, of each, whether it's this build, another, or one replaced since it started, as by an install, so wanting a restart (found in `/proc`, so even an old daemon is; checked in the mesh tests by replacing a mount's binary under it)
+  - [x] Trimming leaves of kept files: a file goes whole, or is split into blocks of its own once any leaf goes
+  - [x] Holding what's kept: a keep is only added by a node holding all of what it keeps, fetching what isn't here first (`hk keep add`), so a keep added while what it keeps is being collected keeps a copy alive, and the trickle replicates it. Slippage then needs no timeout to be safe, only to be prompt
+  - [x] No frontiers: a keep holds all its targets link to, so nothing set years ago stops it holding a version later wanted; `beyond` and `hk keep add --shallow` are gone, and a repo with a keep that stopped at a frontier is refused till it's let go of (`a_repo_whose_keeps_stopped_at_frontiers_is_refused_till_theyre_let_go`)
+  - [x] Collecting garbage: what nothing keeps, judged by backrefs, condemned and let go of after a week once every member's said it doesn't keep them (`hk node collect`; `hk node run --no-collect` to turn it off)
+  - [x] Collecting top down: roots first, then what they leave unreferenced as of when they were condemned, structure too, in batches
+  - [x] Noticing files imported in place which have gone or changed: watched while the node runs, sampled by the trickle, swept in the background at startup; members are told, and make up the copies
+  - [x] Anchors: empty identities (identity CIDs of 16 random bytes) which are whatever their latest `Set` claim says; a kept anchor references only what it is now, so what it was is collected after the grace period (`hk anchor new/set/show`)
+  - [x] Files imported in place as mounts on anchors, kept through them, and imported again as they change; the path is known only to the node with the file (`hk watch add`)
+  - [x] Watching apart from `--nocopy`: listing what's watched and how stale, stopping, `.souprules` skips for watched directories (downloads under way built in), unchanged files not read again (`hk watch add/ls/rm`)
+  - [x] Relays: members which can't reach each other connect through a member that relays, and punch through to each other where they can (`relay = true`, `hk node status`)
+  - [x] Device names: each device names itself by its hostname, and any may name another, shown by every member (`hk node name`, `hk node peers`)
+  - [x] Looking over the mount's work directories, and letting one go (`hk overlay ls/rm`), with what may not need to be there said when the mount starts
+  - [x] A trustless gateway: what's public over HTTP, raw blocks and CARs, fetched through the node if need be, what's private as missing (`hk node run --gateway`); every member hears what's public
+  - [x] Measuring how far apart members' clocks are, advisorily (`hk node clocks`)
+  - [x] Checking how safe blocks are: where each one's copies are and what they risk, against its target, from sightings or asking members (`hk block where`, `hk dag health`, `hk fs stat --copies`, `--ask`)
+  - [x] Configuration beyond the command line: a node's tunables, such as how often it pings and how long it waits, so tests can run them short and nodes in one mesh can differ; and the mounts a node keeps, so it runs as a service (`config.toml`, `hk config`, `hk node service`)
+  - [x] `hk config show` lists every key, those unsaid commented out as their defaults, so a file can be started from it (`hk config show > ~/.holokeep/config.toml`; a unit test reads what it shows back as what it was)
+- [x] Public Amino DHT
+  - [x] `Public` claims, in `serve` or `announce` mode, and what each reaches kept as blocks arrive, so whether a block's public is one lookup; a kept file's whole CID is public if its layout is (`hk public add/rm/ls/check`)
+  - [x] Public anchors and groups: what an anchor is now, with what it mounts, or a group's members, kept by unit as they change (`hk public add --tag`)
+  - [x] A swarm of its own for Amino, with a key of its own and no private network: its DHT (`/ipfs/kad/1.0.0`) and Bitswap 1.2.0, answering wants for what's public and what was fetched to be shared, and saying what's private or missing isn't had alike, after a floor of time (`hk node run --amino`)
+  - [x] Bitswap fetching from Amino, for what the mesh hasn't got, of a CID nothing here links to so asking says nothing of what's private: providers looked for in the DHT, shared back on request, never announced, unless fetched to be kept to oneself (`hk dag fetch [--amino] [--private]`)
+  - [x] Providing announced roots on Amino, and reproviding them: an anchor as what it is now, a tag as its members; withdrawn once private again (`amino-server` for a DHT server on a LAN)
+  - [x] Seeking who has a block a stalled fetch waits on, in the DHT and of a delegated router (Routing V1 HTTP, `delegated-ipfs.dev` by default): asked only of a fetch that's had nothing for a moment, of what's under the roots rather than the roots, and what it finds joined to the DHT, so it's asked less as more's known (`amino-routers`)
+  - [x] Fetching from trustless gateways a router finds, over HTTP (`/https`, `/tls/http`): each block as `?format=raw`, checked against its CID, a few at a time from each
+  - [x] QUIC beside TCP, listening on the same port over UDP and dialling whoever lists it alone (checked against a Kubo node on QUIC alone)
+  - [x] Peers reached only through a relay (`/p2p-circuit`), and DCUtR punching through to them from there, the relayed connection closed once it has (checked against a Kubo node behind a Kubo relay)
+  - [x] Behind a NAT, a slot reserved on two relays and the node reached through them, punched through to by whoever dials it there (checked with an hk node behind a NAT, fetched from by a Kubo node that can only reach it through a relay)
+  - [x] Serving on Amino what the mesh makes public but isn't here, fetched from members as it's wanted, so a member keeping little, past its capacity, serves it all (checked in the mesh suite's `amino` scenario)
+  - [x] Credit: what a peer on Amino is worth when it asks, by what it's given against what it's taken, fading over the `ttl`, a stranger at how cooperative the node is (unit tests of the posterior)
+  - [x] What's served to Amino's peers, by their credit, counted beside a leaf's uses here but apart from them (`served` in `uses`; a unit test)
+  - [x] `cooperative`: the share of capacity given to the public, taken out of it: a leaf the node's own worth wouldn't keep is held while what's served of it is worth what the share costs, `P/(B − P)`, and the node's own copies cost `(S − P)/(C − S)` (unit tests of the weighing and the costs)
+  - [x] The public's lease: asking holds a block from collection for the asker's credit's worth of a `ttl`, set, never added to (unit tests of the lease and of collection passing over it)
+  - [x] Fetching from Amino through a member that's in it, for one that isn't: the members hosting its user asked in turn, what one fetched then had of the mesh (`/holokeep/amino-fetch/1.0.0`)
+  - [x] How the node is in Amino: where it's reached, server or client of the DHT, its routing table, who's connected and as what, and the last dial that failed (`hk node amino [--peers]`)
+  - [x] Joining Amino by the peers known last time (`amino-peers`), its bootstrap peers, mostly RSA, only while too few were kept, and let go of once 20 others are known; peers named by key hash (RSA, ECDSA) never kept to start from, though routed through like any other once found (unit test `peers_named_by_hash_are_never_kept_and_bootstrap_peers_only_when_too_few_are`; checked by hand against the real DHT: 114 peers kept, none hashed, then joined from them alone to 149 in the routing table)
+  - [x] Checked against Kubo 0.42 both ways: each fetching what the other announced, found through the DHT, and what's only served got by a Kubo node peering hk (`tests/mesh/kubo.sh`)
+- User ownership model
+  - [x] A user's root key certifies its devices; claims count only when an authorized device signs them; revoking a device signs again what it said before it was lost (`hk device list/revoke`, certificates in `hk node invite` tickets)
+  - [x] Revoking reaching all a device was let in to: its `/mesh/machine` and `/mesh/client` in each of the account's meshes, the anchors it served, its place in `machines/`, the users members said it hosts, and its open sessions, ended within 10 s (unit tests `a_revoked_machine_serves_nothing_and_goes_by_no_name` and `a_revoked_device_still_connected_loses_its_sessions`, and the mesh tests' `revoke`, in a second mesh too)
+  - [x] No user until a mesh; the root sealed with a passphrase, in the mesh, so any node can invite or revoke
+  - [x] Signatures by the batch, chained per device, so revoking cuts at a signature rather than a time and backdating is out (`hk device log`)
+  - [x] Several users to a catalog, with the daemon acting for the host's users (`hk node run --shared`, `hk whoami`)
+  - [x] Who a mesh user is on each machine: its one account as a user of the host, or a `[[user]]` entry in `config.toml` over that, else nobody, as is anyone with accounts under several host users till an entry picks; root only by an entry in a repo root owns; served anchors' attaches carry that uid (`hk account as`, unit tests of each rule in `runas`, the served attach's uid in `a_member_reaches_an_anchor_another_serves_as_that_node_says`, and root, nobody and a root-owned entry in the mesh tests' `accounts`)
+  - [x] Listing a repo's accounts: the host's users, their vaults, accounts served for someone not on the host, and friends' vaults held in protected meshes, told by their mesh, with each one's keys, meshes, keeps and space (`hk account ls`, checked in the mesh tests' `accounts`, which fails if a friend's vault is told by its uid)
+  - [x] A node in several meshes, each its own swarm, members and daemon, for one of the host's accounts (`--mesh`, `--account`, `hk node meshes`)
+  - [x] Users sharing a mesh: one daemon serving several accounts, machines saying which users they host, proved by device keys, and each user's blocks only on the machines hosting them (`--account` on the main mesh, `/holokeep/hosts/1.0.0`)
+  - [x] Each account's blocks its own: what it put here or keeps, served, audited and noticed only to its mesh
+  - [x] Grants: a mesh's machines and users as a history of claims operators sign, worked out alike everywhere, taking away undoing what was concurrent (`hk node grant`, `/holokeep/grants/1.0.0`)
+  - [x] Grants on anchors: users share their views of anchors to read or write, passing them on, with `stands` taking write away (`hk anchor share`), between accounts sharing a repo
+  - [x] Across machines, as guests: readers on machines that don't host the owner, and writers' sets reaching every machine of the owner's
+  - [x] Remote clients: a user's device that's no machine, keeping a repo of its own as a cache, connecting to one member without the mesh's key and seeing only what its user may, its copies counting for nothing (`hk node invite --client`, `hk node run --clients`)
+  - [x] Thin clients, with no repo of their own, for sandboxes without a disk: a key and a ticket, each command asking the member (`hk node join --thin`)
+  - [x] Clients of the mesh, not one member: `/mesh/client` lets a client in at every member serving its user, members say where they listen for clients, and a client connects to them all, or a thin client to whichever answers
+  - [x] Visitors: keys outside the mesh that users share views of anchors with, reading those and nothing else through a member, as thin clients (`hk anchor share <anchor> <peer> read`, `hk node invite --visitor`)
+  - [x] Visitors writing: sets signed by their own keys, pushed with what they reach, held for the owner (`hk anchor share <anchor> <peer> write`)
+  - [x] Visitors passing on: grants on views signed by their own keys, to users or other visitors (`hk anchor share <anchor> <peer> grant`)
+  - [x] Expiry: shares for a while, gone by each machine's clock, and what was passed on with them (`hk anchor share … --for 7d`)
+  - [x] Devices apart from machines: the owner's account signing with a device key of its own, the machine key's certificate retracted and what it alone signed signed again, the machine still the mesh's by its grant, serving what it served by its name; the machine making a mesh split from the start (`hk device split`; unit test `a_split_gives_the_account_a_device_apart_from_the_machine`, which fails without the re-sign, the machine still known or a catalog opened before refused, and the mesh tests' `split`)
+  - [x] Adding files and reading as another account through the daemon: the host user's `hk` imports their files and writes what it reads, passing the daemon only blocks, so it reads nothing of theirs, not even what descriptors would give it (`hk add`, `cat`, `get` against another user's repo; unit test `an_account_puts_and_gets_its_own_blocks`, and the mesh tests' `local`: dana adds and reads back a file and a directory, can't add what only root reads, and neither she nor the owner reads the other's)
+  - [x] Changing the passphrase: the root and vault sealed again, the old seals retired everywhere once the retraction reaches them (`hk device passphrase`; unit tests `a_new_passphrase_retires_the_old_seal` and `a_new_passphrase_seals_the_vault_again`, and the mesh tests' `passphrase`: the old one refused on both machines, the new one taken, then changed back)
+  - [x] Committing to the next root key, once, by its hidden name (sha2-256 of the public key, so unseen till used and its kind fixed), sealed under a recovery code (KERI's pre-rotation), in the user's first event, brought by tickets and `--sealed-root` backups (the mesh tests' `recovery`: the code opens the key on both machines, the passphrase doesn't, and the backup `restore` brings it)
+  - [x] A user named by the hash of their first event (a `user` claim: first root key and the commitment), not their root key, so a copy of the root can't make a rival commitment under the same name; root keys stand for their user, so naming an older user moves nothing (`hk device recovery`; unit tests `a_user_founded_now_is_named_by_a_first_event` and `a_user_named_by_their_root_key_is_named_by_a_first_event_once`, the mesh tests' `recovery`, and a rehearsal from a 0.4.1 mesh, where the other machine took the name up)
+  - [x] Rotating the root key to the key committed to, with the recovery code: the user keeps their name, the new root signs again what the old one signed up to its last sign, and two rotations from one event void each other (unit tests that fail without the re-sign and the rival check; the mesh tests' `rotate`: the old code opens nothing, the new one does, and both machines' devices stay certified)
+  - [x] Protected meshes: friends holding a vault, encrypted, to a quota (`hk protect add/ls/restore/id`, `hk node invite --protected --quota`)
+  - [x] Proving and checking block access tokens
+  - [x] A claim that went missing on its way had within a `ttl`, whatever lost it: members compare, in 8 bytes a block, which claims stand on what they both hold, and each notices the other where they differ (`whats_said_of_a_block_is_had_by_comparing`)
+  - [x] Claims noticed before what they're about: a notice's blocks are wanted together, so a keep noticed with what it keeps goes with it, and any push takes what links to it along after; a signature is noticed by what it signs, not its key or chain
+  - [x] Recovering from the passphrase alone: the vault and root sealed where friends hold them, brought back by a friend's re-invite
+- [x] Capabilities: sharing by key, from ciphertext no member guards (see the wiki's Capabilities page)
+  - [x] Snapshots: a sealed tree, keys derived down it, padded, and a capability on its root (`hk cap export/import`)
+  - [x] Sealed anchors, read-only: owner keys, heads, views judged by their own keys, sealing what's changed, manifests the vault keeps, kept current by the node, held by friends' protected meshes, read from a CAR or at a holder's door by anyone with the capability, who remembers the head it read and refuses an older one offered as the latest (`hk cap publish/unpublish/ls`, `hk node run --door`, `hk cap import --from`)
+  - [x] Mount points: sealed `mounts`, publishing and reading through what's mounted, and sharing a folder makes it an anchor (`hk cap publish <folder>`)
+  - [x] Writing by capability: writer keys judged by the owner key's grants, write capabilities writing at a door or to a CAR, the owner's machines taking writes in and merging forks, and taking write away (`hk cap grant/write/take/writers/revoke`)
+  - [x] Revoking read: new read keys by epoch, unchanged entries keeping their ciphertext with their keys said, readers by keyring of sealed boxes, and sealing again and forgetting the past (`hk cap rekey/reader/readers/unread/reseal`)
+  - [x] The vault as a capability: the soup protected as sealed anchors only its owner reads, kept current, and read back after a recovery (`hk protect soup/recover`)

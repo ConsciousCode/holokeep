@@ -560,7 +560,7 @@ network. The door reads the repo through its own catalog on its own thread, so i
 including a friend's vault.
 
 The name "door" only means that it's where outsiders come in. It isn't a Solaris door (a mechanism for calling into a
-server through a path), which the README suggests as a way of thinking about servers mounted on anchors.
+server through a path), which `docs/design.md` suggests as a way of thinking about servers mounted on anchors.
 
 Requests are encoded as CBOR (via serde):
 

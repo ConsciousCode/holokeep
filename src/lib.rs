@@ -1,5 +1,5 @@
 //! holokeep: a content-addressed repository of blocks, kept by
-//! structure across volumes; see the README. `hk` is its command line.
+//! structure across volumes; see the README and `docs/design.md`. `hk` is its command line.
 
 // A library for one binary and its tests, so far: its errors are its
 // error types', and nothing's lost by ignoring a result it returns
