@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
-use super::inflate::Reading;
+use super::pieces::Reading;
 use super::{Bytes, exactly, invalid, zip};
 use crate::unixfs::Meta;
 

@@ -1,6 +1,6 @@
 [package]
 name = "holokeep"
-version = "0.15.8"
+version = "0.16.0"
 edition = "2024"
 
 [[bin]]
@@ -60,6 +60,7 @@ libc = { version = "0.2.191", optional = true }
 crc32fast = "1.5.4"
 flate2 = "1.1.10"
 miniz_oxide = "0.9.1"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde", "display"] }
 
 [lints]
@@ -82,6 +83,8 @@ exit = "deny"
 as_conversions = "deny"
 
 [dev-dependencies]
+bzip2 = "0.6"
+wat = "1"
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 ipld-core = "0.4"
 proptest = "1"
@@ -93,6 +96,13 @@ serde_json = "1"
 # grew to 192 GB. Builds take longer for it
 [profile.dev]
 incremental = false
+
+# Tests run WASM views, some 50 times slower on an interpreter that isn't
+# optimised
+[profile.dev.package]
+wasmi = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wasmi_core = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wasmi_ir = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 
 [profile.release]
 # Symbols kept, so a stack sampled from a running daemon names its

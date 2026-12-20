@@ -27,7 +27,7 @@ use crate::store::{BlockIndex as _, Catalog, Error, Result};
 use crate::view::{Inside, Lens, Node};
 
 mod viewed;
-pub use viewed::{InView, in_view};
+pub use viewed::{InView, VIEWS, in_view, view_named, views};
 
 fn user(what: impl Into<String>) -> Error {
     Error::User(what.into())
@@ -521,7 +521,7 @@ pub fn promote(catalog: &mut Catalog, located: &Located) -> Result<Link> {
 /// It's a symlink the mount shows as the view itself: of the file's
 /// contents, which it keeps, or if the file's an anchor, of whatever that
 /// is. Returns what it's of.
-pub fn link_view(catalog: &mut Catalog, inside: Inside, file: &Path, name: &Path) -> Result<Link> {
+pub fn link_view(catalog: &mut Catalog, inside: &Inside, file: &Path, name: &Path) -> Result<Link> {
     let found = find(catalog, file)?;
     let at = found.at.ok_or_else(|| user(format!("{}: nothing yet", file.display())))?;
     let anchor = match mount_point(catalog, &at)? {

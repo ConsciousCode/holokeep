@@ -21,8 +21,8 @@ pub enum Error {
 /// Every link in a block, in order.
 ///
 /// A UnixFS symlink that's a view of some contents (see `view::linked`)
-/// links to them, though only its target says so: whatever keeps, copies or
-/// fetches it does what it's of.
+/// links to them, and to the view if that's a program, though only its
+/// target says so: whatever keeps, copies or fetches it does those.
 pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
     fn walk(value: Ipld, out: &mut Vec<Link>) {
         match value {
@@ -39,7 +39,7 @@ pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
         DAG_PB_CODEC => {
             let node = PbNode::decode(data).map_err(|e| invalid(&e))?;
             if node.links.is_empty() {
-                out.extend(node.data.and_then(view_of).filter(|of| !crate::claim::is_anchor(of)));
+                out.extend(node.data.map(viewed).unwrap_or_default().into_iter().filter(|of| !crate::claim::is_anchor(of)));
             }
             for link in node.links {
                 out.push(link.cid().map_err(|e| invalid(&format!("{e:?}")))?);
@@ -53,11 +53,11 @@ pub fn links(codec: u64, data: &[u8]) -> Result<Vec<Link>, Error> {
     Ok(out)
 }
 
-/// What a symlink's a view of, if some UnixFS data is one: contents, or an
-/// anchor.
-pub fn view_of(unixfs: &[u8]) -> Option<Link> {
-    let data = DataBuf::decode(unixfs).ok().filter(|data| data.data_type == DataType::Symlink)?;
-    crate::view::linked(data.data.as_deref()?).map(|(of, _)| of)
+/// What a symlink that's a view needs, if some UnixFS data is one: what
+/// it's of, contents or an anchor, and the view, if that's a program.
+fn viewed(unixfs: &[u8]) -> Vec<Link> {
+    let target = DataBuf::decode(unixfs).ok().filter(|data| data.data_type == DataType::Symlink).and_then(|data| data.data);
+    target.as_deref().map(crate::view::needs).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -75,6 +75,8 @@ mod tests {
         };
         assert_eq!(links_of(format!("/cid/{of}@zip")), std::slice::from_ref(&of));
         assert_eq!(links_of(format!("/cid/{of}@later")), std::slice::from_ref(&of), "a view this build hasn't");
+        let view = crate::claim::tag("a program").expect("cid");
+        assert_eq!(links_of(format!("/cid/{of}@{view}")), [of.clone(), view]);
         for other in [format!("/cid/{of}"), format!("/cid/{of}@zip/in"), format!("cid/{of}@zip"), format!("/anchors/{of}@zip"), "/cid/x@zip".to_owned(), format!("/cid/{of}@")] {
             assert!(links_of(other.clone()).is_empty(), "{other}");
         }

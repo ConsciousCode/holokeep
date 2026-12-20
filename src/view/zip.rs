@@ -9,7 +9,8 @@
 use std::io;
 use std::sync::Arc;
 
-use super::inflate::{Reading, Wrap};
+use super::inflate::Wrap;
+use super::pieces::Reading;
 use super::tree::{Kept, Member, Tree, path};
 use super::{Bytes, exactly, invalid};
 use crate::unixfs::Meta;

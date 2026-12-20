@@ -27,6 +27,10 @@ const NAMES_KEPT: usize = 1 << 20;
 /// How many members being read are kept, each with up to 4 MiB of it.
 const READING_KEPT: usize = 16;
 
+/// About how much memory those may take before the oldest go, as a WASM
+/// view's may take a lot.
+const READING_BYTES: usize = 128 << 20;
+
 /// How much of a file is read at a time, as its members may be small and
 /// beside each other, and a read of any of a block is one of it all.
 const STRETCH: usize = 256 << 10;
@@ -124,6 +128,18 @@ impl<K: PartialEq, V: ?Sized> Recent<K, V> {
     }
 }
 
+impl<K, V> Recent<K, V> {
+    /// Let go of what was used longest ago, till the rest take no more than
+    /// `most`.
+    fn drop_past(&self, most: usize, held: impl Fn(&V) -> usize) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while kept.iter().map(|(_, value)| held(value)).sum::<usize>() > most {
+            kept.pop_front();
+        }
+        drop(kept);
+    }
+}
+
 /// A block's bytes, read a stretch at a time.
 struct Stretched<'a> {
     src: Box<dyn Bytes + 'a>,
@@ -158,7 +174,10 @@ impl Bytes for Stretched<'_> {
 impl Viewed {
     /// What's kept of reading a member, for whoever reads it next.
     fn reading(&self, key: Vec<u8>) -> Arc<Reading> {
-        self.reading.get(&key).unwrap_or_else(|| self.reading.keep(key, Arc::default(), READING_KEPT))
+        self.reading.get(&key).unwrap_or_else(|| {
+            self.reading.drop_past(READING_BYTES, Reading::held);
+            self.reading.keep(key, Arc::default(), READING_KEPT)
+        })
     }
 
     /// A source's bytes; none if it's no file that can be read.
@@ -172,13 +191,13 @@ impl Viewed {
         let mut bytes: Box<dyn Bytes + 'a> = Box::new(Stretched { src: whole, block: source.block.clone(), kept: &self.stretches });
         let mut so_far = Source { block: source.block.clone(), steps: Vec::new() };
         for (inside, path) in &source.steps {
-            (so_far, bytes) = self.first(*inside, so_far, bytes)?;
-            let Some(opened) = self.opened_in(&so_far, *inside, &*bytes)? else {
+            (so_far, bytes) = self.first(inside, so_far, bytes)?;
+            let Some(opened) = self.opened_in(&so_far, inside, &*bytes)? else {
                 return Ok(None);
             };
-            let within = so_far.within(*inside, path.clone());
+            let within = so_far.within(inside.clone(), path.clone());
             bytes = match &*opened {
-                Opened::File(_) if path.is_empty() => Box::new(gunzipped(bytes, self.reading(within.key()))),
+                Opened::File(_) if path.is_empty() => inside.contents(bytes, self.reading(within.key())),
                 Opened::File(_) => return Ok(None),
                 Opened::Tree(tree) => match tree.at(path) {
                     Some(Found::File(member)) => member.open(bytes, self.reading(within.key())),
@@ -192,7 +211,7 @@ impl Viewed {
 
     /// A source and its bytes once gone through whatever the view goes
     /// through first, as a gzipped tar's does gzip.
-    fn first<'a>(&self, inside: Inside, source: Source, bytes: Box<dyn Bytes + 'a>) -> io::Result<(Source, Box<dyn Bytes + 'a>)> {
+    fn first<'a>(&self, inside: &Inside, source: Source, bytes: Box<dyn Bytes + 'a>) -> io::Result<(Source, Box<dyn Bytes + 'a>)> {
         Ok(match inside.first(&*bytes)? {
             Some(first) => {
                 let source = source.within(first, Vec::new());
@@ -204,7 +223,7 @@ impl Viewed {
     }
 
     /// What a view finds in a source, if it can read it.
-    pub fn opened<S: Fetch>(&self, src: &S, source: &Source, inside: Inside) -> io::Result<Option<Arc<Opened>>> {
+    pub fn opened<S: Fetch>(&self, src: &S, source: &Source, inside: &Inside) -> io::Result<Option<Arc<Opened>>> {
         if let Some(opened) = self.opened_kept(source, inside) {
             return Ok(Some(opened));
         }
@@ -222,11 +241,11 @@ impl Viewed {
         Ok(opened)
     }
 
-    fn opened_kept(&self, source: &Source, inside: Inside) -> Option<Arc<Opened>> {
-        self.opened.lock().unwrap_or_else(PoisonError::into_inner).get(&source.within(inside, Vec::new()).key()).cloned()
+    fn opened_kept(&self, source: &Source, inside: &Inside) -> Option<Arc<Opened>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner).get(&source.within(inside.clone(), Vec::new()).key()).cloned()
     }
 
-    fn keep_opened(&self, source: &Source, inside: Inside, opened: &Arc<Opened>) {
+    fn keep_opened(&self, source: &Source, inside: &Inside, opened: &Arc<Opened>) {
         let names = |opened: &Opened| match opened {
             Opened::Tree(tree) => tree.names(),
             Opened::File(_) => 1,
@@ -235,12 +254,12 @@ impl Viewed {
         if kept.values().map(|opened| names(opened)).sum::<usize>().saturating_add(names(opened)) > NAMES_KEPT {
             kept.clear();
         }
-        kept.insert(source.within(inside, Vec::new()).key(), Arc::clone(opened));
+        kept.insert(source.within(inside.clone(), Vec::new()).key(), Arc::clone(opened));
     }
 
     /// As `opened`, of a source whose bytes these are, gone through what's
     /// first.
-    fn opened_in(&self, source: &Source, inside: Inside, bytes: &dyn Bytes) -> io::Result<Option<Arc<Opened>>> {
+    fn opened_in(&self, source: &Source, inside: &Inside, bytes: &dyn Bytes) -> io::Result<Option<Arc<Opened>>> {
         if let Some(opened) = self.opened_kept(source, inside) {
             return Ok(Some(opened));
         }
@@ -254,7 +273,7 @@ impl Viewed {
     /// What's at a path in a view of a source. A view that's a directory
     /// is one whatever's in it: it's not read to say so, as a linked one is
     /// listed beside files nobody's opened.
-    pub fn kind<S: Fetch>(&self, src: &S, (source, inside): (&Source, Inside), path: &[u8]) -> io::Result<Kind> {
+    pub fn kind<S: Fetch>(&self, src: &S, (source, inside): (&Source, &Inside), path: &[u8]) -> io::Result<Kind> {
         if path.is_empty() && !inside.is_file() {
             return Ok(Kind::Directory(Meta::default()));
         }
@@ -263,20 +282,20 @@ impl Viewed {
             Opened::Tree(tree) => tree,
             Opened::File(_) if !path.is_empty() => return Err(io::ErrorKind::NotADirectory.into()),
             Opened::File(meta) => {
-                let bytes = self.bytes(src, &source.within(inside, Vec::new()))?.ok_or_else(|| cant(inside))?;
+                let bytes = self.bytes(src, &source.within(inside.clone(), Vec::new()))?.ok_or_else(|| cant(inside))?;
                 return Ok(Kind::File(bytes.size()?, *meta));
             },
         };
         Ok(match tree.at(path).ok_or(io::ErrorKind::NotFound)? {
             Found::Directory(member) => Kind::Directory(member.map(|member| member.meta).unwrap_or_default()),
             Found::File(member) if member.symlink && member.size > TARGET_MOST => return Err(io::ErrorKind::InvalidFilename.into()),
-            Found::File(member) if member.symlink => Kind::Symlink(self.read(src, &source.within(inside, path.to_vec()), 0, usize::try_from(member.size).unwrap_or_default())?),
+            Found::File(member) if member.symlink => Kind::Symlink(self.read(src, &source.within(inside.clone(), path.to_vec()), 0, usize::try_from(member.size).unwrap_or_default())?),
             Found::File(member) => Kind::File(member.size, member.meta),
         })
     }
 
     /// What's in a directory of a view, by name.
-    pub fn list<S: Fetch>(&self, src: &S, (source, inside): (&Source, Inside), path: &[u8]) -> io::Result<Vec<(Vec<u8>, What)>> {
+    pub fn list<S: Fetch>(&self, src: &S, (source, inside): (&Source, &Inside), path: &[u8]) -> io::Result<Vec<(Vec<u8>, What)>> {
         // One linked may be of an anchor that's no longer such a file
         let opened = self.opened(src, source, inside)?.ok_or(io::ErrorKind::NotADirectory)?;
         let Opened::Tree(tree) = &*opened else {
@@ -296,9 +315,9 @@ impl Viewed {
         self.bytes(src, source)?.ok_or(io::ErrorKind::IsADirectory)?.read_at(offset, size)
     }
 
-    /// The views suggested for a source.
-    pub fn suggested<S: Fetch>(&self, src: &S, source: &Source) -> io::Result<Vec<Inside>> {
-        self.bytes(src, source)?.map_or_else(|| Ok(Vec::new()), |bytes| Inside::suggested(&*bytes))
+    /// The names of the views suggested for a source, of these.
+    pub fn suggested<S: Fetch>(&self, src: &S, source: &Source, among: Vec<(String, Inside)>) -> io::Result<Vec<String>> {
+        self.bytes(src, source)?.map_or_else(|| Ok(Vec::new()), |bytes| Inside::suggested(among, &*bytes))
     }
 }
 
@@ -310,7 +329,7 @@ pub enum What {
     Symlink,
 }
 
-fn cant(inside: Inside) -> io::Error {
+fn cant(inside: &Inside) -> io::Error {
     invalid(format!("not something {} can open", inside.name()))
 }
 

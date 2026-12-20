@@ -91,6 +91,7 @@ machine() {
     podman run -d --name "$run-$name" --hostname "$name" --network "$network" \
         --device /dev/fuse --cap-add SYS_ADMIN "$@" \
         -v "$PWD/target/release/hk:/usr/local/bin/hk:ro" \
+        -v "$PWD/views:/views:ro" -v "$PWD/tests/mesh/numbers.bz2:/fixtures/numbers.bz2:ro" \
         -v "$PWD/tests/mesh/tiny9p.py:/usr/local/share/tiny9p.py:ro" \
         -e HK_PASSPHRASE=mesh-test \
         "$image" sleep infinity >/dev/null
@@ -346,6 +347,12 @@ with zipfile.ZipFile(sys.stdout.buffer, "w") as z:
     sh_on one 'cd /tmp && mkdir -p packed && seq 100000 > packed/numbers && tar czf /soup/wiki/some.tgz packed' || fail "one couldn't save a tar"
     wait_for "two to open one's tar" sh_on two '[ "$(tail -n 1 /soup/wiki/some.tgz@tar/packed/numbers)" = 100000 ]'
     [ "$(on two hk cat wiki/some.tgz@tar/packed/numbers | tail -n 1)" = 100000 ] || fail "two couldn't read what's in it but through the mount"
+    # A view that's a program, put in views/ on one, is one on two, and one
+    # linked goes with its link
+    sh_on one 'mkdir -p /soup/views && cp /views/bz2.wasm /soup/views/ && cp /fixtures/numbers.bz2 /soup/wiki/' || fail "one couldn't save a view"
+    wait_for "two to run one's view" sh_on two '[ "$(tail -n 1 /soup/wiki/numbers.bz2@bz2)" = 100000 ]'
+    sh_on one 'hk view bz2 /soup/wiki/numbers.bz2 /soup/wiki/numbers && rm /soup/views/bz2.wasm /soup/wiki/numbers.bz2' >/dev/null || fail "one couldn't link it"
+    wait_for "the view linked to outlive its name on two" sh_on two '! test -e /soup/views/bz2.wasm && [ "$(tail -n 1 /soup/wiki/numbers)" = 100000 ]'
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'

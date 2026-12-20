@@ -3107,7 +3107,7 @@ impl Catalog {
             // its sets among them
             let links = crate::links::links(block.cid().codec(), block.data()).unwrap_or_default();
             let followed = followed(block.cid().codec(), block.data());
-            for link in links.iter().chain(followed.as_ref()) {
+            for link in links.iter().chain(&followed) {
                 let child = owned(link.multihash())?;
                 children.insert(child.to_bytes(), child);
                 if crate::claim::is_anchor(link) {
@@ -4928,8 +4928,10 @@ impl Catalog {
             if new_cid && self.named(&placed)?.refs().is_none() {
                 self.index_links(id, block.cid().codec(), block.data())?;
             }
-            if new_cid && let Some(to) = followed(block.cid().codec(), block.data()) {
-                self.index_followed(id, &to)?;
+            if new_cid {
+                for to in followed(block.cid().codec(), block.data()) {
+                    self.index_followed(id, &to)?;
+                }
             }
             // What's under it is public if it is
             if new_cid && let Some(claims) = &self.claims {
@@ -5030,8 +5032,11 @@ impl Catalog {
             .collect::<rusqlite::Result<_>>()?;
         let mut count = 0usize;
         for (id, target) in found {
-            if let Some(to) = symlink_followed(&target) {
-                self.index_followed(id, &to)?;
+            let followed = symlink_followed(&target);
+            for to in &followed {
+                self.index_followed(id, to)?;
+            }
+            if !followed.is_empty() {
                 count = count.saturating_add(1);
             }
         }
@@ -5339,23 +5344,19 @@ impl<T: BlockStore + ?Sized> BlockStore for Rc<T> {
 }
 
 /// What a UnixFS symlink's followed to, if it's one that is: the anchor a
-/// mount point mounts (`/anchors/<anchor>`), or what a view is of (see
-/// `view::linked`).
-fn symlink_followed(target: &[u8]) -> Option<Link> {
-    crate::claim::anchor_target(target).or_else(|| crate::view::linked(target).map(|(of, _)| of))
+/// mount point mounts (`/anchors/<anchor>`), or what a view is of, and the
+/// view, if that's a program (see `view::needs`).
+fn symlink_followed(target: &[u8]) -> Vec<Link> {
+    crate::claim::anchor_target(target).map_or_else(|| crate::view::needs(target), |anchor| vec![anchor])
 }
 
 /// What a block's followed to, if it's a mount point or a linked view.
-pub fn followed(codec: u64, data: &[u8]) -> Option<Link> {
-    if codec != crate::cid::DAG_PB_CODEC {
-        return None;
-    }
-    let node = crate::pb::PbNode::decode(data).ok()?;
-    let unixfs = crate::unixfs::DataBuf::decode(node.data?).ok()?;
-    if unixfs.data_type != crate::unixfs::DataType::Symlink {
-        return None;
-    }
-    symlink_followed(unixfs.data.as_deref()?)
+pub fn followed(codec: u64, data: &[u8]) -> Vec<Link> {
+    let target = || {
+        let node = (codec == crate::cid::DAG_PB_CODEC).then(|| crate::pb::PbNode::decode(data).ok())??;
+        crate::unixfs::DataBuf::decode(node.data?).ok().filter(|unixfs| unixfs.data_type == crate::unixfs::DataType::Symlink)?.data.map(|target| symlink_followed(&target))
+    };
+    target().unwrap_or_default()
 }
 
 fn io_error(e: Error) -> io::Error {

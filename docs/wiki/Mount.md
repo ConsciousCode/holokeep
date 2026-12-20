@@ -237,8 +237,9 @@ q7xk2m4abcde       -> ../../cid/bafy…q7xk2m4abcde
 ## What's inside a file: `name@zip`
 
 A file's name with `@` and a view's name after it is the file opened up by that
-[[Views|view]], read-only. There are three, `zip`, `tar` and `gzip` (the last two since
-0.15.7):
+[[Views|view]], read-only. `zip`, `tar` and `gzip` are built in (the last two since
+0.15.7), and any others are [[Views#Programs: views in WASM|programs]] in the soup's
+`views/` (since 0.16.0):
 
 ```
 $ ls photos.zip@zip/
@@ -283,7 +284,8 @@ What each view shows is in [[Views#Zips]], [[Views#Tars]] and [[Views#Gzip]].
   view yet (`outer.zip@zip/inner.zip`).
 
 `tar` and `gzip` can be linked the same way: `hk view gzip server.log.gz server.log` is a
-file, removed with `rm`.
+file, removed with `rm`. A view that's a program is linked by its CID, as
+`/cid/<cid>@<program's CID>`, and is kept and copied with the link.
 
 It's stored as a UnixFS symlink with one of two targets, which the mount shows as the
 view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor:
@@ -293,7 +295,7 @@ view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor
 | `/cid/<cid>@zip` | those contents, always |
 | `/anchors/<anchor>@zip` | whatever the anchor is now |
 
-- The name after `@` is looked up by each machine's own `hk`. One that doesn't have that
+- The name of one built in is looked up by each machine's own `hk`. One that doesn't have that
   view shows a plain symlink, and still keeps and copies what it's of.
 - `hk cat`, `hk get` and `hk fs ls` follow it too, if it's in the path they're given.
 - Anywhere else it's an ordinary symlink: `hk get` of the folder it's in writes it out as one, which

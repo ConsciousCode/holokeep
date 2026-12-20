@@ -213,21 +213,25 @@ impl<S: Fetch> Map for Directory<'_, S> {
 
 pub mod gzip;
 mod inflate;
+mod pieces;
 pub mod tar;
 pub mod through;
 mod tree;
+pub mod wasm;
 pub mod zip;
 
-pub use inflate::Reading;
+pub use pieces::Reading;
 pub use tree::{Found, Tree};
 
 /// A view of what's inside a file's bytes, such as a zip's members: what
 /// `name@zip` asks for by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inside {
     Zip,
     Tar,
     Gzip,
+    /// One that's a program in the soup.
+    Wasm(Arc<wasm::Program>),
 }
 
 /// What a view finds in some bytes.
@@ -239,43 +243,45 @@ pub enum Opened {
 }
 
 impl Inside {
-    /// Every one there is.
+    /// Every one built in.
     pub const ALL: [Self; 3] = [Self::Zip, Self::Tar, Self::Gzip];
 
-    /// The one with this name.
+    /// The one built in with this name.
     pub fn named(name: &[u8]) -> Option<Self> {
         Self::ALL.into_iter().find(|inside| inside.name().as_bytes() == name)
     }
 
-    /// Its name, as people write it.
-    pub const fn name(self) -> &'static str {
+    /// Its name, as a link says it: a program's is its CID.
+    pub fn name(&self) -> &str {
         match self {
             Self::Zip => "zip",
             Self::Tar => "tar",
             Self::Gzip => "gzip",
+            Self::Wasm(program) => program.name(),
         }
     }
 
     /// Whether what it finds is one file, rather than a directory of them.
-    pub const fn is_file(self) -> bool { matches!(self, Self::Gzip) }
+    pub const fn is_file(&self) -> bool { matches!(self, Self::Gzip | Self::Wasm(_)) }
 
     /// The view some bytes are gone through before this one: gzip, for a
     /// tar that's gzipped, as nearly all are, and as `tar` itself does.
-    pub fn first(self, src: &dyn Bytes) -> io::Result<Option<Self>> {
-        Ok(if self == Self::Tar && Self::Gzip.begun(src)? { Some(Self::Gzip) } else { None })
+    pub fn first(&self, src: &dyn Bytes) -> io::Result<Option<Self>> {
+        Ok(if *self == Self::Tar && Self::Gzip.begun(src)? { Some(Self::Gzip) } else { None })
     }
 
     /// What it finds in some bytes, or none if they aren't what it reads.
-    pub fn open(self, src: &dyn Bytes) -> io::Result<Option<Opened>> {
+    pub fn open(&self, src: &dyn Bytes) -> io::Result<Option<Opened>> {
         Ok(match self {
             Self::Zip => zip::open(src)?.map(Opened::Tree),
             Self::Tar => tar::open(src)?.map(Opened::Tree),
             Self::Gzip => gzip::open(src)?.map(Opened::File),
+            Self::Wasm(program) => program.open(src)?.then(|| Opened::File(Meta::default())),
         })
     }
 
     /// Whether it can open some bytes, gone through another first or not.
-    pub fn opens(self, src: &dyn Bytes) -> io::Result<bool> {
+    pub fn opens(&self, src: &dyn Bytes) -> io::Result<bool> {
         Ok(match self.first(src)? {
             Some(_) => self.open(&gunzipped(Box::new(src), Arc::default()))?,
             None => self.open(src)?,
@@ -285,25 +291,35 @@ impl Inside {
     /// What files it reads have in them, any of these, and where. It's only
     /// what it's suggested for: asked for by name, it tries whatever it's
     /// given.
-    const fn begins(self) -> &'static [(usize, &'static [u8])] {
+    fn begins(&self) -> Vec<(usize, &[u8])> {
         match self {
-            Self::Zip => &zip::BEGINS,
-            Self::Tar => &tar::BEGINS,
-            Self::Gzip => &gzip::BEGINS,
+            Self::Zip => zip::BEGINS.to_vec(),
+            Self::Tar => tar::BEGINS.to_vec(),
+            Self::Gzip => gzip::BEGINS.to_vec(),
+            Self::Wasm(program) => program.begins().iter().map(|(at, begins)| (*at, begins.as_slice())).collect(),
+        }
+    }
+
+    /// What's in some bytes it's opened, if that's one file.
+    pub fn contents<'a>(&self, src: Box<dyn Bytes + 'a>, reading: Arc<Reading>) -> Box<dyn Bytes + 'a> {
+        match self {
+            Self::Wasm(program) => Box::new(wasm::Contents { src, program: Arc::clone(program), reading }),
+            _ => Box::new(gunzipped(src, reading)),
         }
     }
 
     /// Whether some bytes begin as what it reads does.
-    fn begun(self, src: &dyn Bytes) -> io::Result<bool> {
+    fn begun(&self, src: &dyn Bytes) -> io::Result<bool> {
         let most = self.begins().iter().map(|(at, begins)| at.saturating_add(begins.len())).max().unwrap_or_default();
         let start = src.read_at(0, most)?;
-        Ok(self.begins().iter().any(|&(at, begins)| start.get(at..).is_some_and(|start| start.starts_with(begins))))
+        Ok(self.begins().into_iter().any(|(at, begins)| start.get(at..).is_some_and(|start| start.starts_with(begins))))
     }
 
-    /// Those suggested for some bytes, by how they begin.
-    pub fn suggested(src: &dyn Bytes) -> io::Result<Vec<Self>> {
+    /// The names of those suggested for some bytes, by how they begin, of
+    /// these.
+    pub fn suggested(among: Vec<(String, Self)>, src: &dyn Bytes) -> io::Result<Vec<String>> {
         let mut suggested = Vec::new();
-        for inside in Self::ALL {
+        for (name, inside) in among {
             let begun = match inside.first(src)? {
                 // What won't inflate is no tar
                 Some(_) => match inside.begun(&gunzipped(Box::new(src), Arc::default())) {
@@ -313,7 +329,7 @@ impl Inside {
                 None => inside.begun(src)?,
             };
             if begun {
-                suggested.push(inside);
+                suggested.push(name);
             }
         }
         Ok(suggested)
@@ -352,8 +368,19 @@ pub fn linked(target: &[u8]) -> Option<(Link, &[u8])> {
     (crate::claim::is_anchor(&of) == anchor).then_some((of, view))
 }
 
+/// What a symlink's target needs to be shown, if it's a view of something:
+/// what it's of, and the view, if that's a program.
+pub fn needs(target: &[u8]) -> Vec<Link> {
+    linked(target).map(|(of, view)| std::iter::once(of).chain(program(view)).collect()).unwrap_or_default()
+}
+
+/// The program a view's name is the CID of, if it's one rather than a name.
+pub fn program(view: &[u8]) -> Option<Link> {
+    std::str::from_utf8(view).ok()?.parse::<Link>().ok().filter(|cid| !crate::claim::is_anchor(cid))
+}
+
 /// The target of a symlink that's a view of something, as `linked` reads.
-pub fn target(of: &Link, inside: Inside) -> String {
+pub fn target(of: &Link, inside: &Inside) -> String {
     let top = if crate::claim::is_anchor(of) { "anchors" } else { "cid" };
     format!("/{top}/{of}@{}", inside.name())
 }

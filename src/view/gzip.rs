@@ -7,8 +7,8 @@
 use std::io;
 use std::sync::Arc;
 
-use super::inflate::{Reading, Wrap};
-use super::{Bytes, exactly};
+use super::inflate::Wrap;
+use super::{Bytes, Reading, exactly};
 use crate::unixfs::Meta;
 
 /// What gzip begins with: its signature, and that it's deflated.

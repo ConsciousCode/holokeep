@@ -589,8 +589,8 @@ fn a_path_through_a_view_is_read_with_no_mount() {
     fs::write(files.join("real.zip"), &outer).expect("write");
     let value = add(&mut catalog, &files);
     catalog.set_anchor(&vault, &value).expect("set");
-    link_view(&mut catalog, Inside::Zip, Path::new("vault/outer.zip"), Path::new("vault/opened")).expect("link");
-    link_view(&mut catalog, Inside::Gzip, Path::new("vault/src.tgz"), Path::new("vault/src")).expect("link");
+    link_view(&mut catalog, &Inside::Zip, Path::new("vault/outer.zip"), Path::new("vault/opened")).expect("link");
+    link_view(&mut catalog, &Inside::Gzip, Path::new("vault/src.tgz"), Path::new("vault/src")).expect("link");
 
     let view = |path: &str| in_view(&catalog, Path::new(path));
     let cat = |path: &str| {
@@ -632,4 +632,54 @@ fn a_path_through_a_view_is_read_with_no_mount() {
     assert_eq!(fs::read_link(scratch.path().join("src/link")).expect("link"), Path::new("main.c"));
     let modified = fs::metadata(scratch.path().join("src/main.c")).expect("main").modified().expect("mtime");
     assert_eq!(modified.duration_since(std::time::UNIX_EPOCH).expect("since").as_secs(), 1_600_000_000);
+}
+
+/// A program in the soup's `views/` is a view by its name, and one linked
+/// by `hk view` is by its CID, so it's kept with the link and stays what it
+/// was.
+#[test]
+fn a_program_in_views_is_a_view_by_its_name() {
+    use crate::store::RefIndex as _;
+    use crate::view::{tar::tests::tar, wasm::tests::{BZ2, bzip2}};
+    let scratch = Scratch::new("fs-views");
+    let (mut catalog, vault, files) = soup(&scratch);
+    fs::write(files.join("log.bz2"), bzip2(b"a line")).expect("write");
+    fs::write(files.join("src.tar.bz2"), bzip2(&tar(&[("src/main.c", b'0', b"int main;", "")]))).expect("write");
+    let value = add(&mut catalog, &files);
+    catalog.set_anchor(&vault, &value).expect("set");
+    let cat = |catalog: &Catalog, path: &str| {
+        let mut out = Vec::new();
+        in_view(catalog, Path::new(path)).expect(path).map(|view| view.cat(catalog, &mut out).map(|()| String::from_utf8(out).expect("text")).expect("cat"))
+    };
+    assert_eq!(cat(&catalog, "vault/log.bz2@bz2"), None, "no such view yet");
+    assert_eq!(views(&catalog).len(), 3);
+
+    let top = scratch.path().join("top");
+    fs::create_dir(top.join(VIEWS)).expect("mkdir");
+    fs::write(top.join(VIEWS).join("bz2.wasm"), BZ2).expect("write");
+    fs::write(top.join(VIEWS).join("broken.wasm"), "words").expect("write");
+    fs::write(top.join(VIEWS).join("zip.wasm"), BZ2).expect("write");
+    let root = catalog.root_anchor().expect("root").expect("a root");
+    let with = add(&mut catalog, &top);
+    catalog.set_anchor(&root, &with).expect("set");
+    assert_eq!(views(&catalog).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["zip", "tar", "gzip", "bz2"]);
+    assert_eq!(cat(&catalog, "vault/log.bz2@bz2").as_deref(), Some("a line"));
+    assert_eq!(cat(&catalog, "vault/src.tar.bz2@bz2@tar/src/main.c").as_deref(), Some("int main;"));
+    assert!(in_view(&catalog, Path::new("vault/log.bz2@broken")).is_err());
+    assert_eq!(cat(&catalog, "vault/log.bz2@gmail.com"), None);
+
+    let program = find(&catalog, Path::new("views/bz2.wasm")).expect("views").at.expect("there");
+    assert_eq!(cat(&catalog, &format!("vault/log.bz2@{program}")).as_deref(), Some("a line"), "by its CID");
+    let inside = view_named(&catalog, b"bz2").expect("named").expect("a view");
+    let of = link_view(&mut catalog, &inside, Path::new("vault/log.bz2"), Path::new("vault/log")).expect("link");
+    let link = find(&catalog, Path::new("vault/log")).expect("link").at.expect("there");
+    let block = catalog.get_block(&link).expect("get").expect("there");
+    assert_eq!(crate::links::links(link.codec(), block.data()).expect("links"), [of, program.clone()]);
+    assert!(catalog.backrefs(program.multihash()).expect("backrefs").iter().any(|from| from.to_bytes() == link.multihash().to_bytes()), "indexed too");
+
+    fs::remove_dir_all(top.join(VIEWS)).expect("remove");
+    let without = add(&mut catalog, &top);
+    catalog.set_anchor(&root, &without).expect("set");
+    assert_eq!(cat(&catalog, "vault/log.bz2@bz2"), None);
+    assert_eq!(cat(&catalog, "vault/log").as_deref(), Some("a line"));
 }

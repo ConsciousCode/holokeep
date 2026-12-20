@@ -19,9 +19,8 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use fuser::{Errno, FileAttr, FileType};
 
-use super::{Cached, Entry, Inode, Soup, Via, errno};
+use super::{Cached, Entry, Inode, Soup, Via, errno, store_errno};
 use crate::store::Catalog;
-use crate::view::Inside;
 use crate::view::through::{Source, What, asked, below};
 
 impl Soup {
@@ -30,13 +29,13 @@ impl Soup {
     pub(super) fn views_named(&self, dir: u64, name: &OsStr) -> Result<FileAttr, Errno> {
         let bytes = name.as_bytes();
         let (stem, view) = asked(bytes).ok_or(Errno::ENOENT)?;
-        let inside = if view.is_empty() { None } else { Some(Inside::named(view).ok_or(Errno::ENOENT)?) };
         let source = self.source_named(dir, OsStr::from_bytes(stem))?;
+        let inside = if view.is_empty() { None } else { Some(crate::fs::view_named(&*self.catalog()?, view).map_err(store_errno)?.ok_or(Errno::ENOENT)?) };
         let via = Some((dir, bytes.to_vec()));
         let inode = match inside {
             None => Inode::Views(source, via),
             Some(inside) => {
-                self.viewed.opened(&Cached(&*self.catalog()?), &source, inside).map_err(|e| errno(&e))?.ok_or(Errno::ENOENT)?;
+                self.viewed.opened(&Cached(&*self.catalog()?), &source, &inside).map_err(|e| errno(&e))?.ok_or(Errno::ENOENT)?;
                 Inode::View(source, inside, Vec::new(), via)
             },
         };
@@ -49,7 +48,8 @@ impl Soup {
     /// here, or what it's of isn't here to be had. What it's of isn't
     /// opened till something's looked up in it.
     pub(super) fn view_linked(&self, catalog: &Catalog, dir: u64, target: &[u8], via: Via) -> Result<Option<Inode>, Errno> {
-        let Some((of, inside)) = crate::view::linked(target).and_then(|(of, view)| Some((of, Inside::named(view)?))) else {
+        // One whose program can't be had or run is shown as a symlink
+        let Some((of, inside)) = crate::view::linked(target).and_then(|(of, view)| Some((of, crate::fs::view_named(catalog, view).ok()??))) else {
             return Ok(None);
         };
         let block = if crate::claim::is_anchor(&of) {
@@ -104,10 +104,10 @@ impl Soup {
         let src = Cached(&catalog);
         match inode {
             Inode::View(source, inside, path, via) => {
-                let listed = self.viewed.list(&src, (&source, inside), &path).map_err(|e| errno(&e))?;
+                let listed = self.viewed.list(&src, (&source, &inside), &path).map_err(|e| errno(&e))?;
                 let mut inodes = self.inodes();
                 Ok(listed.into_iter().map(|(name, what)| {
-                    let ino = inodes.of(Inode::View(source.clone(), inside, below(&path, &name), via.clone()));
+                    let ino = inodes.of(Inode::View(source.clone(), inside.clone(), below(&path, &name), via.clone()));
                     (name, ino, match what {
                         What::File => FileType::RegularFile,
                         What::Directory => FileType::Directory,
@@ -116,10 +116,10 @@ impl Soup {
                 }).collect())
             },
             Inode::Views(source, Some((_, named))) => {
-                let suggested = self.viewed.suggested(&src, &source).map_err(|e| errno(&e))?;
+                let suggested = self.viewed.suggested(&src, &source, crate::fs::views(&catalog)).map_err(|e| errno(&e))?;
                 let mut inodes = self.inodes();
-                Ok(suggested.into_iter().map(|inside| {
-                    let view = inside.name().as_bytes();
+                Ok(suggested.into_iter().map(|view| {
+                    let view = view.as_bytes();
                     // Its own name has the `@` already
                     (view.to_vec(), inodes.of(Inode::Pointer([b"../", named.as_slice(), view].concat())), FileType::Symlink)
                 }).collect())

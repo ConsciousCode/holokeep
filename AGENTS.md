@@ -34,6 +34,8 @@ snapshot of the one in the soup) says how each piece works.
   - `tests/mesh/kubo.sh`: hk against real Kubo (needs `ipfs` on the
     PATH); for anything touching Amino.
   - `scripts/kubo-compare.sh`: for anything touching the importer.
+  - `scripts/build-views.sh` for anything touching `views/`: the programs
+    built are committed beside their sources, as tests run them.
   - `cargo install --path .` after each commit.
 - **Raise the patch version** in `Cargo.toml` (`0.2.0` → `0.2.1`) in each
   commit that changes what `hk` does, so `hk node version` tells builds

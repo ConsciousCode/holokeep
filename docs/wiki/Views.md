@@ -72,10 +72,9 @@ hk dag get --as unixfs <cid> a/b        # through a lens: a directory's names
 Some files hold others. A view of one goes on top of the file's bytes, wherever they
 come from, and what it finds is bytes as well, so views can go through one another.
 In the [[Mount#What's inside a file: name@zip|mount]] they're `name@<view>/`, and
-`name@/` lists those that look likely, by what files they read begin with. There are
-three: `zip`, `tar` and `gzip`. These three
-are built in, for being so common; more are to be WASM programs instead, so that `hk`
-doesn't grow by each.
+`name@/` lists those that look likely, by what files they read begin with. Three
+are built in, for being so common: `zip`, `tar` and `gzip`. Any more are
+[[#Programs: views in WASM|WASM programs]], so that `hk` doesn't grow by each.
 
 Commands take the same paths, mounted or not (since 0.15.8):
 
@@ -118,8 +117,8 @@ hk cat cid/<cid>@gzip                   # of any contents, by CID
 ### Tars
 
 - **A gzipped tar is opened as a tar**: `src.tar.gz@tar` is the same as
-  `src.tar.gz@gzip@tar`, as `tar xf` does it. Tars packed any other way (bzip2, xz,
-  zstd) can't be opened yet.
+  `src.tar.gz@gzip@tar`, as `tar xf` does it. One packed with bzip2 is `src.tar.bz2@bz2@tar`, with the
+  `bz2` program below. Those packed with xz or zstd can't be opened yet.
 - A tar has no list of what's in it, so listing one reads every header in it. In a
   plain tar, what's between them is skipped. A gzipped one has to be inflated whole,
   and so fetched whole, the first time it's opened: about a second for each 250 MB that's
@@ -141,4 +140,70 @@ hk cat cid/<cid>@gzip                   # of any contents, by CID
 - Its mtime is what the header says, if it says one.
 - Each checksum is checked when that part's end is read.
 
-Source: `src/view.rs`, `src/view/zip.rs`, `src/view/tar.rs`, `src/view/gzip.rs`, `src/view/inflate.rs`, `src/view/tree.rs`, `src/mount/views.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).
+### Programs: views in WASM
+
+Any other view is a WASM program kept in the soup (since 0.16.0). One copied to `views/`
+at the soup's top is a view by its name, on every machine the soup is on:
+
+```sh
+cp views/bz2.wasm ~/soup/views/         # from holokeep's repo
+less server.log.bz2@bz2
+ls src.tar.bz2@bz2@tar/                 # `tar` only goes through gzip by itself
+hk view bz2 server.log.bz2 server.log   # linked by the program's CID
+```
+
+- **What a name means**: a view built in, or a program's CID, or `views/<name>.wasm`,
+  in that order. So nothing in `views/` can stand in for `zip`, `tar` or `gzip`. The
+  soup's `views/` is the only place looked in, so whoever may write to it says what its
+  names mean.
+- **A linked one is named by its CID**, so it's kept and copied with the link, and stays
+  the program it was whatever becomes of `views/`.
+- **All it's given is the file's bytes.** It has no clock, network, names or CIDs. Where
+  it wants bytes it's stopped, and gone on with once they're here.
+- **What it may use is bounded**: 128 MiB of memory, and how much it runs, which grows
+  with how much of the file it reads. One that never ends is stopped within some 20
+  seconds, or longer for a long file. Any limit met, or anything else going wrong, is an
+  error, and never a shorter file.
+- The same limit can refuse a file that's honest but packed thousands of times smaller
+  than it is: many gigabytes of zeros, say.
+- It's interpreted, so it's some 5 to 8 times slower than the same code built in. `bz2`
+  gives about 12 MB a second.
+
+`bz2` is the one there is so far. It opens what bzip2 packs as one file, of as many parts
+as were run together, and checks each one's sums.
+
+### Writing a view
+
+`views/bz2/` in holokeep's repo is one to start from, and `scripts/build-views.sh` builds
+each. So far a view can only give one file, made in order.
+
+A custom section called `hk-view` says what it is, read without running any of it:
+
+```toml
+interface = 1
+gives = "file"
+resumes = true                          # see below; false if not said
+begins = [{ at = 0, hex = "425a68" }]   # what `name@/` suggests it by
+```
+
+It may import these, from `hk`:
+
+| Function | What it does |
+|---|---|
+| `size() -> i64` | how long the file is |
+| `read(at: i64, into: i32, len: i32) -> i32` | puts bytes of the file in memory, and says how many: fewer only at its end |
+| `fail(text: i32, len: i32)` | ends it, as an error saying this |
+
+It exports `memory` and these:
+
+| Function | What it says |
+|---|---|
+| `open() -> i32` | 1 if the file's one it reads, or 0 |
+| `next() -> i64` | the next piece of what's in it: where it is in memory in the high 32 bits, and how long in the low. A length of 0 is the end |
+
+`resumes` says that between calls all there is of it is its memory. Then hk keeps copies
+of that memory along the way, and puts one back to read from earlier, rather than run it
+again from the start. It's so of Rust and C, unless a program keeps globals of its own
+outside its memory. Saying it where it isn't so gives wrong bytes.
+
+Source: `src/view.rs`, `src/view/zip.rs`, `src/view/tar.rs`, `src/view/gzip.rs`, `src/view/inflate.rs`, `src/view/pieces.rs`, `src/view/tree.rs`, `src/view/wasm.rs`, `src/fs/viewed.rs`, `views/`, `src/mount/views.rs`, `src/model.rs` (`decode`), `src/pb.rs` (`to_ipld`), `src/export.rs` (`find`).

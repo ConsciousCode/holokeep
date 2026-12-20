@@ -97,8 +97,15 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   *is*. What files look like only suggests views (`report.docx@/`).
 - **A linked view is a symlink** (`/cid/<cid>@zip`), as a mount point is, so that it fits
   in a UnixFS directory, and it links to what it's of, so that keeping it keeps that.
-  The view's name is each machine's own to look up, which is fine for views built in; one
-  whose code comes from the soup should be linked by its CID, as names change.
+  The view's name is each machine's own to look up, which is fine for views built in. One
+  that's a program is named by its CID, so it can't change under a link.
+- **Only what's common is built in**: zip, tar and gzip. Any other view is a
+  [WASM program](wiki/Views.md) in the soup, so that a format few files are in costs
+  nobody else code, nor lets its parser near the rest of `hk`. They're
+  [interpreted](../agents/memory/decisions/wasm-interpreted-first.md): an engine that
+  compiles would be a third of `hk`'s size, and slower for small reads.
+- **A program is stopped to be given bytes**, rather than asking for them itself. So it
+  needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **Kubo's layout is the default**, so a file has the same CID here as in IPFS.
   Other layouts can be added, as they're strategy traits.
 - **If there's a second layout, it should be content-defined**, not trickle. Trickle

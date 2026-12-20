@@ -29,7 +29,7 @@ hk anchor new                      # an empty identity to hang claims on
 hk anchor set <anchor> <cid>       # say what an anchor is now
 hk anchor rm <anchor>              # let go of it: tomb its sets, and what only it holds goes
 hk anchor show <anchor>            # what it is, and its history
-hk view zip|tar|gzip <file> <name> # what's in a file, as a directory (or file), kept though the file goes
+hk view <view> <file> <name>       # what's in a file, as a directory (or file), kept though the file goes: zip, tar, gzip, or a program of the soup's views/
 hk fs ls <path>                    # the names in a directory, or in a view of a file (photos.zip@zip)
 hk fs log <path>                   # each version of what's at a path, as the mount shows it
 hk serve add <anchor> <service>    # answer an anchor live from this node's [[serve]] service

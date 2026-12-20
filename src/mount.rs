@@ -298,7 +298,7 @@ impl Inodes {
             Inode::Parents(block, via) => [b"e".as_slice(), &block.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Pointer(target) => [b"y".as_slice(), target].concat(),
             Inode::Views(source, via) => [b"w".as_slice(), &source.key(), &Self::via_key(via)].concat(),
-            Inode::View(source, inside, path, via) => [b"i".as_slice(), &source.within(*inside, path.clone()).key(), &Self::via_key(via)].concat(),
+            Inode::View(source, inside, path, via) => [b"i".as_slice(), &source.within(inside.clone(), path.clone()).key(), &Self::via_key(via)].concat(),
             Inode::Served(anchor, service, rel, via) => {
                 [b"s".as_slice(), &anchor.to_bytes(), &Self::via_key(via), service.as_bytes(), &[0], rel.as_os_str().as_bytes()].concat()
             },
@@ -790,7 +790,7 @@ impl Soup {
                     Ok((mounted, kind))
                 },
                 None => match self.view_linked(catalog, dir, &target, Some((dir, name.to_vec())))? {
-                    Some(view @ Inode::View(_, inside, ..)) if listed && inside.is_file() => Ok((view, Kind::File(0, Meta::default()))),
+                    Some(view) if listed && matches!(&view, Inode::View(_, inside, ..) if inside.is_file()) => Ok((view, Kind::File(0, Meta::default()))),
                     Some(view) => {
                         let kind = self.kind_kept(catalog, &view)?;
                         Ok((view, kind))
@@ -976,7 +976,7 @@ impl Soup {
             },
             Inode::Served(anchor, service, rel, _) => self.served_kind(catalog, anchor, service, rel),
             Inode::Pointer(target) => Ok(Kind::Symlink(target.clone())),
-            Inode::View(source, inside, path, _) => self.viewed.kind(&Cached(catalog), (source, *inside), path).map_err(|e| errno(&e)),
+            Inode::View(source, inside, path, _) => self.viewed.kind(&Cached(catalog), (source, inside), path).map_err(|e| errno(&e)),
             // The root anchor, whose time it has, if that's here to say
             Inode::Root => Ok(Self::root(catalog)?
                 .and_then(|root| self.at(catalog, &root, Path::new("")).and_then(|at| self.kind_at(catalog, &root, Path::new(""), at)).ok())
@@ -4522,11 +4522,25 @@ mod tests {
             assert!(ino(&soup, &format!("{top}/{nothing}")).is_err(), "{nothing}");
         }
 
+        // A program's a view once it's in the soup's `views/`
         let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+        save(&soup, &anchor, "log.bz2", &crate::view::wasm::tests::bzip2(b"a line"));
+        assert!(ino(&soup, &format!("{top}/log.bz2@bz2")).is_err());
+        let dir = scratch.path().join("top");
+        std::fs::create_dir_all(dir.join("views")).expect("mkdir");
+        std::fs::write(dir.join("views/bz2.wasm"), crate::view::wasm::tests::BZ2).expect("write");
+        let value = crate::cid::AnyCid::V1(crate::import::Importer::default().add_path(&dir, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+        let root = catalog.root_anchor().expect("root").expect("a root");
+        catalog.set_anchor(&root, &value).expect("set");
+        assert_eq!(read(&soup, &format!("{top}/log.bz2@bz2")), b"a line");
+        assert_eq!(names(&soup, &format!("{top}/log.bz2@")), ["bz2"]);
+        let bz2 = crate::fs::view_named(&catalog, b"bz2").expect("named").expect("a view");
+        crate::fs::link_view(&mut catalog, &bz2, Path::new(&format!("{top}/log.bz2")), Path::new(&format!("{top}/line"))).expect("link");
+        assert_eq!(read(&soup, &format!("{top}/line")), b"a line");
         let mut link = |inside, file: &str, name: &str| crate::fs::link_view(&mut catalog, inside, Path::new(&format!("{top}/{file}")), Path::new(&format!("{top}/{name}")));
-        link(Inside::Tar, "src.tgz", "unpacked").expect("link");
-        link(Inside::Gzip, "log.gz", "log").expect("link");
-        assert!(link(Inside::Tar, "log.gz", "not").is_err());
+        link(&Inside::Tar, "src.tgz", "unpacked").expect("link");
+        link(&Inside::Gzip, "log.gz", "log").expect("link");
+        assert!(link(&Inside::Tar, "log.gz", "not").is_err());
         assert_eq!(read(&soup, &format!("{top}/unpacked/src/main.c")), b"int main;");
         assert_eq!(read(&soup, &format!("{top}/log")), b"a line");
         let dir = ino(&soup, &top).expect("top").ino.0;
@@ -4552,7 +4566,7 @@ mod tests {
         let path = |name: &str| format!("{top}/{name}");
         let link = |file: &str, name: &str| {
             let mut catalog = Catalog::open_repo(&repo).expect("catalog");
-            crate::fs::link_view(&mut catalog, Inside::Zip, Path::new(&path(file)), Path::new(&path(name)))
+            crate::fs::link_view(&mut catalog, &Inside::Zip, Path::new(&path(file)), Path::new(&path(name)))
         };
         save(&soup, &anchor, "photos.zip", &zip(&[("2019/cat", b"a cat", 8, 0o100_644)]));
         let of = link("photos.zip", "dir/photos").expect("link");

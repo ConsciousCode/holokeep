@@ -182,7 +182,8 @@ enum Command {
     /// changed or removed. Of a file that's an anchor, it's of whatever
     /// that is now. `rmdir` or `hk fs rm` takes it away
     View {
-        /// How to open it: zip, tar (gzipped or not), or gzip
+        /// How to open it: zip, tar (gzipped or not), gzip, or a WASM view by
+        /// its name in the soup's `views/`, or its CID
         view: String,
         /// The file, by its path in the soup
         file: PathBuf,
@@ -4871,13 +4872,16 @@ fn find(repo: Option<PathBuf>, words: &[String]) -> anyhow::Result<()> {
 
 /// `hk view`: link what's inside a file.
 fn link_view(repo: Option<PathBuf>, view: &str, file: &Path, name: &Path) -> anyhow::Result<()> {
-    use holokeep::{fs, view::Inside};
-    let inside = Inside::named(view.as_bytes()).with_context(|| format!("no view {view} is known: there's {}", Inside::ALL.map(Inside::name).join(", ")))?;
+    use holokeep::fs;
     let dir = repo_dir(repo)?;
     let mut repo = open_repo(Some(dir.clone()))?;
     fetch_through_node(&mut repo, &dir);
     commit_whats_written(&dir, &repo);
-    let of = fs::link_view(&mut repo, inside, &fs::soup_path(file), &fs::soup_path(name))?;
+    let inside = fs::view_named(&repo, view.as_bytes())?.with_context(|| {
+        let known: Vec<String> = fs::views(&repo).into_iter().map(|(name, _)| name).collect();
+        format!("no view {view} is known: there's {}, and any in the soup's {}/, as {view}.wasm", known.join(", "), fs::VIEWS)
+    })?;
+    let of = fs::link_view(&mut repo, &inside, &fs::soup_path(file), &fs::soup_path(name))?;
     out!("{of}");
     Ok(())
 }
