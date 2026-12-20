@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::io::Write as _;
 
+use super::super::tree::Found;
+use super::super::zip::{self, tests::{Put, zipped}};
 use super::*;
 
 /// The view of bzip2 that's built in `views/`.
@@ -32,10 +34,13 @@ fn program(bytes: &[u8]) -> io::Result<Arc<Program>> {
 }
 
 fn contents<'a>(program: &Arc<Program>, data: &'a [u8], missing: &'a Cell<Option<u64>>) -> Contents<'a> {
-    Contents { src: Box::new(Held(data, missing)), program: Arc::clone(program), reading: Arc::default() }
+    Contents { src: Box::new(Held(data, missing)), of: Asked::file(program, Way::InOrder), reading: Arc::default() }
 }
 
 const ABOUT: &str = r#"interface = 1\ngives = \"file\""#;
+
+/// Opens anything, as a file made in order.
+const OPENS: &str = r#"(func (export "open") (result i32) i32.const 1)"#;
 
 /// A program of these functions, saying this of itself.
 fn made(about: &str, functions: &str) -> io::Result<Arc<Program>> {
@@ -70,7 +75,7 @@ fn bzip2_is_one_file_of_all_its_runs_read_from_anywhere() {
     assert_eq!(program.begins(), [(0, b"BZh".to_vec())]);
     let missing = Cell::new(Some(1 << 20));
     let bz2 = contents(&program, &packed, &missing);
-    assert!(program.open(&Held(&packed, &Cell::new(None))).expect("open"));
+    assert!(matches!(program.open(&Held(&packed, &Cell::new(None))), Ok(Some(Opened::File(_, Way::InOrder)))));
     assert_eq!(bz2.size().expect_err("not all here").kind(), io::ErrorKind::NotFound);
     assert_eq!(bz2.size().expect("size"), len64(&data), "read again, once it is");
     for at in [0_usize, 8 << 20, (5 << 20) - 50, 3, 4 << 20, (9 << 20) - 10] {
@@ -96,7 +101,7 @@ fn bzip2_cut_short_or_changed_is_an_error() {
     changed[middle] ^= 1;
     assert!(contents(&program, &changed, &missing).size().is_err());
     for not in [&b"BZh9 and so on"[..], b"BZ", b"", b"words"] {
-        assert!(!program.open(&Held(not, &missing)).expect("open"));
+        assert!(program.open(&Held(not, &missing)).expect("open").is_none());
     }
 }
 
@@ -118,12 +123,13 @@ fn a_program_that_s_wrong_is_stopped() {
     assert!(program(b"no program").is_err());
     assert!(program(&wat::parse_str("(module)").expect("wat")).expect_err("no section").to_string().contains("no `hk-view`"));
 
-    let opens = |open: &str| made(ABOUT, &format!(r#"{ends} (func (export "open") (result i32) {open})"#)).expect("program").open(&Held(b"some bytes", &missing)).map_err(|e| e.to_string());
+    let opens = |open: &str| made(ABOUT, &format!(r#"{ends} (func (export "open") (result i32) {open})"#)).expect("program").open(&Held(b"some bytes", &missing)).map(|opened| opened.is_some()).map_err(|e| e.to_string());
     assert_eq!(opens("i32.const 1"), Ok(true));
     assert_eq!(opens("(i64.eq (call $size) (i64.const 10))"), Ok(true));
     for (open, why) in [
         ("(loop $on (br $on)) i32.const 1", "too long"),
         ("unreachable", "unreachable"),
+        ("i32.const 3", "in no way known"),
         ("(call $read (i64.const 0) (i32.const 65530) (i32.const 7))", "memory it hasn't got"),
         ("(call $read (i64.const 0) (i32.const -1) (i32.const -1))", "memory it hasn't got"),
         ("(drop (call $read (i64.const 0) (i32.const 0) (i32.const 4))) (call $fail (i32.const 0) (i32.const 4)) i32.const 1", "some"),
@@ -135,12 +141,12 @@ fn a_program_that_s_wrong_is_stopped() {
     // More memory than it may have isn't given
     assert_eq!(opens("(i32.eq (memory.grow (i32.const 3000)) (i32.const -1))"), Ok(true));
 
-    let gives = |next: &str| contents(&made(ABOUT, &format!(r#"(func (export "next") (result i64) {next})"#)).expect("program"), b"", &missing).size().map_err(|e| e.to_string());
+    let gives = |next: &str| contents(&made(ABOUT, &format!(r#"{OPENS} (func (export "next") (result i64) {next})"#)).expect("program"), b"", &missing).size().map_err(|e| e.to_string());
     assert!(gives("i64.const 0xffffffff00000001").expect_err("no memory").contains("memory it hasn't got"));
     // One that never ends runs out, however much it gives
     let endless = made(ABOUT, r#"(func (export "next") (result i64) i64.const 0x10000)"#).expect("program");
     let mut running = Running::new(&endless, 1 << 16).expect("run");
-    let ended = (0..100_000).find_map(|_| running.piece(&Held(b"", &missing), &endless).err()).expect("an end");
+    let ended = (0..100_000).find_map(|_| running.piece(&Held(b"", &missing), &Asked::file(&endless, Way::InOrder)).err()).expect("an end");
     assert!(ended.to_string().contains("too long"));
     // Nor is it given anything else to call
     let asks = program(&wat::parse_str(format!(r#"(module (@custom "hk-view" "{ABOUT}") (import "wasi_snapshot_preview1" "fd_write" (func (param i32))) (memory (export "memory") 1) {ends})"#)).expect("wat")).expect("program");
@@ -158,10 +164,177 @@ fn a_program_is_gone_back_to_only_if_it_says_so() {
         (memory.fill (i32.const 0) (global.get $n) (i32.const 65536))
         (global.set $n (i32.add (global.get $n) (i32.const 1)))
         i64.const 65536)"#;
-    let counted = made(ABOUT, counts).expect("program");
+    let counted = made(ABOUT, &format!("{OPENS} {counts}")).expect("program");
     let given = contents(&counted, b"", &missing);
     assert_eq!(given.size().expect("size"), 150 << 16);
     assert_eq!(given.read_at(70 << 16, 1).expect("read"), [70]);
     assert_eq!(given.read_at(5 << 16, 1).expect("read"), [5]);
     assert_eq!(given.reading.ran.points(), 0);
+}
+
+/// The zip view of `tests/views/`.
+const ZIP: &[u8] = include_bytes!("../../../tests/views/zip.wasm");
+
+/// All there is in a tree, in text: each path, what's said of it, and what
+/// it holds or that it can't be read.
+fn told(tree: &Tree, src: &[u8], path: &[u8], out: &mut Vec<String>) {
+    let missing = Cell::new(None);
+    for (name, found) in tree.list(path) {
+        let path = crate::view::through::below(path, name);
+        let said = match found {
+            Found::Directory(member) => {
+                told(tree, src, &path, out);
+                format!("directory {:?}", member.map(|member| member.meta))
+            },
+            Found::File(member) => {
+                let mut held = Vec::new();
+                let read = member.open(Box::new(Held(src, &missing)), Arc::default()).write_to(&mut held).is_ok();
+                format!("{} of {}, {:?}: {:?}", if member.symlink { "symlink" } else { "file" }, member.size, member.meta, read.then(|| (held.len(), crc32fast::hash(&held))))
+            },
+        };
+        out.push(format!("{:?} {said}", String::from_utf8_lossy(&path)));
+    }
+}
+
+/// What a zip comes to, or none if it's no zip, or why it can't be read.
+fn tree_told(opened: io::Result<Option<Tree>>, src: &[u8]) -> Result<Option<Vec<String>>, ()> {
+    let mut out = Vec::new();
+    let tree = opened.map_err(|_| ())?;
+    Ok(tree.map(|tree| {
+        told(&tree, src, b"", &mut out);
+        out
+    }))
+}
+
+fn tree_of(program: &Arc<Program>, src: &[u8]) -> io::Result<Option<Tree>> {
+    Ok(program.open(&Held(src, &Cell::new(None)))?.and_then(|opened| match opened {
+        Opened::Tree(tree) => Some(tree),
+        Opened::File(..) => None,
+    }))
+}
+
+/// A zip read by a program is what it is read by hk itself: whole, put
+/// after something else, cut short, or with any byte of it changed.
+#[test]
+fn a_zip_is_the_same_by_a_program_as_by_hk() { same_by_both(false) }
+
+#[test]
+fn a_zip_with_long_records_is_the_same_by_both() { same_by_both(true) }
+
+fn same_by_both(over: bool) {
+    let program = program(ZIP).expect("program");
+    assert!(!program.is_file());
+    let long = words(700_000);
+    let puts: [Put; 9] = [
+        ("a.txt", b"hello", 0, 0o100_755), ("dir/", b"", 0, 0o40_755), ("dir/b", b"packed packed packed", 8, 0o100_600), ("made/up/c", b"", 8, 0),
+        ("link", b"dir/b", 0, 0o120_777), ("../out", b"1", 0, 0), ("dir/b", b"the later", 8, 0), ("what", b"unknown", 93, 0), ("a.txt/under", b"", 0, 0),
+    ];
+    let same = |src: &[u8], what: &str| {
+        let ours = tree_told(zip::open(&Held(src, &Cell::new(None))), src);
+        let theirs = tree_told(tree_of(&program, src), src);
+        if let (Ok(Some(ours)), Ok(Some(theirs))) = (&ours, &theirs) {
+            let differ: Vec<_> = ours.iter().filter(|said| !theirs.contains(said)).chain(theirs.iter().filter(|said| !ours.contains(said))).collect();
+            assert!(differ.is_empty(), "{what}: {differ:#?}");
+        }
+        assert_eq!(theirs, ours, "{what}");
+        ours
+    };
+    let all = zipped(&puts, over);
+    assert_eq!(same(&all, "whole").expect("read").expect("a zip").len(), 9);
+    let big = zipped(&[("long", &long, 8, 0), ("stored", &long, 0, 0)], over);
+    let big = same(&[b"#!/bin/sh\n", &big[..]].concat(), "after something").expect("read").expect("a zip");
+    assert!(big.iter().all(|said| said.contains("Some(") && !said.ends_with("None")), "{big:?}");
+    for at in 0..all.len() {
+        let _ = same(&all[..at], "cut short");
+        let mut changed = all.clone();
+        changed[at] ^= 0x41;
+        let _ = same(&changed, &format!("changed at {at}"));
+    }
+}
+
+/// Bytes, and how many have been read.
+struct Counted<'a>(Held<'a>, &'a Cell<usize>);
+impl Bytes for Counted<'_> {
+    fn size(&self) -> io::Result<u64> { self.0.size() }
+    fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> {
+        let read = self.0.read_at(offset, size)?;
+        self.1.set(self.1.get().saturating_add(read.len()));
+        Ok(read)
+    }
+}
+
+/// What's stored is read from anywhere without what's before it, and a read
+/// that stopped for a block that isn't here is made again.
+#[test]
+fn a_file_read_from_anywhere_reads_only_what_s_asked_for() {
+    let program = program(ZIP).expect("program");
+    let long = words(3 << 20);
+    let src = zipped(&[("stored", &long, 0, 0)], false);
+    let tree = tree_of(&program, &src).expect("open").expect("a zip");
+    let Some(Found::File(member)) = tree.at(b"stored") else { panic!("no file") };
+    let reads = Cell::new(0_usize);
+    let missing = Cell::new(None);
+    let file = member.open(Box::new(Counted(Held(&src, &missing), &reads)), Arc::default());
+    assert_eq!(file.read_at(2 << 20, 100).expect("read"), long[2 << 20..(2 << 20) + 100]);
+    reads.set(0);
+    missing.set(Some(0));
+    assert_eq!(file.read_at(1 << 20, 50).expect_err("not here").kind(), io::ErrorKind::NotFound);
+    assert_eq!(file.read_at(1 << 20, 50).expect("now it is"), long[1 << 20..(1 << 20) + 50]);
+    reads.set(0);
+    assert_eq!(file.read_at(9, 2 << 20).expect("more than it gives at once"), long[9..(2 << 20) + 9]);
+    assert_eq!(reads.get(), 2 << 20, "and no more");
+    assert_eq!(file.read_at((3 << 20) - 5, 100).expect("the end"), long[(3 << 20) - 5..]);
+    assert_eq!(file.read_at(3 << 20, 1).expect("past it"), b"");
+}
+
+/// One file can be read from anywhere too, and what's given is held to what
+/// was said of it.
+#[test]
+fn what_a_program_gives_is_what_it_said() {
+    let missing = Cell::new(None);
+    let file = |length: &str, give: &str| {
+        let made = made(ABOUT, &format!(r#"(func (export "open") (result i32) i32.const 2) (func (export "length") (result i64) {length})
+            (func (export "give") (param $at i64) (param $len i32) (result i64) {give})"#)).expect("program");
+        let Ok(Some(Opened::File(_, way))) = made.open(&Held(b"bytes", &missing)) else { panic!("no file") };
+        let contents = Contents { src: Box::new(Held(b"bytes", &missing)), of: Asked::file(&made, way), reading: Arc::default() };
+        let mut out = Vec::new();
+        contents.write_to(&mut out).map(|()| out).map_err(|e| e.to_string())
+    };
+    let one = "(drop (call $read (local.get $at) (i32.const 8) (i32.const 1))) i64.const 0x800000001";
+    assert_eq!(file("i64.const 5", one), Ok(b"bytes".to_vec()), "a byte at a time");
+    for (length, give, why) in [
+        ("i64.const 5", "i64.const 0", "gives 0 bytes where it has 5"),
+        ("i64.const 5", "i64.const 6", "gives 6 bytes where it has 5"),
+        ("i64.const 5", "i64.const 0xffffffff00000001", "memory it hasn't got"),
+        ("i64.const 5", "(loop $on (br $on)) unreachable", "too long"),
+    ] {
+        let said = file(length, give).expect_err(give);
+        assert!(said.contains(why), "{give}: {said}");
+    }
+
+    // A tree's one entry, at 100 in memory: a file of two bytes, at 0
+    let tree = |entry: &[u8], rest: &str| {
+        let entry = entry.iter().fold(String::new(), |all, byte| format!("{all}\\{byte:02x}"));
+        made(&ABOUT.replace("file", "tree"), &format!(r#"{OPENS} (global $n (mut i32) (i32.const 0)) (data (i32.const 100) "{entry}") (func (export "pick") (param i64))
+            (func (export "list") (result i64) (global.set $n (i32.add (global.get $n) (i32.const 1)))
+                (select (i64.const {}) (i64.const 0) (i32.eq (global.get $n) (i32.const 1)))) {rest}"#, (100_u64 << 32) + 37)).expect("program")
+    };
+    let entry = |what: u8, way: u8| [&[what, way, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..], &[0; 8], &2_u64.to_le_bytes(), &[0; 8], &1_u32.to_le_bytes(), b"a"].concat();
+    let lists = |entry: &[u8]| tree_of(&tree(entry, ""), b"");
+    assert!(lists(&entry(b'f', 1)).expect("list").expect("a tree").at(b"a").is_some());
+    for wrong in [entry(b'x', 1), entry(b'f', 0), entry(b'f', 3), [&entry(b'f', 1)[..32], &[2, 0, 0, 0, b'a']].concat()] {
+        assert!(lists(&wrong).expect_err("no entry").to_string().contains("lists what can't be read"), "{wrong:?}");
+    }
+    let gives = |pieces: u32| {
+        let next = format!(r#"(global $m (mut i32) (i32.const 0)) (func (export "next") (result i64) (global.set $m (i32.add (global.get $m) (i32.const 1)))
+            (select (i64.const 1) (i64.const 0) (i32.le_u (global.get $m) (i32.const {pieces}))))"#);
+        let tree = tree_of(&tree(&entry(b'f', 1), &next), b"").expect("list").expect("a tree");
+        let Some(Found::File(member)) = tree.at(b"a") else { panic!("no file") };
+        let contents = member.open(Box::new(Held(b"", &missing)), Arc::default());
+        contents.read_at(0, 2).map_err(|e| e.to_string())
+    };
+    assert_eq!(gives(2), Ok(vec![0, 0]));
+    for pieces in [1, 3] {
+        assert!(gives(pieces).expect_err("another size").contains("another size"), "{pieces}");
+    }
 }

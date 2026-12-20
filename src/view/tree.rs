@@ -8,7 +8,7 @@ use std::io;
 use std::sync::Arc;
 
 use super::pieces::Reading;
-use super::{Bytes, exactly, invalid, zip};
+use super::{Bytes, exactly, invalid, wasm, zip};
 use crate::unixfs::Meta;
 
 /// The most names an archive may have, directories included.
@@ -53,6 +53,8 @@ pub(super) enum Kept {
     At(u64),
     /// Here, as a symlink's target in a tar's header is.
     Here(Arc<[u8]>),
+    /// As a WASM view gives them.
+    Ran(wasm::Asked),
     /// In a way that can't be read yet: which.
     Unread(&'static str),
 }
@@ -140,6 +142,7 @@ impl Member {
     pub fn open<'a>(&self, src: Box<dyn Bytes + 'a>, reading: Arc<Reading>) -> Box<dyn Bytes + 'a> {
         match &self.kept {
             Kept::Zip(at) => Box::new(zip::Contents { src, size: self.size, at: at.clone(), reading }),
+            Kept::Ran(of) => Box::new(wasm::Contents { src, of: of.clone(), reading }),
             kept => Box::new(Plain { src, size: self.size, kept: kept.clone() }),
         }
     }
@@ -162,7 +165,7 @@ impl Bytes for Plain<'_> {
             Kept::At(at) => exactly(&*self.src, at.saturating_add(offset), left),
             Kept::Here(data) => Ok(data.iter().copied().skip(usize::try_from(offset).unwrap_or(usize::MAX)).take(left).collect()),
             Kept::Unread(why) => Err(io::Error::new(io::ErrorKind::Unsupported, format!("{why}, which can't be read yet"))),
-            Kept::Zip(_) => Err(invalid("a zip's member read as one that isn't packed".to_owned())),
+            Kept::Zip(_) | Kept::Ran(_) => Err(invalid("a packed member read as one that isn't".to_owned())),
         }
     }
 }

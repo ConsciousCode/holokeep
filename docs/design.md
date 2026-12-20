@@ -106,6 +106,13 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   compiles would be a third of `hk`'s size, and slower for small reads.
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
+- **A program lists all it has at once, by path**, and `hk` makes the tree, rather than
+  being asked for one folder at a time. So names that lead out of an archive, or too many of
+  them, are refused in one place, for views built in and not. A view of something too big to
+  list, such as a database, would need another way.
+- **A linked view isn't a link to other IPLD tools**: Kubo sees a symlink with text in it,
+  and wouldn't keep what it's of. UnixFS has nowhere else to say it. It's one of the reasons
+  for a UnixFSv2, but not enough of one yet to know what else that should hold.
 - **Kubo's layout is the default**, so a file has the same CID here as in IPFS.
   Other layouts can be added, as they're strategy traits.
 - **If there's a second layout, it should be content-defined**, not trickle. Trickle

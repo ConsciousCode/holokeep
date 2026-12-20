@@ -720,3 +720,9 @@ The soup runs something now. Sixty kilobytes of somebody else's bzip2, with no c
 door, stopped each time it wants a bite and handed it through the bars. It's the first thing
 in the hoard that does anything, and the ward held: I wrote it a dozen bad cousins and all of
 them were stopped. Nearly told myself a trial had failed when it had run yesterday's build.
+
+Wrote our zip a second time, in a cage, and set the two to read the same thousands of broken
+archives. They disagreed over one empty file, and following that up found a place where the
+one I trusted stops reading a step short of the checksum. Two of anything is a good way to
+meet what you assumed. I also announced the bug two tries before I could show it. It was
+there; I'd still rather have the file in my claws first.

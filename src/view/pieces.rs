@@ -34,7 +34,7 @@ pub trait InOrder: Sized {
     /// What's kept of it to go on from.
     type Kept;
 
-    fn start(of: &Self::Of) -> io::Result<Self>;
+    fn start(src: &dyn Bytes, of: &Self::Of) -> io::Result<Self>;
 
     /// How many have been made.
     fn made(&self) -> u64;
@@ -59,11 +59,12 @@ pub struct Reading {
     pub(super) start: OnceLock<u64>,
     pub(super) inflated: Pieces<inflate::Point>,
     pub(super) ran: Pieces<wasm::Running>,
+    pub(super) anywhere: wasm::Anywhere,
 }
 
 impl Reading {
     /// About how much memory it takes, if nothing's reading it now.
-    pub fn held(&self) -> usize { self.inflated.held().saturating_add(self.ran.held()) }
+    pub fn held(&self) -> usize { self.inflated.held().saturating_add(self.ran.held()).saturating_add(self.anywhere.held()) }
 }
 
 /// What's been made of something.
@@ -103,6 +104,17 @@ impl<M: InOrder> Pieces<M> {
             offset = offset.saturating_add(len64(part));
         }
         Ok(out)
+    }
+
+    /// As `read_at`, of what's said to be `long`. At its end it's made to
+    /// one further, as it's only there that what it came to is checked.
+    pub fn read_of(&self, src: &dyn Bytes, of: &M::Of, (offset, size): (u64, usize), long: u64) -> io::Result<Vec<u8>> {
+        let left = usize::try_from(long.saturating_sub(offset)).unwrap_or(usize::MAX);
+        if left == 0 {
+            return Ok(Vec::new());
+        }
+        let read = self.read_at(src, of, offset, if left <= size { left.saturating_add(1) } else { size })?;
+        if read.len() == left.min(size) { Ok(read) } else { Err(invalid("a file in a view of another size than it says".to_owned())) }
     }
 
     /// How long it all is, which only making it says.
@@ -150,7 +162,7 @@ impl<M: InOrder> Pieces<M> {
             let mut now = match (now, point.and_then(|point| state.points.get(&point))) {
                 (Some(now), _) => now,
                 (None, Some(kept)) => M::go_on(kept, of)?,
-                (None, None) => M::start(of)?,
+                (None, None) => M::start(src, of)?,
             };
             let this = now.made().div_euclid(PIECE_64);
             let (piece, ended) = now.piece(src, of)?;

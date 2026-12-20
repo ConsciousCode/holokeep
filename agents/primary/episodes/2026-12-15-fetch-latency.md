@@ -287,3 +287,10 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   against wasmtime and Pulley, at the user's word that the interpreter comes first. My
   first limits, set from bzip2's fuel alone, would have let a loop run for over a minute: fuel
   isn't time.
+- 0.17.0: WASM views that give a tree, and files read from anywhere ([[wasm-view-interface]]),
+  tried by a zip written again as a program and compared with the built-in one at every byte
+  changed. The comparison led to a hole in the built-in one: a member of whole 256 KiB pieces,
+  with over 64 KiB of nothing after its last byte, never had its sum checked. I called it a
+  bug before I had a file that showed it, and two tries passed before one did. The user saw
+  that a linked view is no link to other IPLD tools, and asked when UnixFSv2 should come
+  ([[linked-views-are-opaque-to-ipld]]).

@@ -19,9 +19,10 @@ What isn't done, under what it's part of.
   - [ ] A whole multihash for every file, not only those kept whole
   - [ ] `View {adl, target}` blocks, saying which lens to read another by
   - [ ] More WASM views: xz, zstd
-  - [ ] WASM views that give a directory, say what's read by another view first, or read from anywhere in a file rather than in order
+  - [ ] WASM views that say what's read by another view first, as `tar` reads gzip
   - [ ] Compiling WASM views, as another way to run them
-  - [ ] Lenses' code by CID (WASM)
+  - [ ] Lenses' code by CID (WASM): views of blocks rather than of a file's bytes, once there's a use for one
+  - [ ] UnixFSv2, or something like it: links in a directory that any IPLD tool can follow, where a linked view's are text in a symlink that only `hk` reads as links
 - [ ] Purging blocks immediately, across stores and permission tiers
 - [ ] Marking suspect blocks: ones whose links say sizes, or other things, that turn out wrong
 - [ ] Perkeep-style claims
@@ -99,6 +100,7 @@ Each with how it's checked, where that's a test.
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
 - [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] WASM views that give files and directories, and files read from anywhere: tried by a zip as one (unit tests `a_zip_is_the_same_by_a_program_as_by_hk`, whole, cut short and with each byte changed, and `what_a_program_gives_is_what_it_said`; four archives compared with `unzip`'s through a mount)
 - [x] Views that are WASM programs, interpreted: `bz2`, from the soup's `views/` by name, and linked by CID (unit tests in `view::wasm`, of programs that misbehave too, `a_program_in_views_is_a_view_by_its_name`, what it gives compared with `bunzip2` through a mount, mesh `edits`)
 - [x] Views inside files without a mount: `hk cat`, `hk get`, `hk fs ls` and `hk fs stat` of `photos.zip@zip/2019` (unit test `a_path_through_a_view_is_read_with_no_mount`, what `hk get` writes out compared with what `tar` and `unzip` do, mesh `edits`)
 - [x] Views of tars, gzipped or not, and of gzip: `src.tgz@tar/`, `log.gz@gzip`, read from points kept on the way (mount test `a_tar_is_opened_through_gzip_and_gzip_is_a_file`, unit tests in `view::tar` and `view::gzip`, four formats of `tar` compared with what it unpacks, mesh `edits`)

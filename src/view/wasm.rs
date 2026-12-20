@@ -10,25 +10,32 @@
 //! This is all that knows there's an engine, `wasmi`, which interprets. One
 //! that compiles would be another way to `run` here.
 //!
-//! The interface, all of it so far being for views that give one file:
+//! The interface, which the wiki's "Views" page says more of:
 //!
 //! - A custom section, `hk-view`, says what it is, as TOML (see `About`).
 //! - `hk.size()` is how long the file is, `hk.read(at, into, len)` puts
 //!   some of it in memory, and `hk.fail(text, len)` ends it, saying why.
-//! - It exports `memory`, `open()`, 1 if the file's one it reads or else 0,
-//!   and `next()`, the next piece of what it gives, where in the high 32
-//!   bits and how long in the low, none empty but the one after the last.
+//! - It exports `memory`, and `open()`, called first whenever it's started:
+//!   0 if the file's none it reads, or else how what it gives is read.
+//! - A file read in order is had by `next()`, its next piece, and one read
+//!   from anywhere by `length()` and `give(at, len)`. Each piece is where it
+//!   is in memory, in the high 32 bits, and how long, in the low.
+//! - One that gives a tree has `list()`, the next of its entries (see
+//!   `entry`), each with a number by which `pick(id)` says which file's to
+//!   be read. What's made of the list, and of its names, is `Tree`'s to say.
 
 use std::fmt;
 use std::io;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use wasmi::{Caller, Config, EnforcedLimits, Engine, Error, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, TypedResumableCall, Val, WasmResults};
+use wasmi::{Caller, Config, EnforcedLimits, Engine, Error, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, TypedResumableCall, Val, WasmParams, WasmResults};
 
 use super::pieces::{InOrder, PIECE, Reading};
-use super::{Bytes, invalid};
+use super::tree::{self, Member, Tree, path};
+use super::{Bytes, Fields, Opened, Way, invalid};
 use crate::dag::len64;
 use crate::model::Link;
+use crate::unixfs::Meta;
 
 /// The section saying what it is.
 const SECTION: &str = "hk-view";
@@ -44,13 +51,15 @@ const BEGINS_MOST: usize = 64 << 10;
 const MEMORY_MOST: usize = 128 << 20;
 
 /// How much one may run, in wasmi's fuel: to say whether it reads a file,
-/// before it's read any of it, and for each byte it reads. A loop of
+/// to list what's in it or begin a file, and for each byte it reads; and
+/// for each read of a file that's read from anywhere. A loop of
 /// nothing gets through some 3 billion a second (on ender), so that's a
-/// tenth of a second, and 23 seconds. Unpacking bzip2 takes some 10,000 a
+/// tenth of a second, 23 seconds, and 1.4 a read. Unpacking bzip2 takes some 10,000 a
 /// byte, or 17 a byte of zeros it gives, which are packed in nearly none.
 const FUEL_TO_OPEN: u64 = 1 << 28;
 const FUEL_AT_FIRST: u64 = 64 << 30;
 const FUEL_A_BYTE: u64 = 64 << 10;
+const FUEL_A_READ: u64 = 4 << 30;
 
 /// The longest reason one may give for failing.
 const REASON_MOST: usize = 200;
@@ -66,8 +75,7 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
 struct About {
     /// Which interface it's made to.
     interface: u64,
-    /// What it gives: only `file`, so far.
-    gives: String,
+    gives: Gives,
     /// Whether all there is of it between calls is its memory, so it can be
     /// gone back to by putting that back.
     #[serde(default)]
@@ -75,6 +83,18 @@ struct About {
     /// What files it reads have in them, any of these.
     #[serde(default)]
     begins: Vec<Begins>,
+}
+
+/// What a program gives. Any other is for a newer `hk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Gives {
+    /// One file.
+    File,
+    /// Files and directories.
+    Tree,
+    #[serde(other)]
+    Newer,
 }
 
 #[derive(serde::Deserialize)]
@@ -89,6 +109,7 @@ pub struct Program {
     /// Its CID, as text.
     name: String,
     module: Module,
+    gives: Gives,
     resumes: bool,
     begins: Vec<(usize, Vec<u8>)>,
 }
@@ -129,14 +150,14 @@ impl Program {
             .data().to_vec();
         let about = std::str::from_utf8(&about).ok().filter(|about| about.len() <= SECTION_MOST).ok_or_else(|| cant("its `hk-view` section isn't text, or is too long"))?;
         let about: About = toml::from_str(about).map_err(|e| cant(&e.to_string()))?;
-        if about.interface != 1 || about.gives != "file" {
+        if about.interface != 1 || about.gives == Gives::Newer {
             return Err(cant("it's made for a newer hk"));
         }
         let begins = about.begins.into_iter().map(|begins| {
             let bytes = multibase::Base::Base16Lower.decode(begins.hex.to_ascii_lowercase()).ok()?;
             (!bytes.is_empty() && begins.at.saturating_add(bytes.len()) <= BEGINS_MOST).then_some((begins.at, bytes))
         }).collect::<Option<_>>().ok_or_else(|| cant("what it begins with is no hex, or too far in"))?;
-        Ok(Self { cid, name, module, resumes: about.resumes, begins })
+        Ok(Self { cid, name, module, gives: about.gives, resumes: about.resumes, begins })
     }
 
     /// Its CID, as text: what it's known by in links and keys.
@@ -147,15 +168,95 @@ impl Program {
     /// What files it reads have in them, any of these, and where.
     pub fn begins(&self) -> &[(usize, Vec<u8>)] { &self.begins }
 
-    /// Whether some bytes are what it reads.
-    pub fn open(&self, src: &dyn Bytes) -> io::Result<bool> {
+    /// Whether it gives one file, rather than a tree of them.
+    pub fn is_file(&self) -> bool { self.gives == Gives::File }
+
+    /// What it finds in some bytes, or none if they aren't what it reads.
+    pub fn open(self: &Arc<Self>, src: &dyn Bytes) -> io::Result<Option<Opened>> {
         let mut running = Running::new(self, FUEL_TO_OPEN)?;
-        let open = running.export::<u32>(self, "open")?;
-        Ok(running.run(self, src, open)? != 0)
+        let Some(way) = running.open(self, src)? else {
+            return Ok(None);
+        };
+        Ok(Some(if self.is_file() { Opened::File(Meta::default(), way) } else { Opened::Tree(self.listed(running, src)?) }))
+    }
+
+    /// All it lists, as a tree.
+    fn listed(self: &Arc<Self>, mut running: Running, src: &dyn Bytes) -> io::Result<Tree> {
+        let list = running.export::<(), u64>(self, "list")?;
+        running.fuelled(self, FUEL_AT_FIRST)?;
+        let mut tree = Tree::default();
+        loop {
+            let given = running.run(self, src, list, ())?;
+            let mut entries = Fields(running.at(self, given)?);
+            if entries.0.is_empty() {
+                return Ok(tree);
+            }
+            while !entries.0.is_empty() {
+                let (name, member) = self.entry(&mut entries).ok_or_else(|| invalid(format!("view {} lists what can't be read", self.name)))?;
+                if let Some(path) = path(name) {
+                    tree.put(&path, member)?;
+                }
+            }
+        }
+    }
+
+    /// One entry of a list, its numbers little-endian: what it is (`f`, `d`
+    /// or `l`, a symlink, whose target is its contents), how it's read, its
+    /// mode (or 0xffff), its mtime's nanoseconds (or 0xffffffff, for none)
+    /// and seconds, its size, its number, and how long its path is, then
+    /// that.
+    fn entry<'a>(self: &Arc<Self>, fields: &mut Fields<'a>) -> Option<(&'a [u8], Member)> {
+        let [what, way] = fields.array()?;
+        let (mode, nanos) = (fields.u16()?, fields.u32()?);
+        let (seconds, size, id) = (fields.u64()?.cast_signed(), fields.u64()?, fields.u64()?);
+        let name = fields.u32()?;
+        let name = fields.take(usize::try_from(name).ok()?)?;
+        let dir = what == b'd';
+        if !dir && !matches!(what, b'f' | b'l') {
+            return None;
+        }
+        let way = if dir { Way::InOrder } else { way_of(way.into())? };
+        let meta = Meta {
+            mode: (mode != u16::MAX && !dir).then_some(u32::from(mode & 0o777)),
+            mtime: (nanos < 1_000_000_000).then_some((seconds, nanos)),
+        };
+        let kept = tree::Kept::Ran(Asked { program: Arc::clone(self), way, member: Some((id, size)) });
+        Some((name, Member { size: if dir { 0 } else { size }, meta, symlink: what == b'l', dir, kept }))
     }
 
     fn wrong(&self, e: &Error) -> io::Error {
         invalid(format!("view {}: {e}", self.name))
+    }
+}
+
+/// How a program says what it gives is read.
+const fn way_of(said: u32) -> Option<Way> {
+    match said {
+        1 => Some(Way::InOrder),
+        2 => Some(Way::Anywhere),
+        _ => None,
+    }
+}
+
+/// A file of those a program gives.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    program: Arc<Program>,
+    way: Way,
+    /// Of a tree, its number there, and its size.
+    member: Option<(u64, u64)>,
+}
+
+impl Asked {
+    /// The one file it gives.
+    pub fn file(program: &Arc<Program>, way: Way) -> Self { Self { program: Arc::clone(program), way, member: None } }
+
+    /// That it isn't as long as it's said to be, if it isn't.
+    fn check(&self, made: u64, ended: bool) -> io::Result<()> {
+        match self.member {
+            Some((_, size)) if made > size || ended && made < size => Err(invalid(format!("view {} gives a file of another size than it lists", self.program.name))),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -164,9 +265,8 @@ pub struct Running {
     store: Store<StoreLimits>,
     instance: Instance,
     memory: Memory,
-    next: TypedFunc<(), u64>,
     resumes: bool,
-    /// How far into the file it's read.
+    /// How far into the file it's read, since it was last let run on.
     read: u64,
     /// What it's given that's yet to be made a piece of.
     given: Vec<u8>,
@@ -191,18 +291,57 @@ impl Running {
         store.set_fuel(fuel).map_err(|e| wrong(&e))?;
         let instance = linker().and_then(|linker| linker.instantiate_and_start(&mut store, &program.module)).map_err(|e| wrong(&e))?;
         let memory = instance.get_memory(&store, "memory").ok_or_else(|| invalid(format!("view {} has no memory", program.name)))?;
-        let next = instance.get_typed_func(&store, "next").map_err(|e| wrong(&e))?;
-        Ok(Self { store, instance, memory, next, resumes: program.resumes, read: 0, given: Vec::new(), made: 0 })
+        Ok(Self { store, instance, memory, resumes: program.resumes, read: 0, given: Vec::new(), made: 0 })
     }
 
-    fn export<R: WasmResults>(&self, program: &Program, name: &str) -> io::Result<TypedFunc<(), R>> {
+    fn export<P: WasmParams, R: WasmResults>(&self, program: &Program, name: &str) -> io::Result<TypedFunc<P, R>> {
         self.instance.get_typed_func(&self.store, name).map_err(|e| program.wrong(&e))
     }
 
+    /// Let it run for this long, and for what it reads from now, read
+    /// before or not.
+    fn fuelled(&mut self, program: &Program, fuel: u64) -> io::Result<()> {
+        self.read = 0;
+        self.store.set_fuel(fuel).map_err(|e| program.wrong(&e))
+    }
+
+    /// Whether the file's one it reads, and how what it gives is read.
+    fn open(&mut self, program: &Program, src: &dyn Bytes) -> io::Result<Option<Way>> {
+        let open = self.export::<(), u32>(program, "open")?;
+        match self.run(program, src, open, ())? {
+            0 => Ok(None),
+            said => way_of(said).map(Some).ok_or_else(|| invalid(format!("view {} says what it reads in no way known", program.name))),
+        }
+    }
+
+    /// One that's ready to give a file.
+    fn ready(of: &Asked, src: &dyn Bytes) -> io::Result<Self> {
+        let program = &of.program;
+        let mut running = Self::new(program, FUEL_TO_OPEN)?;
+        running.open(program, src)?.ok_or_else(|| invalid(format!("not something {} can open", program.name)))?;
+        if let Some((id, _)) = of.member {
+            let pick = running.export::<u64, ()>(program, "pick")?;
+            running.fuelled(program, FUEL_A_READ)?;
+            running.run(program, src, pick, id)?;
+        }
+        running.fuelled(program, FUEL_AT_FIRST)?;
+        Ok(running)
+    }
+
+    /// A piece of its memory it says is something, by where and how long.
+    fn at(&self, program: &Program, given: u64) -> io::Result<&[u8]> {
+        let (at, len) = (usize::try_from(given >> 32).unwrap_or(usize::MAX), usize::try_from(given & u64::from(u32::MAX)).unwrap_or(usize::MAX));
+        if len == 0 {
+            return Ok(&[]);
+        }
+        self.memory.data(&self.store).get(at..).and_then(|from| from.get(..len))
+            .ok_or_else(|| invalid(format!("view {} gives memory it hasn't got", program.name)))
+    }
+
     /// Call a function of it, reading what it stops for.
-    fn run<R: WasmResults>(&mut self, program: &Program, src: &dyn Bytes, func: TypedFunc<(), R>) -> io::Result<R> {
+    fn run<P: WasmParams, R: WasmResults>(&mut self, program: &Program, src: &dyn Bytes, func: TypedFunc<P, R>, with: P) -> io::Result<R> {
         let wrong = |e: &Error| program.wrong(e);
-        let mut call = func.call_resumable(&mut self.store, ()).map_err(|e| wrong(&e))?;
+        let mut call = func.call_resumable(&mut self.store, with).map_err(|e| wrong(&e))?;
         loop {
             let stopped = match call {
                 TypedResumableCall::Finished(result) => return Ok(result),
@@ -259,29 +398,30 @@ fn linker() -> Result<Linker<StoreLimits>, Error> {
 }
 
 impl InOrder for Running {
-    type Of = Arc<Program>;
+    type Of = Asked;
     type Kept = Kept;
 
-    fn start(program: &Arc<Program>) -> io::Result<Self> { Self::new(program, FUEL_AT_FIRST) }
+    fn start(src: &dyn Bytes, of: &Asked) -> io::Result<Self> { Self::ready(of, src) }
 
     fn made(&self) -> u64 { self.made }
 
-    fn piece(&mut self, src: &dyn Bytes, program: &Arc<Program>) -> io::Result<(Vec<u8>, bool)> {
+    fn piece(&mut self, src: &dyn Bytes, of: &Asked) -> io::Result<(Vec<u8>, bool)> {
+        let program = &of.program;
+        let next = self.export::<(), u64>(program, "next")?;
         let mut ended = false;
         while self.given.len() < PIECE {
-            let given = self.run(program, src, self.next)?;
-            let (at, len) = (usize::try_from(given >> 32).unwrap_or(usize::MAX), usize::try_from(given & u64::from(u32::MAX)).unwrap_or(usize::MAX));
-            if len == 0 {
+            let given = self.run(program, src, next, ())?;
+            let piece = self.at(program, given)?.to_vec();
+            if piece.is_empty() {
                 ended = true;
                 break;
             }
-            let piece = self.memory.data(&self.store).get(at..).and_then(|from| from.get(..len))
-                .ok_or_else(|| invalid(format!("view {} gives memory it hasn't got", program.name)))?;
-            self.given.extend_from_slice(piece);
+            self.given.extend_from_slice(&piece);
         }
         let rest = self.given.split_off(self.given.len().min(PIECE));
         let piece = std::mem::replace(&mut self.given, rest);
         self.made = self.made.saturating_add(len64(&piece));
+        of.check(self.made, ended)?;
         Ok((piece, ended))
     }
 
@@ -295,7 +435,8 @@ impl InOrder for Running {
         })
     }
 
-    fn go_on(kept: &Kept, program: &Arc<Program>) -> io::Result<Self> {
+    fn go_on(kept: &Kept, of: &Asked) -> io::Result<Self> {
+        let program = &of.program;
         let mut running = Self::new(program, kept.fuel)?;
         let wrong = |why: &dyn fmt::Display| invalid(format!("view {}: {why}", program.name));
         let more = kept.memory.len().saturating_sub(running.memory.data_size(&running.store)).div_ceil(64 << 10);
@@ -307,18 +448,81 @@ impl InOrder for Running {
     fn held(&self) -> usize { self.memory.data_size(&self.store).saturating_add(self.given.len()) }
 }
 
+/// A program kept ready to give any part of a file, unless the last read
+/// stopped part way, as at a block that isn't here.
+#[derive(Default)]
+pub struct Anywhere(Mutex<Option<Running>>);
+
+impl Anywhere {
+    /// Call it, started if it isn't, and let it run for a read.
+    fn with<T>(&self, src: &dyn Bytes, of: &Asked, what: impl FnOnce(&mut Running) -> io::Result<T>) -> io::Result<T> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = match kept.take() {
+            Some(running) => running,
+            None => Running::ready(of, src)?,
+        };
+        running.fuelled(&of.program, FUEL_A_READ)?;
+        let given = what(&mut running)?;
+        *kept = Some(running);
+        drop(kept);
+        Ok(given)
+    }
+
+    fn length(&self, src: &dyn Bytes, of: &Asked) -> io::Result<u64> {
+        self.with(src, of, |running| {
+            let length = running.export(&of.program, "length")?;
+            running.run(&of.program, src, length, ())
+        })
+    }
+
+    /// This many bytes from `offset`, which it has.
+    fn read(&self, src: &dyn Bytes, of: &Asked, offset: u64, size: usize) -> io::Result<Vec<u8>> {
+        self.with(src, of, |running| {
+            let give = running.export::<(u64, u32), u64>(&of.program, "give")?;
+            let mut out = Vec::new();
+            while out.len() < size {
+                let left = size.saturating_sub(out.len());
+                let given = running.run(&of.program, src, give, (offset.saturating_add(len64(&out)), u32::try_from(left).unwrap_or(u32::MAX)))?;
+                let part = running.at(&of.program, given)?;
+                if part.is_empty() || part.len() > left {
+                    return Err(invalid(format!("view {} gives {} bytes where it has {left}", of.program.name, part.len())));
+                }
+                out.extend_from_slice(part);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn held(&self) -> usize {
+        self.0.try_lock().map_or(0, |kept| kept.as_ref().map_or(0, InOrder::held))
+    }
+}
+
 /// What a program gives of some bytes.
 pub struct Contents<'a> {
     pub src: Box<dyn Bytes + 'a>,
-    pub program: Arc<Program>,
+    pub of: Asked,
     pub reading: Arc<Reading>,
 }
 
 impl Bytes for Contents<'_> {
-    fn size(&self) -> io::Result<u64> { self.reading.ran.size(&*self.src, &self.program) }
+    fn size(&self) -> io::Result<u64> {
+        match (self.of.member, self.of.way) {
+            (Some((_, size)), _) => Ok(size),
+            (None, Way::InOrder) => self.reading.ran.size(&*self.src, &self.of),
+            (None, Way::Anywhere) => self.reading.anywhere.length(&*self.src, &self.of),
+        }
+    }
 
     fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> {
-        self.reading.ran.read_at(&*self.src, &self.program, offset, size)
+        if self.of.way == Way::InOrder {
+            return match self.of.member {
+                None => self.reading.ran.read_at(&*self.src, &self.of, offset, size),
+                Some((_, long)) => self.reading.ran.read_of(&*self.src, &self.of, (offset, size), long),
+            };
+        }
+        let left = usize::try_from(self.size()?.saturating_sub(offset)).unwrap_or(usize::MAX).min(size);
+        if left == 0 { Ok(Vec::new()) } else { self.reading.anywhere.read(&*self.src, &self.of, offset, left) }
     }
 }
 

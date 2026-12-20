@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::inflate::Wrap;
 use super::pieces::Reading;
 use super::tree::{Kept, Member, Tree, path};
-use super::{Bytes, exactly, invalid};
+use super::{Bytes, Fields, exactly, invalid};
 use crate::unixfs::Meta;
 
 /// The signatures a zip begins with: of a member, or of the end of one
@@ -76,25 +76,6 @@ fn listed(list: &[u8], before: u64) -> io::Result<Tree> {
         }
     }
     Ok(tree)
-}
-
-/// Little-endian fields, taken one after another.
-struct Fields<'a>(&'a [u8]);
-
-impl<'a> Fields<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(len)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
-
-    fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
-    fn u32(&mut self) -> Option<u32> { self.array().map(u32::from_le_bytes) }
-    fn u64(&mut self) -> Option<u64> { self.array().map(u64::from_le_bytes) }
 }
 
 /// Where the last record begins in a zip's last bytes: the last place its
@@ -265,8 +246,7 @@ impl Bytes for Contents<'_> {
             0 => exactly(&*self.src, self.start()?.saturating_add(offset), left),
             8 => {
                 let wrap = Wrap::Raw { start: self.start()?, packed: self.at.len, size: self.size, crc: self.at.crc };
-                let read = self.reading.inflated.read_at(&*self.src, &wrap, offset, left)?;
-                if read.len() == left { Ok(read) } else { Err(invalid("a zip's member shorter than it says".to_owned())) }
+                self.reading.inflated.read_of(&*self.src, &wrap, (offset, size), self.size)
             },
             method => unsupported(format!("a zip's member packed by method {method}, which can't be read yet")),
         }

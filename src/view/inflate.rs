@@ -81,7 +81,7 @@ impl InOrder for Point {
     type Of = Wrap;
     type Kept = Self;
 
-    fn start(wrap: &Wrap) -> io::Result<Self> { Ok(Self::begin(wrap)) }
+    fn start(_: &dyn Bytes, wrap: &Wrap) -> io::Result<Self> { Ok(Self::begin(wrap)) }
 
     fn made(&self) -> u64 { self.made }
 

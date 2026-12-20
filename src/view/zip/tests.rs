@@ -16,7 +16,7 @@ fn deflated(data: &[u8]) -> Vec<u8> {
 
 /// A zip as Unix's `zip` writes one, with 2021-03-04 05:06:08 as each
 /// member's DOS time; with the longer records of one over 4 GiB if `long`.
-fn zipped(puts: &[Put], long: bool) -> Vec<u8> {
+pub fn zipped(puts: &[Put], long: bool) -> Vec<u8> {
     let (mut out, mut list) = (Vec::new(), Vec::new());
     let (time, date) = ((5u16 << 11) | (6 << 5) | 4, (41u16 << 9) | (3 << 5) | 4);
     for &(name, data, method, mode) in puts {
@@ -237,6 +237,28 @@ fn a_member_that_isn_t_what_it_says_is_an_error() {
     assert_eq!(said(|member| member.at.header = 3), Err(io::ErrorKind::InvalidData));
     assert_eq!(said(|member| member.at.encrypted = true), Err(io::ErrorKind::Unsupported));
     assert_eq!(said(|member| member.at.method = 93), Err(io::ErrorKind::Unsupported));
+}
+
+/// One that ends just where a piece of it does is checked all the same,
+/// though what's after its last byte is more than is taken at once.
+#[test]
+fn a_member_of_whole_pieces_is_checked() {
+    let data = noise(1 << 18);
+    let mut crc = flate2::Crc::new();
+    crc.update(&data);
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(&data).expect("deflate");
+    out.flush().expect("deflate");
+    // Empty blocks, then an empty last one
+    let packed = [out.get_ref().as_slice(), &b"\0\0\0\xff\xff".repeat(20_000), b"\x03\0"].concat();
+    let src = noted(zip(&[("a", &packed, 0, 0)]));
+    let read = |sum: u32| {
+        let mut contents = contents(&src, &open(&src), "a");
+        (contents.size, contents.at.method, contents.at.crc) = (crate::dag::len64(&data), 8, sum);
+        all(&contents)
+    };
+    assert_eq!(read(crc.sum()).expect("read"), data);
+    assert!(read(crc.sum() ^ 1).is_err());
 }
 
 /// A member's bytes are bytes like any other, so a zip in one is read the

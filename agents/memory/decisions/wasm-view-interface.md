@@ -1,6 +1,6 @@
 ---
 name: wasm-view-interface
-description: How WASM views are called (0.16.0) and what's planned for ones read from anywhere or giving a directory - 9P's verbs without its sessions; names from the soup's views/, after the built-in ones
+description: How WASM views are called (0.16.0, and trees and files read from anywhere since 0.17.0) - 9P's verbs without its sessions; names from the soup's views/, after the built-in ones
 metadata:
   type: project
 ---
@@ -10,9 +10,20 @@ that so you can start". Mine, told to them: 9P's verbs, not its sessions. Walkin
 reading at an offset and reading a directory fit a view that has an index. Fids, opens and
 tags follow a server that changes, and a view of fixed bytes has nothing to follow: hk holds
 the place. So there'd be two ways to give a file: `next`, for what's only made in order, which is
-built, and a read at an offset, which isn't. Writing would differ most: it makes new contents.
+built, and a read at an offset (`give`, built in 0.17.0). Writing would differ most: it makes
+new contents.
+
+Not as I'd told them: there's no walk. A program lists everything once, by path (`list`), and hk
+makes the `Tree`, since it has one already, with its guard against names that lead out. Each
+file has a number of the program's choosing, which `pick` takes in a program started anew, so
+one file's read without listing the rest. What's too big to list at once would need walking.
+
+`tests/views/zip` is only to try this by, with the user's yes ("using zip as a test case
+sounds like a good idea"); hk's own zip stays built in, and is 4 to 6 times faster.
 
 **What a change could break:**
+- What it reads counts towards how long it may run only past the furthest it's read, and that
+  starts again after `open` and `pick`: a zip reads its end first, and would starve otherwise.
 - `hk.read` stops the program and is answered out here (`call_resumable`), so nothing of the
   catalog's is lent to it. An engine that compiles needs the same shape: with wasmtime, its
   async calls.

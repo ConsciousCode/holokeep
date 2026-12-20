@@ -197,8 +197,8 @@ impl Viewed {
             };
             let within = so_far.within(inside.clone(), path.clone());
             bytes = match &*opened {
-                Opened::File(_) if path.is_empty() => inside.contents(bytes, self.reading(within.key())),
-                Opened::File(_) => return Ok(None),
+                Opened::File(_, way) if path.is_empty() => inside.contents(bytes, *way, self.reading(within.key())),
+                Opened::File(..) => return Ok(None),
                 Opened::Tree(tree) => match tree.at(path) {
                     Some(Found::File(member)) => member.open(bytes, self.reading(within.key())),
                     _ => return Ok(None),
@@ -248,7 +248,7 @@ impl Viewed {
     fn keep_opened(&self, source: &Source, inside: &Inside, opened: &Arc<Opened>) {
         let names = |opened: &Opened| match opened {
             Opened::Tree(tree) => tree.names(),
-            Opened::File(_) => 1,
+            Opened::File(..) => 1,
         };
         let mut kept = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
         if kept.values().map(|opened| names(opened)).sum::<usize>().saturating_add(names(opened)) > NAMES_KEPT {
@@ -280,8 +280,8 @@ impl Viewed {
         let opened = self.opened(src, source, inside)?.ok_or_else(|| cant(inside))?;
         let tree = match &*opened {
             Opened::Tree(tree) => tree,
-            Opened::File(_) if !path.is_empty() => return Err(io::ErrorKind::NotADirectory.into()),
-            Opened::File(meta) => {
+            Opened::File(..) if !path.is_empty() => return Err(io::ErrorKind::NotADirectory.into()),
+            Opened::File(meta, _) => {
                 let bytes = self.bytes(src, &source.within(inside.clone(), Vec::new()))?.ok_or_else(|| cant(inside))?;
                 return Ok(Kind::File(bytes.size()?, *meta));
             },

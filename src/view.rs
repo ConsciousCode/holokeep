@@ -238,8 +238,17 @@ pub enum Inside {
 pub enum Opened {
     /// Files and directories.
     Tree(Tree),
-    /// One file, and what's said of it.
-    File(Meta),
+    /// One file, what's said of it, and how it's read.
+    File(Meta, Way),
+}
+
+/// How a file in a view can be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Only from its start on, so what's read is kept to go back by.
+    InOrder,
+    /// From anywhere in it.
+    Anywhere,
 }
 
 impl Inside {
@@ -262,7 +271,13 @@ impl Inside {
     }
 
     /// Whether what it finds is one file, rather than a directory of them.
-    pub const fn is_file(&self) -> bool { matches!(self, Self::Gzip | Self::Wasm(_)) }
+    pub fn is_file(&self) -> bool {
+        match self {
+            Self::Zip | Self::Tar => false,
+            Self::Gzip => true,
+            Self::Wasm(program) => program.is_file(),
+        }
+    }
 
     /// The view some bytes are gone through before this one: gzip, for a
     /// tar that's gzipped, as nearly all are, and as `tar` itself does.
@@ -275,8 +290,8 @@ impl Inside {
         Ok(match self {
             Self::Zip => zip::open(src)?.map(Opened::Tree),
             Self::Tar => tar::open(src)?.map(Opened::Tree),
-            Self::Gzip => gzip::open(src)?.map(Opened::File),
-            Self::Wasm(program) => program.open(src)?.then(|| Opened::File(Meta::default())),
+            Self::Gzip => gzip::open(src)?.map(|meta| Opened::File(meta, Way::InOrder)),
+            Self::Wasm(program) => program.open(src)?,
         })
     }
 
@@ -300,10 +315,10 @@ impl Inside {
         }
     }
 
-    /// What's in some bytes it's opened, if that's one file.
-    pub fn contents<'a>(&self, src: Box<dyn Bytes + 'a>, reading: Arc<Reading>) -> Box<dyn Bytes + 'a> {
+    /// What's in some bytes it's opened, if that's one file, read this way.
+    pub fn contents<'a>(&self, src: Box<dyn Bytes + 'a>, way: Way, reading: Arc<Reading>) -> Box<dyn Bytes + 'a> {
         match self {
-            Self::Wasm(program) => Box::new(wasm::Contents { src, program: Arc::clone(program), reading }),
+            Self::Wasm(program) => Box::new(wasm::Contents { src, of: wasm::Asked::file(program, way), reading }),
             _ => Box::new(gunzipped(src, reading)),
         }
     }
@@ -345,6 +360,25 @@ pub fn gunzipped<'a>(src: Box<dyn Bytes + 'a>, reading: Arc<Reading>) -> impl By
 fn exactly(src: &dyn Bytes, offset: u64, len: usize) -> io::Result<Vec<u8>> {
     let read = src.read_at(offset, len)?;
     if read.len() == len { Ok(read) } else { Err(invalid("an archive cut short".to_owned())) }
+}
+
+/// Little-endian fields, taken one after another.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(len)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
+    fn u32(&mut self) -> Option<u32> { self.array().map(u32::from_le_bytes) }
+    fn u64(&mut self) -> Option<u64> { self.array().map(u64::from_le_bytes) }
 }
 
 /// What a symlink that's a view of something is of, and the view's name:

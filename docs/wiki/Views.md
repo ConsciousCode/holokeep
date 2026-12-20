@@ -166,6 +166,8 @@ hk view bz2 server.log.bz2 server.log   # linked by the program's CID
   error, and never a shorter file.
 - The same limit can refuse a file that's honest but packed thousands of times smaller
   than it is: many gigabytes of zeros, say.
+- Listing a tree may run as long again, and each read of a file that's read from anywhere
+  some 1.5 seconds.
 - It's interpreted, so it's some 5 to 8 times slower than the same code built in. `bz2`
   gives about 12 MB a second.
 
@@ -175,13 +177,15 @@ as were run together, and checks each one's sums.
 ### Writing a view
 
 `views/bz2/` in holokeep's repo is one to start from, and `scripts/build-views.sh` builds
-each. So far a view can only give one file, made in order.
+each. `tests/views/zip/` is one that gives a directory, which tests compare with the zip
+view that's built in. A view gives one file, or a tree of files and directories (since
+0.17.0), and each file is either made in order or read from anywhere.
 
 A custom section called `hk-view` says what it is, read without running any of it:
 
 ```toml
 interface = 1
-gives = "file"
+gives = "file"                          # or "tree"
 resumes = true                          # see below; false if not said
 begins = [{ at = 0, hex = "425a68" }]   # what `name@/` suggests it by
 ```
@@ -198,8 +202,35 @@ It exports `memory` and these:
 
 | Function | What it says |
 |---|---|
-| `open() -> i32` | 1 if the file's one it reads, or 0 |
-| `next() -> i64` | the next piece of what's in it: where it is in memory in the high 32 bits, and how long in the low. A length of 0 is the end |
+| `open() -> i32` | 0 if the file's none it reads. Else how the one file it gives is read: 1 in order, 2 from anywhere. For a tree, either |
+| `next() -> i64` | for a file made in order, its next piece. A length of 0 is the end |
+| `length() -> i64` | for one file read from anywhere, how long it is |
+| `give(at: i64, len: i32) -> i64` | for a file read from anywhere, bytes of it from `at`: up to `len`, and at least one. It's asked again for the rest, and never for what's past the end |
+| `list() -> i64` | for a tree, the next of its entries, one or more. A length of 0 is the end |
+| `pick(id: i64)` | for a tree, which of its files `next` or `give` is to give |
+
+A piece of memory is said as one number: where it is in the high 32 bits, and how long in
+the low. `open` is called first whenever a program's started, and `pick` right after it,
+before any of a file in a tree is read. A program may be started anew for each file, so
+`pick` can't count on `list` having run.
+
+Each entry of a list is these, one after another, with numbers little-endian:
+
+| Bytes | What they say |
+|---|---|
+| 1 | `f` a file, `d` a directory, `l` a symlink, whose contents are its target |
+| 1 | how it's read: 1 in order, 2 from anywhere (ignored for a directory) |
+| 2 | its permissions, or 0xffff for none said |
+| 4 | its mtime's nanoseconds, or 0xffffffff for no mtime |
+| 8 | its mtime in seconds since 1970 |
+| 8 | its size, which what's given must come to |
+| 8 | its number, for `pick`: whatever finds it again, such as where it is in the file |
+| 4 | how long its path is |
+| | its path, `/` between names |
+
+Entries come in any order, and a directory needs none of its own. `hk` makes the tree of
+them, as it does for the views built in: names that would lead out of it are left out, and
+of two at one path it's the later.
 
 `resumes` says that between calls all there is of it is its memory. Then hk keeps copies
 of that memory along the way, and puts one back to read from earlier, rather than run it
