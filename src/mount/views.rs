@@ -35,6 +35,10 @@ impl Soup {
         let inode = match inside {
             None => Inode::Views(source, via),
             Some(inside) => {
+                let source = {
+                    let catalog = self.catalog()?;
+                    self.viewed.unpacked(&Cached(&catalog), source, &inside, || crate::fs::views(&catalog)).map_err(|e| errno(&e))?
+                };
                 self.viewed.opened(&Cached(&*self.catalog()?), &source, &inside).map_err(|e| errno(&e))?.ok_or(Errno::ENOENT)?;
                 Inode::View(source, inside, Vec::new(), via)
             },
@@ -49,7 +53,7 @@ impl Soup {
     /// opened till something's looked up in it.
     pub(super) fn view_linked(&self, catalog: &Catalog, dir: u64, target: &[u8], via: Via) -> Result<Option<Inode>, Errno> {
         // One whose program can't be had or run is shown as a symlink
-        let Some((of, inside)) = crate::view::linked(target).and_then(|(of, view)| Some((of, crate::fs::view_named(catalog, view).ok()??))) else {
+        let Some((of, views)) = crate::fs::views_linked(catalog, target).ok().flatten() else {
             return Ok(None);
         };
         let block = if crate::claim::is_anchor(&of) {
@@ -63,7 +67,7 @@ impl Soup {
         if !self.reachable(catalog, &block)? {
             return Ok(None);
         }
-        Ok(Some(Inode::View(Source::new(block), inside, Vec::new(), via)))
+        Ok(Source::new(block).through(views).map(|(source, inside)| Inode::View(source, inside, Vec::new(), via)))
     }
 
     /// The file a name in a directory is, if it's a block yet or is in a
@@ -116,7 +120,7 @@ impl Soup {
                 }).collect())
             },
             Inode::Views(source, Some((_, named))) => {
-                let suggested = self.viewed.suggested(&src, &source, crate::fs::views(&catalog)).map_err(|e| errno(&e))?;
+                let suggested = self.viewed.suggested(&src, &source, &crate::fs::views(&catalog)).map_err(|e| errno(&e))?;
                 let mut inodes = self.inodes();
                 Ok(suggested.into_iter().map(|view| {
                     let view = view.as_bytes();

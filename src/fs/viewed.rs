@@ -183,10 +183,7 @@ fn linked(catalog: &Catalog, at: &Link) -> Result<Option<Place>> {
     let Kind::Symlink(target) = export::stat(catalog, at)? else {
         return Ok(None);
     };
-    let Some((of, view)) = crate::view::linked(&target) else {
-        return Ok(None);
-    };
-    let Some(inside) = view_named(catalog, view)? else {
+    let Some((of, inside)) = views_linked(catalog, &target)? else {
         return Ok(None);
     };
     let block = if crate::claim::is_anchor(&of) {
@@ -195,14 +192,28 @@ fn linked(catalog: &Catalog, at: &Link) -> Result<Option<Place>> {
         of
     };
     readable(catalog, &block)?;
-    Ok(Some(Place { source: Source::new(block), inside, path: Vec::new() }))
+    let (source, inside) = Source::new(block).through(inside).ok_or_else(too_deep)?;
+    Ok(Some(Place { source, inside, path: Vec::new() }))
 }
 
+/// What a symlink's target that's a view of something is of, and the views
+/// it's seen through, if they're all known here.
+pub fn views_linked(catalog: &Catalog, target: &[u8]) -> Result<Option<(Link, Vec<Inside>)>> {
+    let Some((of, named)) = crate::view::linked(target) else {
+        return Ok(None);
+    };
+    let views = named.into_iter().map(|view| view_named(catalog, view)).collect::<Result<Option<Vec<_>>>>()?;
+    Ok(views.map(|views| (of, views)))
+}
+
+fn too_deep() -> crate::store::Error { user("too many views, one in another") }
+
 fn deeper(place: &Place) -> Result<Source> {
-    place.source.deeper(place.inside.clone(), place.path.clone()).ok_or_else(|| user("too many views, one in another"))
+    place.source.deeper(place.inside.clone(), place.path.clone()).ok_or_else(too_deep)
 }
 
 fn opened(catalog: &Catalog, kept: &Viewed, source: Source, inside: Inside, file: &[Vec<u8>]) -> Result<Place> {
+    let source = kept.unpacked(catalog, source, &inside, || views(catalog))?;
     if kept.opened(catalog, &source, &inside)?.is_none() {
         let name = file.last().map(|name| String::from_utf8_lossy(name)).unwrap_or_default();
         return Err(user(format!("{name}: not something {} can open", inside.name())));

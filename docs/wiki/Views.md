@@ -117,8 +117,10 @@ hk cat cid/<cid>@gzip                   # of any contents, by CID
 ### Tars
 
 - **A gzipped tar is opened as a tar**: `src.tar.gz@tar` is the same as
-  `src.tar.gz@gzip@tar`, as `tar xf` does it. One packed with bzip2 is `src.tar.bz2@bz2@tar`, with the
-  `bz2` program below, and so with `@xz@tar` and `@zstd@tar`.
+  `src.tar.gz@gzip@tar`, as `tar xf` does it. Since
+  0.18.0 one packed some other way goes through whichever of the soup's
+  [[#Programs: views in WASM|programs]] says it opens files that begin so: with `bz2`, `xz`
+  and `zstd` in `views/`, `src.tar.xz@tar` is the same as `src.tar.xz@xz@tar`.
 - A tar has no list of what's in it, so listing one reads every header in it. In a
   plain tar, what's between them is skipped. A gzipped one has to be inflated whole,
   and so fetched whole, the first time it's opened: about a second for each 250 MB that's
@@ -148,7 +150,7 @@ at the soup's top is a view by its name, on every machine the soup is on:
 ```sh
 cp views/*.wasm ~/soup/views/           # from holokeep's repo: bz2, xz and zstd
 less server.log.bz2@bz2
-ls src.tar.bz2@bz2@tar/                 # `tar` only goes through gzip by itself
+ls src.tar.bz2@tar/                     # `tar` goes through it by itself
 hk view bz2 server.log.bz2 server.log   # linked by the program's CID
 ```
 

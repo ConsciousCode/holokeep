@@ -71,6 +71,14 @@ impl Source {
         Self { block: self.block.clone(), steps }
     }
 
+    /// This gone through some views that each give one file, and the last of
+    /// them, which is yet to be, unless it's too many deep.
+    pub fn through(self, mut views: Vec<Inside>) -> Option<(Self, Inside)> {
+        let last = views.pop()?;
+        let source = views.into_iter().try_fold(self, |source, view| source.deeper(view, Vec::new()))?;
+        Some((source, last))
+    }
+
     /// It as bytes no other is.
     pub fn key(&self) -> Vec<u8> {
         let mut key = self.block.to_bytes();
@@ -222,6 +230,23 @@ impl Viewed {
         })
     }
 
+    /// A source as a view is to read it: a tar packed some way that isn't
+    /// built in, gone through which of these programs unpacks it. What's
+    /// built in goes through itself (see `Inside::first`).
+    pub fn unpacked<S: Fetch>(&self, src: &S, source: Source, inside: &Inside, programs: impl FnOnce() -> Vec<(String, Inside)>) -> io::Result<Source> {
+        if *inside != Inside::Tar || self.opened_kept(&source, inside).is_some() {
+            return Ok(source);
+        }
+        let Some(bytes) = self.bytes(src, &source)? else {
+            return Ok(source);
+        };
+        if inside.first(&*bytes)?.is_some() || inside.begun(&*bytes)? {
+            return Ok(source);
+        }
+        let programs = programs();
+        Ok(Inside::unpacks(programs.iter().map(|(_, program)| program), &*bytes)?.and_then(|program| source.deeper(program.clone(), Vec::new())).unwrap_or(source))
+    }
+
     /// What a view finds in a source, if it can read it.
     pub fn opened<S: Fetch>(&self, src: &S, source: &Source, inside: &Inside) -> io::Result<Option<Arc<Opened>>> {
         if let Some(opened) = self.opened_kept(source, inside) {
@@ -316,7 +341,7 @@ impl Viewed {
     }
 
     /// The names of the views suggested for a source, of these.
-    pub fn suggested<S: Fetch>(&self, src: &S, source: &Source, among: Vec<(String, Inside)>) -> io::Result<Vec<String>> {
+    pub fn suggested<S: Fetch>(&self, src: &S, source: &Source, among: &[(String, Inside)]) -> io::Result<Vec<String>> {
         self.bytes(src, source)?.map_or_else(|| Ok(Vec::new()), |bytes| Inside::suggested(among, &*bytes))
     }
 }

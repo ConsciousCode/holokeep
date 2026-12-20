@@ -294,9 +294,13 @@ view, as it shows a [[Anchors and Names#Mount points|mount point]] as its anchor
 |---|---|
 | `/cid/<cid>@zip` | those contents, always |
 | `/anchors/<anchor>@zip` | whatever the anchor is now |
+| `/cid/<cid>@<program's CID>@tar` | those contents, gone through a program and then `tar`, as `hk view tar src.tar.xz src` makes (since 0.18.0) |
 
 - The name of one built in is looked up by each machine's own `hk`. One that doesn't have that
   view shows a plain symlink, and still keeps and copies what it's of.
+- A link through more than one view is only a plain symlink to an `hk` before 0.18.0, which
+  doesn't keep or copy what it's of. So update every machine before deleting the file it was made
+  from.
 - `hk cat`, `hk get` and `hk fs ls` follow it too, if it's in the path they're given.
 - Anywhere else it's an ordinary symlink: `hk get` of the folder it's in writes it out as one, which
   leads nowhere, and Kubo doesn't know to fetch what it's of. A folder published as a

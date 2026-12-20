@@ -25,9 +25,10 @@ use crate::model::Link;
 use crate::store::overlay::Marks;
 use crate::store::{BlockIndex as _, Catalog, Error, Result};
 use crate::view::{Inside, Lens, Node};
+use crate::view::through::{Source, Viewed};
 
 mod viewed;
-pub use viewed::{InView, VIEWS, in_view, view_named, views};
+pub use viewed::{InView, VIEWS, in_view, view_named, views, views_linked};
 
 fn user(what: impl Into<String>) -> Error {
     Error::User(what.into())
@@ -141,7 +142,7 @@ pub fn view_at(catalog: &Catalog, cid: &Link) -> Result<Option<(Link, String)>> 
     let Kind::Symlink(target) = export::stat(catalog, cid)? else {
         return Ok(None);
     };
-    Ok(crate::view::linked(&target).map(|(of, view)| (of, String::from_utf8_lossy(view).into_owned())))
+    Ok(crate::view::linked(&target).map(|(of, views)| (of, String::from_utf8_lossy(&views.join(&b'@')).into_owned())))
 }
 
 /// What's at a path of the soup, which needn't be of an anchor: one
@@ -532,14 +533,15 @@ pub fn link_view(catalog: &mut Catalog, inside: &Inside, file: &Path, name: &Pat
         Some(anchor) => catalog.anchor_value(anchor)?.ok_or_else(|| user(format!("{}: nothing yet", file.display())))?,
         None => at,
     };
-    let bytes = match Lens::Unixfs.read(&*catalog, &block).map_err(|e| user(format!("{}: {e}", file.display())))? {
-        Node::Bytes(bytes) => bytes,
-        Node::Map(_) | Node::Value(_) => return Err(user(format!("{}: not a file", file.display()))),
-    };
-    if !inside.opens(&*bytes).map_err(|e| user(format!("{}: {e}", file.display())))? {
+    let said = |e: std::io::Error| user(format!("{}: {e}", file.display()));
+    if !matches!(Lens::Unixfs.read(&*catalog, &block).map_err(said)?, Node::Bytes(_)) {
+        return Err(user(format!("{}: not a file", file.display())));
+    }
+    let kept = Viewed::default();
+    let source = kept.unpacked(&*catalog, Source::new(block.clone()), inside, || views(catalog)).map_err(said)?;
+    if kept.opened(&*catalog, &source, inside).map_err(said)?.is_none() {
         return Err(user(format!("{}: not something {} can open", file.display(), inside.name())));
     }
-    drop(bytes);
 
     let (Some(parent), Some(entry)) = (name.parent(), name.file_name()) else {
         return Err(user(format!("{}: not a name to link it at", name.display())));
@@ -556,7 +558,7 @@ pub fn link_view(catalog: &mut Catalog, inside: &Inside, file: &Path, name: &Pat
         return Err(user(format!("{}: there already", name.display())));
     }
     let of = anchor.unwrap_or(block);
-    let link = crate::dag::symlink_node(crate::view::target(&of, inside).as_bytes(), catalog)?;
+    let link = crate::dag::symlink_node(crate::view::target(&of, source.steps().iter().map(|(view, _)| view).chain([inside])).as_bytes(), catalog)?;
     let marks = Marks::from([(rel.join(entry), Some((link.cid.into(), link.tsize)))]);
     edit(catalog, BTreeMap::from([(within.to_bytes(), (within, marks))]))?;
     Ok(of)

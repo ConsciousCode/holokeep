@@ -295,14 +295,6 @@ impl Inside {
         })
     }
 
-    /// Whether it can open some bytes, gone through another first or not.
-    pub fn opens(&self, src: &dyn Bytes) -> io::Result<bool> {
-        Ok(match self.first(src)? {
-            Some(_) => self.open(&gunzipped(Box::new(src), Arc::default()))?,
-            None => self.open(src)?,
-        }.is_some())
-    }
-
     /// What files it reads have in them, any of these, and where. It's only
     /// what it's suggested for: asked for by name, it tries whatever it's
     /// given.
@@ -330,21 +322,46 @@ impl Inside {
         Ok(self.begins().into_iter().any(|(at, begins)| start.get(at..).is_some_and(|start| start.starts_with(begins))))
     }
 
+    /// Which of some programs gives what's in some bytes, for a tar that's
+    /// packed some way that isn't built in.
+    fn unpacks<'a>(among: impl IntoIterator<Item = &'a Self>, src: &dyn Bytes) -> io::Result<Option<&'a Self>> {
+        for inside in among {
+            if matches!(inside, Self::Wasm(_)) && inside.is_file() && inside.begun(src)? {
+                return Ok(Some(inside));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether what's in some bytes, gone through another view, begins as
+    /// what it reads does. What can't be gone through doesn't.
+    fn begun_in(&self, through: &Self, src: &dyn Bytes) -> io::Result<bool> {
+        let begun = match through.open(src) {
+            Ok(Some(Opened::File(_, way))) => self.begun(&*through.contents(Box::new(src), way, Arc::default())),
+            opened => opened.map(|_| false),
+        };
+        match begun {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
+            begun => begun,
+        }
+    }
+
     /// The names of those suggested for some bytes, by how they begin, of
     /// these.
-    pub fn suggested(among: Vec<(String, Self)>, src: &dyn Bytes) -> io::Result<Vec<String>> {
+    pub fn suggested(among: &[(String, Self)], src: &dyn Bytes) -> io::Result<Vec<String>> {
         let mut suggested = Vec::new();
         for (name, inside) in among {
-            let begun = match inside.first(src)? {
-                // What won't inflate is no tar
-                Some(_) => match inside.begun(&gunzipped(Box::new(src), Arc::default())) {
-                    Err(e) if e.kind() == io::ErrorKind::InvalidData => false,
-                    begun => begun?,
-                },
+            let first = inside.first(src)?;
+            let through = match &first {
+                None if *inside == Self::Tar => Self::unpacks(among.iter().map(|(_, inside)| inside), src)?,
+                first => first.as_ref(),
+            };
+            let begun = match through {
+                Some(through) => inside.begun_in(through, src)?,
                 None => inside.begun(src)?,
             };
             if begun {
-                suggested.push(name);
+                suggested.push(name.clone());
             }
         }
         Ok(suggested)
@@ -385,27 +402,29 @@ impl<'a> Fields<'a> {
 /// `/cid/<cid>@<view>`, of those contents, or `/anchors/<anchor>@<view>`,
 /// of whatever the anchor is.
 ///
-/// The name's whatever it says, known here or not, as what it's of is kept
+/// Before that may be others gone through to it, as in
+/// `/cid/<cid>@<program>@tar` (since 0.18.0).
+///
+/// A name's whatever it says, known here or not, as what it's of is kept
 /// and copied by machines whose `hk` is older than the view.
-pub fn linked(target: &[u8]) -> Option<(Link, &[u8])> {
+pub fn linked(target: &[u8]) -> Option<(Link, Vec<&[u8]>)> {
     let (named, anchor) = match target.strip_prefix(b"/cid/") {
         Some(named) => (named, false),
         None => (target.strip_prefix(b"/anchors/")?, true),
     };
-    let at = named.iter().position(|&byte| byte == b'@')?;
-    let (of, view) = named.split_at_checked(at)?;
-    let view = view.strip_prefix(b"@")?;
-    if view.is_empty() || view.contains(&b'/') || view.contains(&b'@') {
+    let mut parts = named.split(|&byte| byte == b'@');
+    let of: Link = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+    let views: Vec<&[u8]> = parts.collect();
+    if views.is_empty() || views.iter().any(|view| view.is_empty() || view.contains(&b'/')) {
         return None;
     }
-    let of: Link = std::str::from_utf8(of).ok()?.parse().ok()?;
-    (crate::claim::is_anchor(&of) == anchor).then_some((of, view))
+    (crate::claim::is_anchor(&of) == anchor).then_some((of, views))
 }
 
 /// What a symlink's target needs to be shown, if it's a view of something:
-/// what it's of, and the view, if that's a program.
+/// what it's of, and those of its views that are programs.
 pub fn needs(target: &[u8]) -> Vec<Link> {
-    linked(target).map(|(of, view)| std::iter::once(of).chain(program(view)).collect()).unwrap_or_default()
+    linked(target).map(|(of, views)| std::iter::once(of).chain(views.into_iter().filter_map(program)).collect()).unwrap_or_default()
 }
 
 /// The program a view's name is the CID of, if it's one rather than a name.
@@ -413,10 +432,11 @@ pub fn program(view: &[u8]) -> Option<Link> {
     std::str::from_utf8(view).ok()?.parse::<Link>().ok().filter(|cid| !crate::claim::is_anchor(cid))
 }
 
-/// The target of a symlink that's a view of something, as `linked` reads.
-pub fn target(of: &Link, inside: &Inside) -> String {
+/// The target of a symlink that's a view of something, through these in
+/// order, as `linked` reads.
+pub fn target<'a>(of: &Link, views: impl IntoIterator<Item = &'a Inside>) -> String {
     let top = if crate::claim::is_anchor(of) { "anchors" } else { "cid" };
-    format!("/{top}/{of}@{}", inside.name())
+    views.into_iter().fold(format!("/{top}/{of}"), |target, view| target + "@" + view.name())
 }
 
 #[cfg(test)]

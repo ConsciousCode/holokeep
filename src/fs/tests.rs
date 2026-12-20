@@ -665,6 +665,8 @@ fn a_program_in_views_is_a_view_by_its_name() {
     assert_eq!(views(&catalog).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["zip", "tar", "gzip", "bz2"]);
     assert_eq!(cat(&catalog, "vault/log.bz2@bz2").as_deref(), Some("a line"));
     assert_eq!(cat(&catalog, "vault/src.tar.bz2@bz2@tar/src/main.c").as_deref(), Some("int main;"));
+    assert_eq!(cat(&catalog, "vault/src.tar.bz2@tar/src/main.c").as_deref(), Some("int main;"), "gone through by itself");
+    assert!(in_view(&catalog, Path::new("vault/log.bz2@tar")).is_err(), "no tar in it");
     assert!(in_view(&catalog, Path::new("vault/log.bz2@broken")).is_err());
     assert_eq!(cat(&catalog, "vault/log.bz2@gmail.com"), None);
 
@@ -677,9 +679,18 @@ fn a_program_in_views_is_a_view_by_its_name() {
     assert_eq!(crate::links::links(link.codec(), block.data()).expect("links"), [of, program.clone()]);
     assert!(catalog.backrefs(program.multihash()).expect("backrefs").iter().any(|from| from.to_bytes() == link.multihash().to_bytes()), "indexed too");
 
+    // A tar packed so names the program it's gone through, and then itself
+    let of = link_view(&mut catalog, &Inside::Tar, Path::new("vault/src.tar.bz2"), Path::new("vault/src")).expect("link");
+    let link = find(&catalog, Path::new("vault/src")).expect("link").at.expect("there");
+    let block = catalog.get_block(&link).expect("get").expect("there");
+    assert_eq!(crate::links::links(link.codec(), block.data()).expect("links"), [of.clone(), program.clone()]);
+    let main = in_view(&catalog, Path::new("vault/src/src/main.c")).expect("main").expect("a view");
+    assert_eq!(main.path(), format!("cid/{of}@{program}@tar/src/main.c"));
+
     fs::remove_dir_all(top.join(VIEWS)).expect("remove");
     let without = add(&mut catalog, &top);
     catalog.set_anchor(&root, &without).expect("set");
     assert_eq!(cat(&catalog, "vault/log.bz2@bz2"), None);
     assert_eq!(cat(&catalog, "vault/log").as_deref(), Some("a line"));
+    assert_eq!(cat(&catalog, "vault/src/src/main.c").as_deref(), Some("int main;"));
 }

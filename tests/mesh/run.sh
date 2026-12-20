@@ -350,9 +350,17 @@ with zipfile.ZipFile(sys.stdout.buffer, "w") as z:
     # A view that's a program, put in views/ on one, is one on two, and one
     # linked goes with its link
     sh_on one 'mkdir -p /soup/views && cp /views/bz2.wasm /soup/views/ && cp /fixtures/numbers.bz2 /soup/wiki/' || fail "one couldn't save a view"
+    python3 -c 'import io, sys, tarfile
+out, numbers = io.BytesIO(), "".join(f"{n}\n" for n in range(1, 100001)).encode()
+with tarfile.open(fileobj=out, mode="w:bz2") as tar:
+    file = tarfile.TarInfo("packed/numbers")
+    file.size = len(numbers)
+    tar.addfile(file, io.BytesIO(numbers))
+sys.stdout.buffer.write(out.getvalue())' | podman exec -i "$run-one" sh -c 'cat > /soup/wiki/some.tar.bz2' || fail "one couldn't save a packed tar"
     wait_for "two to run one's view" sh_on two '[ "$(tail -n 1 /soup/wiki/numbers.bz2@bz2)" = 100000 ]'
-    sh_on one 'hk view bz2 /soup/wiki/numbers.bz2 /soup/wiki/numbers && rm /soup/views/bz2.wasm /soup/wiki/numbers.bz2' >/dev/null || fail "one couldn't link it"
+    sh_on one 'hk view bz2 /soup/wiki/numbers.bz2 /soup/wiki/numbers && hk view tar /soup/wiki/some.tar.bz2 /soup/wiki/untarred && rm /soup/views/bz2.wasm /soup/wiki/numbers.bz2 /soup/wiki/some.tar.bz2' >/dev/null || fail "one couldn't link it"
     wait_for "the view linked to outlive its name on two" sh_on two '! test -e /soup/views/bz2.wasm && [ "$(tail -n 1 /soup/wiki/numbers)" = 100000 ]'
+    wait_for "the tar linked through it to as well" sh_on two '! test -e /soup/wiki/some.tar.bz2 && [ "$(tail -n 1 /soup/wiki/untarred/packed/numbers)" = 100000 ]'
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'

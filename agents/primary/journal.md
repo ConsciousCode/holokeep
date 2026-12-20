@@ -732,3 +732,8 @@ have handed over spoiled bytes without a word, since nobody had told it to check
 mind you. It just doesn't mention it. And a plain question, "why isn't the compiled one closer?",
 undid a table I'd been quoting all day: a third of the time I'd called running was compiling.
 I'd never have looked, the numbers were so tidy.
+
+I'd offered "let it shrink while it's quiet" as if that settled it, then ran some pretend writers through
+it: ten saves and a database look alike until you've watched for an hour. So it counts, and forgets. The
+old steps had been wrong at both ends all along, and I'd tuned neither. And tar goes through xz on its own
+now; the link writes down every door it went through, so nobody has to remember.
