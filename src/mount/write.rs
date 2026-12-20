@@ -339,16 +339,24 @@ impl Filler {
     }
 }
 
-/// How far apart an anchor's commits are kept, by how often it's been
-/// written to: at first only [`QUIET`], then further apart, a step at a
-/// time, the while it's written to again as soon as it's committed.
-const PACES: [Duration; 5] = [
-    Duration::ZERO,
-    Duration::from_secs(5),
-    Duration::from_secs(30),
-    Duration::from_mins(2),
-    Duration::from_mins(10),
-];
+/// How long an anchor's commits take to fade from its count of them, to
+/// about a third.
+const FADES: Duration = Duration::from_hours(2);
+
+/// What an anchor's count of commits, cubed, is times, to be how long it
+/// waits between them: some few go at once, 8 s is kept after ten, a
+/// minute after twenty. One that's never quiet settles where it's
+/// committed as fast as its commits fade, every four minutes.
+const WAIT: Duration = Duration::from_millis(8);
+
+/// How much of that wait being quiet is enough instead: what's left alone
+/// for a little of it is likely done with.
+const ENOUGH: u32 = 60;
+
+/// The waits at which an anchor's said to be committed less often, and to
+/// be no longer.
+const SLOW: Duration = Duration::from_mins(1);
+const PROMPT: Duration = Duration::from_secs(10);
 
 /// How many ticks apart to look for what's been set elsewhere, when nothing's
 /// been written here: a second or so.
@@ -368,7 +376,7 @@ fn discard(path: &Path) -> io::Result<()> {
 }
 
 /// How long what's written to an anchor without its ever being quiet waits
-/// at most, at its pace's first step, before it's committed anyway.
+/// at least, before it's committed anyway.
 const STALE: Duration = Duration::from_secs(5);
 
 /// What's known of an anchor written to.
@@ -390,52 +398,62 @@ struct Written {
     /// How many times it had been written to as of what it was last
     /// committed as: all of it, if that's `changes`.
     settled: u64,
-    /// Which of [`PACES`] it's at.
-    pace: usize,
+    /// How many commits it's had, each fading ([`FADES`]), as of the last.
+    recent: f64,
+    /// Whether it was last said to be committed less often.
+    slow: bool,
     /// The least time between its commits, as the rules say of where it's
     /// mounted.
     floor: Duration,
-    /// Whether it's due for being written to so long without being quiet.
-    stale: bool,
     /// When it was last committed.
     committed: Option<Instant>,
 }
 
 impl Written {
     const fn new(anchor: Link) -> Self {
-        Self { anchor, dirty: None, unsynced: 0, open: 0, changes: 0, settled: 0, pace: 0, floor: Duration::ZERO, stale: false, committed: None }
+        Self { anchor, dirty: None, unsynced: 0, open: 0, changes: 0, settled: 0, recent: 0.0, slow: false, floor: Duration::ZERO, committed: None }
+    }
+
+    /// How many commits it's had as of `now`, each counting for less as it's
+    /// longer ago.
+    fn recent(&self, now: Instant) -> f64 {
+        self.committed.map_or(0.0, |at| self.recent * (-now.saturating_duration_since(at).div_duration_f64(FADES)).exp())
+    }
+
+    /// How long its commits are kept apart as of `now`: longer the more it's
+    /// had, and shorter the longer since.
+    fn wait(&self, now: Instant) -> Duration {
+        Duration::try_from_secs_f64(WAIT.as_secs_f64() * self.recent(now).powi(3)).unwrap_or(Duration::MAX)
     }
 
     /// Whether what's written is due to be committed, at `now`: written
-    /// to and whole (no file of it open and written to since synced), its
-    /// pace's time since it was last committed, and quiet for a
-    /// moment, or written to for long enough without being.
-    fn due(&mut self, now: Instant) -> bool {
+    /// to and whole (no file of it open and written to since synced), no
+    /// sooner than the rules say, and either quiet for a moment once its
+    /// wait since it was last committed is over, or quiet for a part of
+    /// that wait, or written to for all of it without being either.
+    fn due(&self, now: Instant) -> bool {
         let Some((since, last)) = self.dirty else {
             return false;
         };
-        let pace = PACES.get(self.pace).copied().unwrap_or(Duration::MAX).max(self.floor);
-        let whole = self.unsynced == 0;
-        let paced = self.committed.is_none_or(|at| now.saturating_duration_since(at) >= pace);
-        let quiet = now.saturating_duration_since(last) >= QUIET;
-        let stale = now.saturating_duration_since(since) >= pace.max(STALE);
-        self.stale = !quiet && stale;
-        whole && paced && (quiet || stale)
+        let wait = self.wait(now);
+        let apart = self.committed.map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+        let quiet = now.saturating_duration_since(last);
+        let settled = quiet >= QUIET && (apart >= wait || quiet >= wait.checked_div(ENOUGH).unwrap_or(wait));
+        let stale = now.saturating_duration_since(since) >= wait.max(self.floor).max(STALE);
+        self.unsynced == 0 && apart >= self.floor && (settled || stale)
     }
 
-    /// Committed at `now`: soon after it was last, or for never being
-    /// quiet, a step slower; long after, a step faster.
+    /// Committed at `now`.
     fn committed(&mut self, now: Instant) {
-        if let Some(at) = self.committed {
-            let gap = now.saturating_duration_since(at);
-            let pace = PACES.get(self.pace).copied().unwrap_or_default();
-            if self.stale || gap < pace.saturating_mul(2).saturating_add(QUIET.saturating_mul(2)) {
-                self.pace = self.pace.saturating_add(1).min(PACES.len().saturating_sub(1));
-            } else if gap > pace.saturating_mul(10).saturating_add(Duration::from_mins(1)) {
-                self.pace = self.pace.saturating_sub(1);
-            }
-        }
+        self.recent = self.recent(now) + 1.0;
         self.committed = Some(now);
+    }
+
+    /// Whether it's committed less often now, if that's other than was said.
+    fn slowed(&mut self, now: Instant) -> Option<bool> {
+        let wait = self.wait(now);
+        let slow = wait >= SLOW || self.slow && wait > PROMPT;
+        (std::mem::replace(&mut self.slow, slow) != slow).then_some(slow)
     }
 }
 
@@ -661,14 +679,13 @@ impl Committer {
             drop(holding);
             match imported {
                 Ok(Some(value)) => {
-                    let pace = self.of(&anchor, |it| {
+                    let slowed = self.of(&anchor, |it| {
                         it.settled = changes;
-                        let was = it.pace;
                         // One asked for says nothing of how often it's written to
                         if !self.asked.load(Ordering::Relaxed) {
                             it.committed(now);
                         }
-                        (was != it.pace).then_some(it.pace)
+                        it.slowed(now)
                     });
                     eprintln!("{anchor} is {value} now");
                     let fresh = crate::tags::sniff::fresh(catalog, was.as_ref(), &value);
@@ -678,9 +695,9 @@ impl Committer {
                     if self.folds.load(Ordering::Relaxed) {
                         self.fold(catalog, &mount);
                     }
-                    match pace.and_then(|pace| PACES.get(pace)) {
-                        Some(&Duration::ZERO) => eprintln!("{anchor} is committed as soon as it's quiet again"),
-                        Some(pace) => eprintln!("{anchor} is written to often, so it's committed at most every {}s", pace.as_secs()),
+                    match slowed {
+                        Some(true) => eprintln!("{anchor} is written to often, so it's committed less often, till it's left alone a while"),
+                        Some(false) => eprintln!("{anchor} is committed as soon as it's quiet again"),
                         None => {},
                     }
                 },
@@ -2247,6 +2264,27 @@ mod tests {
         assert!(it.due(t + secs(2)));
     }
 
+    /// Written to each `every` seconds for `times` times from `from`, and
+    /// looked at each second, as the mount does more often: how long each
+    /// commit's first write waited.
+    fn waits(it: &mut Written, from: Instant, every: u64, times: u64) -> Vec<u64> {
+        let mut waits = Vec::new();
+        let mut first = None;
+        for second in 0..every.saturating_mul(times) {
+            let now = from.checked_add(secs(second)).expect("soon");
+            if second.is_multiple_of(every) {
+                let since = *first.get_or_insert(now);
+                it.dirty = Some((since, now));
+            }
+            if it.due(now) {
+                it.committed(now);
+                it.dirty = None;
+                waits.push(now.saturating_duration_since(first.take().expect("written")).as_secs());
+            }
+        }
+        waits
+    }
+
     #[test]
     fn whats_never_quiet_is_committed_when_stale() {
         let t = Instant::now();
@@ -2255,48 +2293,46 @@ mod tests {
         assert!(!it.due(t + secs(4)));
         it.dirty = Some((t, t + secs(5)));
         assert!(it.due(t + secs(5)), "written to for STALE without a break");
-        // Which, again and again, is written to often: never quiet, each
-        // commit waits its pace, and the next is slower
-        it.committed(t + secs(5));
-        let mut last = 5;
-        for (at, pace) in [(10, 1), (15, 2), (45, 3), (165, 4), (765, 4)] {
-            it.dirty = Some((t + secs(last), t + secs(at)));
-            assert!(!it.due(t + secs(at - 1)), "{at}: not before its pace");
-            assert!(it.due(t + secs(at)), "{at}");
-            it.committed(t + secs(at));
-            assert_eq!(it.pace, pace, "{at}");
-            last = at;
-        }
+        // Which, for a day, settles at one every four minutes or so
+        let waits = waits(&mut written(), t, 1, 86_400);
+        assert!((300..500).contains(&waits.len()), "{} commits", waits.len());
+        assert!(waits.iter().all(|wait| *wait < 300), "and never waits long: {waits:?}");
+    }
+
+    /// A database that writes with pauses is slowed as one without is.
+    #[test]
+    fn whats_written_all_day_is_committed_less_often() {
+        let waits = waits(&mut written(), Instant::now(), 10, 8_640);
+        assert!((300..700).contains(&waits.len()), "{} commits", waits.len());
+    }
+
+    /// What someone saves now and then goes at once, or nearly, however
+    /// long they're at it.
+    #[test]
+    fn saves_are_committed_promptly() {
+        let t = Instant::now();
+        assert!(waits(&mut written(), t, 10, 20).iter().all(|wait| *wait <= 2), "twenty in a row");
+        let hours = waits(&mut written(), t, 60, 180);
+        assert!(hours.iter().take(30).all(|wait| *wait <= 5), "the first half hour: {hours:?}");
+        assert!(hours.iter().all(|wait| *wait <= 120), "{hours:?}");
     }
 
     #[test]
-    fn whats_often_written_is_committed_less_often() {
+    fn the_wait_shrinks_while_its_left_alone() {
         let t = Instant::now();
         let mut it = written();
-        let mut at = t;
-        // Committed again as soon as it's allowed each time: slower and slower
-        for pace in 0..PACES.len() {
-            it.committed(at);
-            at += PACES.get(pace).copied().expect("pace") + secs(1);
-        }
-        assert_eq!(it.pace, PACES.len() - 1, "at the slowest");
-        it.committed(at);
-        assert_eq!(it.pace, PACES.len() - 1, "and no slower");
-        it.dirty = Some((at, at));
-        assert!(!it.due(at + secs(60)), "not till its pace");
-        assert!(it.due(at + secs(600)));
-        // Left a long while: a step faster each time
-        let mut at = at + secs(7200);
-        it.committed(at);
-        assert_eq!(it.pace, PACES.len() - 2);
-        at += secs(7200);
-        it.committed(at);
-        assert_eq!(it.pace, PACES.len() - 3);
-        // An editor's saves, minutes apart, stay prompt
-        let mut it = written();
-        for minute in 0..10 {
-            it.committed(t + secs(60 * minute));
-        }
-        assert_eq!(it.pace, 0);
+        let _ = waits(&mut it, t, 1, 14_400);
+        let at = |hours: u64| t + secs(14_400 + 3600 * hours);
+        let left: Vec<Duration> = (0..6).map(|hours| it.wait(at(hours))).collect();
+        assert!(left[0] > secs(180), "{left:?}");
+        assert!(left.windows(2).all(|pair| pair[1] < pair[0]), "{left:?}");
+        assert!(left[2] < secs(15) && left[4] < secs(1), "{left:?}");
+        assert_eq!((it.slowed(at(0)), it.slowed(at(0)), it.slowed(at(5))), (Some(true), None, Some(false)));
+        // What it's had written just then goes once it's quiet for a little
+        it.dirty = Some((at(0), at(0)));
+        assert!(!it.due(at(0) + secs(1)) && it.due(at(0) + secs(6)));
+        // Unless the rules say it's to be longer
+        it.floor = secs(3600);
+        assert!(!it.due(at(0) + secs(600)) && it.due(at(1) + secs(1)));
     }
 }

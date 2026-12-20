@@ -305,3 +305,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   compiling as running ([[wasm-interpreted-first]]).
   Mesh `edits` failed once more, on a machine kept busy: about ten real writes in three minutes slow
   a folder to a commit every 2 minutes, and only a gap of 21 sets it a step faster. Left to the user.
+- 0.17.3: commits wait by a count of them that fades ([[commits-fade]]), not by steps up and down.
+  Simulating writers before choosing showed the old rule had never slowed what paused over 2 s between
+  writes, and that shrinking alone, as I'd proposed, couldn't tell ten saves from a database.

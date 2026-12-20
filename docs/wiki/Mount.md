@@ -526,24 +526,35 @@ An anchor that has been written to is committed when its changes are **whole**,
   a database that stays open is committed too. Renames and removals are atomic and
   don't count against this; removing a journal file doesn't delay a commit.
 - **Quiet**: nothing has been written for 1 s, so that a burst of writes becomes one
-  set. If the writing never pauses, the condition is instead that writing has gone on
-  for the longer of 5 s and the anchor's pace.
-- **Paced**: the anchor's **pace** (a minimum interval between commits) has passed
-  since its last commit.
+  set.
+- **Paced**: the anchor's **wait** has passed since its last commit. Being quiet for a
+  sixtieth of the wait is enough instead, as what's left alone is likely done with. If
+  the writing never pauses, it's committed once it has gone on for the wait, or for 5 s
+  if that's longer.
 
-The pace starts at zero and moves through the steps 5 s, 30 s, 2 min and 10 min:
+The wait follows how many commits the anchor has had lately (since 0.17.3). Each commit
+adds one to a count, which fades to about a third in 2 h, and the wait is the count
+cubed, times 8 ms:
 
-- It slows by a step after a commit that comes within twice the pace plus 2 s of the
-  previous one, or that happened only because the anchor was never quiet.
-- It speeds up by a step after a commit that comes more than ten times the pace plus a
-  minute after the previous one.
+| Count | Wait | Quiet that's enough |
+|---|---|---|
+| 5 | 1 s | 1 s |
+| 10 | 8 s | 1 s |
+| 20 | 64 s | 1 s |
+| 30 | 3.6 min | 3.6 s |
 
-Commits that a command asks for (see [[#From outside: `hk fs`]]) don't count, since
-0.17.1: before, running a few, such as `hk note`, slowed the ones after.
+So the wait shrinks all the while the anchor isn't being committed, and nothing has to
+set it back. Something written without a pause settles where it's committed as fast as its
+commits fade, at one about every 4 min, or some 400 a day. Someone saving now and then has
+each save committed within seconds, and after hours of it within a minute or so.
 
-So notes that are saved occasionally are committed immediately, while a continuously
-written database settles at a commit every 10 min. The mount reports when an anchor's
-pace changes.
+Commits that a command asks for (see [[#From outside: `hk fs`]]) don't count. A rule's
+`pace=` is the least time between commits, whatever the wait. The mount reports when the wait
+grows past a minute, and when it's under 10 s again.
+
+Before 0.17.3 the pace went up and down by steps, from 5 s to 10 min. Ten saves in a
+few minutes could put it at 2 min, and it took 21 min left alone to go down one, while what was
+written every few seconds with pauses between never slowed at all.
 
 A file is never committed while it's half written. If the anchor is written to while
 it's being imported, nothing is set, and it's committed once it's whole again.
