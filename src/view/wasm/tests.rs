@@ -509,19 +509,18 @@ mod compiled {
     }
 
     #[test]
-    fn one_run_for_long_enough_is_compiled() {
+    fn one_s_compiled_in_the_background_only_if_there_s_somewhere_to_keep_it() {
+        let scratch = Scratch::new("compiled-loaded");
+        let kept = Program::load(crate::claim::tag("a view").expect("cid"), BZ2, Some(&scratch.0)).expect("program");
+        kept.compiled.wait();
+        assert!(kept.compiled.machine(0).is_some(), "compiled");
         let data = words(9 << 20);
         let packed = bzip2(&data);
         let program = program(BZ2).expect("program");
         let missing = Cell::new(None);
-        assert!(program.compiled.machine(0).is_none(), "not before it's run");
         let same = contents(&program, &packed, &missing).read_at(0, data.len()).expect("read") == data;
         assert!(same, "read");
-        let begun = Instant::now();
-        while program.compiled.machine(0).is_none() {
-            assert!(begun.elapsed() < Duration::from_mins(1), "never compiled");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(program.compiled.machine(0).is_none(), "nowhere to keep it");
     }
 
     #[test]
@@ -529,9 +528,13 @@ mod compiled {
         let scratch = Scratch::new("compiled-kept");
         let dir = scratch.0.join("views");
         let load = || Program::load(crate::claim::tag("a view").expect("cid"), BZ2, Some(&dir)).expect("program");
-        let ready = || load().compiled.machine(0).is_some();
+        // Whether it was loaded, once what's begun is done
+        let ready = || {
+            let program = load();
+            program.compiled.wait();
+            program.compiled.loaded()
+        };
         assert!(!ready(), "nothing's kept yet");
-        load().compiled.compile();
         assert!(ready(), "loaded");
         assert_eq!(fs::metadata(&dir).expect("there").permissions().mode() & 0o777, 0o700);
 
@@ -547,7 +550,6 @@ mod compiled {
         code[middle] ^= 1;
         fs::write(kept, &code).expect("write");
         assert!(!ready(), "changed");
-        load().compiled.compile();
         assert!(ready(), "kept anew");
     }
 }

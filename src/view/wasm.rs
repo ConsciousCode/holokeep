@@ -7,9 +7,9 @@
 //! grows with what it reads, so one that never ends is stopped. Any of it
 //! going wrong is an error, never a shorter file.
 //!
-//! One's interpreted at first (`interpreted`), and compiled once it's been
-//! run for about as long as compiling it takes (`compiled`), so a short read
-//! never waits for that, and a long one isn't slow for long. All there is of
+//! One's interpreted (`interpreted`) until it's been compiled (`compiled`),
+//! which is begun in the background as it's loaded, so a short read never
+//! waits for that, and a long one isn't slow for long. All there is of
 //! most between calls is their memory, so one can go on in the other
 //! part way through a file. Nothing else here knows which it is.
 //!
@@ -212,7 +212,7 @@ impl Program {
             let bytes = multibase::Base::Base16Lower.decode(begins.hex.to_ascii_lowercase()).ok()?;
             (!bytes.is_empty() && begins.at.saturating_add(bytes.len()) <= BEGINS_MOST).then_some((begins.at, bytes))
         }).collect::<Option<_>>().ok_or_else(|| cant("what it begins with is no hex, or too far in"))?;
-        let compiled = Arc::new(Compiled::new(&name, bytes, kept));
+        let compiled = Compiled::new(&name, bytes, kept);
         Ok(Self { cid, name, module, compiled, gives: about.gives, resumes: about.resumes, begins })
     }
 
@@ -341,15 +341,11 @@ struct Reads<'a> {
     src: &'a dyn Bytes,
     /// How far into it it's read.
     furthest: &'a mut u64,
-    /// How long it's waited.
-    waited: Duration,
 }
 
 impl Asks for Reads<'_> {
     fn read(&mut self, at: u64, len: usize) -> io::Result<(Vec<u8>, u64)> {
-        let asked = Instant::now();
         let bytes = self.src.read_at(at, len)?;
-        self.waited = self.waited.saturating_add(asked.elapsed());
         let to = at.saturating_add(len64(&bytes));
         // What it reads again gives it no longer
         let fresh = to.saturating_sub(*self.furthest).min(len64(&bytes));
@@ -423,13 +419,8 @@ impl Running {
 
     /// Call a function of it, reading what it stops for.
     fn run(&mut self, program: &Program, src: &dyn Bytes, name: &str, with: &[Num]) -> io::Result<Option<Num>> {
-        let begun = Instant::now();
-        let mut reads = Reads { src, furthest: &mut self.read, waited: Duration::ZERO };
-        let ended = self.machine.call(name, with, &mut reads);
-        if !self.compiled {
-            program.compiled.ran(begun.elapsed().saturating_sub(reads.waited));
-        }
-        ended.map_err(|ended| match ended {
+        let mut reads = Reads { src, furthest: &mut self.read };
+        self.machine.call(name, with, &mut reads).map_err(|ended| match ended {
             Ended::Unread(e) => e,
             Ended::TooLong => invalid(format!("view {} ran for too long", program.name)),
             Ended::NoRoom => invalid(format!("view {} reads into memory it hasn't got", program.name)),

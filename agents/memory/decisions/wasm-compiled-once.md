@@ -37,9 +37,11 @@ The user, told it adds some 11 to 15 MB to `hk`: "I think it's worth compilation
 isn't *that* much in the grand scheme of things and it suffers much more than the initial
 test cases we looked at." It came to 12.7 MB. It's the `compile` feature, on by default.
 
-- **When:** once it's been interpreted for about as long as compiling takes (1 µs a byte of
-  it), in the background. It's the rent-or-buy rule: never over twice the best that could
-  have been done, without knowing how much there'll be to read. No setting.
+- **When:** in the background, as it's loaded, unless it's kept already (0.18.2). At first
+  (0.18.1) only once it had been interpreted for as long as compiling takes, the rent-or-buy
+  rule. The user: "It might also be a good idea to start compilation as a background task
+  [...] because we'll want the binary later even if the interpreter runs faster than
+  compilation." Kept, it's paid once, so there's nothing to save by waiting.
 - **Going over part way:** a program that says it `resumes` has all it knows in its memory
   between calls, so the memory's copied over. One that doesn't is compiled from its next start.
 - **Kept** in `~/.cache/holokeep/views`, 64 at most, by CID and wasmtime's own hash of its

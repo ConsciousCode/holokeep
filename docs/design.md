@@ -102,9 +102,9 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
 - **Only what's common is built in**: zip, tar and gzip. Any other view is a
   [WASM program](wiki/Views.md) in the soup, so that a format few files are in costs
   nobody else code, nor lets its parser near the rest of `hk`. They're
-  interpreted at first, as compiling would make small reads slower, and
-  [compiled](../agents/memory/decisions/wasm-compiled-once.md) once they've run for as long
-  as that takes, which costs at most twice what the better of the two would have.
+  interpreted at first, as compiling would make small reads slower, while they're
+  [compiled](../agents/memory/decisions/wasm-compiled-once.md) in the background, as
+  they're loaded, for this time and the next.
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than

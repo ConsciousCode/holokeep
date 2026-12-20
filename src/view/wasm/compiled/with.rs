@@ -8,20 +8,15 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use sha2::{Digest as _, Sha256};
 use wasmtime::{Caller, Config, Engine, Error, Extern, Func, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, Val};
 
 use super::super::{Asks, Ended, MEMORY_MOST, Machine as Runs, Num, reason, refuelled};
 use crate::dag::len64;
-
-/// About how long a byte of a program takes to compile: from 0.9 to 1.3 µs,
-/// of those in `views/`, on ender.
-const A_BYTE: Duration = Duration::from_micros(1);
 
 /// How many compiled programs are kept, those loaded longest ago going
 /// first.
@@ -42,45 +37,43 @@ pub struct Compiled {
     bytes: Vec<u8>,
     /// Where it's kept.
     kept: Option<PathBuf>,
-    /// How long it's been interpreted, in nanoseconds.
-    ran: AtomicU64,
-    begun: AtomicBool,
+    /// Whether it was loaded from where it's kept.
+    loaded: bool,
     /// None if it can't be compiled.
     module: OnceLock<Option<Module>>,
 }
 
 impl Compiled {
-    /// What's kept in a place of a program of this name, if any is.
-    pub fn new(name: &str, bytes: &[u8], kept: Option<&Path>) -> Self {
+    /// What's kept in a place of a program of this name, or what it's being
+    /// compiled to, to be kept there.
+    pub fn new(name: &str, bytes: &[u8], kept: Option<&Path>) -> Arc<Self> {
         let kept = ENGINE.as_ref().zip(kept).map(|(engine, dir)| {
             let mut hasher = DefaultHasher::new();
             engine.precompile_compatibility_hash().hash(&mut hasher);
             dir.join(format!("{name}-{:016x}", hasher.finish()))
         });
         let module = OnceLock::new();
-        if let Some(loaded) = kept.as_deref().and_then(load) {
-            let _ = module.set(Some(loaded));
+        let loaded = kept.as_deref().and_then(load).is_some_and(|loaded| module.set(Some(loaded)).is_ok());
+        let this = Arc::new(Self { bytes: bytes.to_vec(), kept, loaded, module });
+        if !loaded && this.kept.is_some() {
+            let compiling = Arc::clone(&this);
+            // If there's no thread to be had, it's interpreted still
+            let _ = std::thread::Builder::new().name("compiling a view".to_owned()).spawn(move || compiling.compile());
         }
-        Self { bytes: bytes.to_vec(), kept, ran: AtomicU64::new(0), begun: AtomicBool::new(false), module }
+        this
     }
+
+    #[cfg(test)]
+    pub const fn loaded(&self) -> bool { self.loaded }
+
+    /// Wait till it's compiled, or can't be.
+    #[cfg(test)]
+    pub fn wait(&self) { self.module.wait(); }
 
     /// One ready to run for this long, if it's been compiled.
     pub fn machine(&self, fuel: u64) -> Option<Box<dyn Runs>> {
         let machine = Machine::new(self.module.get()?.as_ref()?, fuel).ok()?;
         Some(Box::new(machine))
-    }
-
-    /// It's been interpreted for this long more: compile it once that comes
-    /// to about what compiling takes.
-    pub fn ran(self: &Arc<Self>, time: Duration) {
-        let time = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
-        let ran = Duration::from_nanos(self.ran.fetch_add(time, Ordering::Relaxed).saturating_add(time));
-        let takes = A_BYTE.saturating_mul(u32::try_from(self.bytes.len()).unwrap_or(u32::MAX));
-        if ran >= takes && self.module.get().is_none() && !self.begun.swap(true, Ordering::Relaxed) {
-            let this = Arc::clone(self);
-            // If there's no thread to be had, it's interpreted still
-            let _ = std::thread::Builder::new().name("compiling a view".to_owned()).spawn(move || this.compile());
-        }
     }
 
     /// Compile it, and keep that.
@@ -91,6 +84,7 @@ impl Compiled {
         {
             eprintln!("a view compiled couldn't be kept at {}: {e}", kept.display());
         }
+        // It may have been, by the time this one's done
         let _ = self.module.set(module);
     }
 }

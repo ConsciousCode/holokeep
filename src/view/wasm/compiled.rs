@@ -1,9 +1,9 @@
 //! WASM compiled, by `wasmtime`, some five times as fast as interpreted,
 //! once it's been compiled.
 //!
-//! A program's compiled in the background once it's been interpreted for
-//! about as long as that takes, so it costs no more than twice what would
-//! have been best, however much of it there turns out to be to run.
+//! A program's compiled in the background as soon as it's loaded, if it
+//! hasn't been, and there's somewhere to keep it: even a read that's over
+//! before that's done will want it next time.
 //!
 //! What's compiled is kept in the user's own cache, by the program's CID and
 //! all else it depends on: the engine, its settings and the CPU. It's run as
@@ -30,7 +30,7 @@ mod with;
 #[cfg(not(feature = "compile"))]
 mod without {
     use std::path::Path;
-    use std::time::Duration;
+    use std::sync::Arc;
 
     use super::super::Machine;
 
@@ -38,8 +38,7 @@ mod without {
 
     #[allow(clippy::unused_self, reason = "as the one that compiles has them")]
     impl Compiled {
-        pub const fn new(_: &str, _: &[u8], _: Option<&Path>) -> Self { Self }
+        pub fn new(_: &str, _: &[u8], _: Option<&Path>) -> Arc<Self> { Arc::new(Self) }
         pub const fn machine(&self, _: u64) -> Option<Box<dyn Machine>> { None }
-        pub const fn ran(&self, _: Duration) {}
     }
 }

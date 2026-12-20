@@ -170,9 +170,9 @@ hk view bz2 server.log.bz2 server.log   # linked by the program's CID
   than it is: many gigabytes of zeros, say.
 - Listing a tree may run as long again, and each read of a file that's read from anywhere
   some 1.5 seconds.
-- It's interpreted at first, so that it starts at once. Since 0.18.1, one that's been run for
-  about as long as compiling it takes (a tenth to a quarter of a second) is compiled in the
-  background, and what's being read goes on compiled from where it was, some 4 times as fast.
+- It's interpreted at first, so that it starts at once. Since 0.18.1 it's compiled in the
+  background as it's loaded, which takes a tenth to a quarter of a second, and what's being
+  read goes on compiled from where it was, some 4 times as fast.
   That's still somewhat slower than the same code built in.
 - What it compiles to is kept in `~/.cache/holokeep/views` (or under `$XDG_CACHE_HOME`), for the
   64 programs used latest, so it's compiled once on each machine, until an update of `hk`

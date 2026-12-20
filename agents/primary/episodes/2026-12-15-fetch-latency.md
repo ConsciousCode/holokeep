@@ -315,3 +315,5 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   going on from the interpreter's memory. The user: "I think it's worth compilation". 3 to 4 times
   as fast on 256 MB. Also from them: 20 s for autosave is "plenty", and, "way way way down the line",
   an editor for holokeep with its undo tree in IPLD (in `IDEAS.md`). They're thinking about existence.
+- 0.18.2: compiling begins as a program's loaded, as the user asked: "we'll want the binary later even if
+  the interpreter runs faster". Then we talked over existence (push-based recall), nothing built.
