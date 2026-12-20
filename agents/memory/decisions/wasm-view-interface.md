@@ -18,6 +18,10 @@ makes the `Tree`, since it has one already, with its guard against names that le
 file has a number of the program's choosing, which `pick` takes in a program started anew, so
 one file's read without listing the rest. What's too big to list at once would need walking.
 
+A file made in order may have `length` too (0.17.2), as an xz or zstd file says its size where
+gzip can't: `ls -l` of a 32 MB one took 15 ms, not over a second. It's asked only when a size is, as
+zstd's is added up from headers all through the file, which fetches it all.
+
 `tests/views/zip` is only to try this by, with the user's yes ("using zip as a test case
 sounds like a good idea"); hk's own zip stays built in, and is 4 to 6 times faster.
 

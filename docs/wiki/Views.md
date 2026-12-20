@@ -118,7 +118,7 @@ hk cat cid/<cid>@gzip                   # of any contents, by CID
 
 - **A gzipped tar is opened as a tar**: `src.tar.gz@tar` is the same as
   `src.tar.gz@gzip@tar`, as `tar xf` does it. One packed with bzip2 is `src.tar.bz2@bz2@tar`, with the
-  `bz2` program below. Those packed with xz or zstd can't be opened yet.
+  `bz2` program below, and so with `@xz@tar` and `@zstd@tar`.
 - A tar has no list of what's in it, so listing one reads every header in it. In a
   plain tar, what's between them is skipped. A gzipped one has to be inflated whole,
   and so fetched whole, the first time it's opened: about a second for each 250 MB that's
@@ -146,7 +146,7 @@ Any other view is a WASM program kept in the soup (since 0.16.0). One copied to 
 at the soup's top is a view by its name, on every machine the soup is on:
 
 ```sh
-cp views/bz2.wasm ~/soup/views/         # from holokeep's repo
+cp views/*.wasm ~/soup/views/           # from holokeep's repo: bz2, xz and zstd
 less server.log.bz2@bz2
 ls src.tar.bz2@bz2@tar/                 # `tar` only goes through gzip by itself
 hk view bz2 server.log.bz2 server.log   # linked by the program's CID
@@ -168,16 +168,30 @@ hk view bz2 server.log.bz2 server.log   # linked by the program's CID
   than it is: many gigabytes of zeros, say.
 - Listing a tree may run as long again, and each read of a file that's read from anywhere
   some 1.5 seconds.
-- It's interpreted, so it's some 5 to 8 times slower than the same code built in. `bz2`
-  gives about 12 MB a second.
+- It's interpreted, so it's some 4 to 8 times slower than the same code built in.
 
-`bz2` is the one there is so far. It opens what bzip2 packs as one file, of as many parts
-as were run together, and checks each one's sums.
+There are three so far. Each opens what a command packs as one file, of as many parts as
+were run together, and checks the sums it has:
+
+| Program | Opens | MB a second | Its size | Read from the middle |
+|---|---|---|---|---|
+| `bz2` | `.bz2` | about 12 | known once it's all unpacked | from points kept on the way |
+| `xz` (since 0.17.2) | `.xz` | about 20 | known at once, from the index at its end | from any block, if it has several, as `xz -T0` makes of a file over some 24 MB |
+| `zstd` (since 0.17.2) | `.zst` | about 100 | known without unpacking, if zstd was given a file rather than a pipe | from any frame, if it's in the seekable format (`t2sz` makes tars so) |
+
+- `xz` and `zstd` files that aren't so made are read from points kept on the way, as bzip2's
+  are. A point is a copy of the program's memory, so one that takes over 32 MB, as `xz -9`'s does,
+  has none, and going back in it begins again.
+- What was packed to look further back than memory allows isn't opened: zstd's over 64 MiB, as
+  `zstd --long` from a pipe makes, and xz's over 64 MiB, which only an option of its own makes. `zstd -19`, `--ultra -22` of a file under
+  64 MiB and `xz -9` are fine.
+- Zstd files that need a dictionary can't be opened, nor can `.lzma` or `.lz` files.
 
 ### Writing a view
 
 `views/bz2/` in holokeep's repo is one to start from, and `scripts/build-views.sh` builds
-each. `tests/views/zip/` is one that gives a directory, which tests compare with the zip
+each. `views/hk.rs` is what `xz` and `zstd` share, for any file made of parts that can be unpacked
+apart. `tests/views/zip/` is one that gives a directory, which tests compare with the zip
 view that's built in. A view gives one file, or a tree of files and directories (since
 0.17.0), and each file is either made in order or read from anywhere.
 
@@ -204,7 +218,7 @@ It exports `memory` and these:
 |---|---|
 | `open() -> i32` | 0 if the file's none it reads. Else how the one file it gives is read: 1 in order, 2 from anywhere. For a tree, either |
 | `next() -> i64` | for a file made in order, its next piece. A length of 0 is the end |
-| `length() -> i64` | for one file read from anywhere, how long it is |
+| `length() -> i64` | for one file read from anywhere, how long it is. One made in order may have it too (since 0.17.2), and say -1 where it can't tell: without it, the file's all made once to know |
 | `give(at: i64, len: i32) -> i64` | for a file read from anywhere, bytes of it from `at`: up to `len`, and at least one. It's asked again for the rest, and never for what's past the end |
 | `list() -> i64` | for a tree, the next of its entries, one or more. A length of 0 is the end |
 | `pick(id: i64)` | for a tree, which of its files `next` or `give` is to give |

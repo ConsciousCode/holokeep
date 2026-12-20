@@ -22,6 +22,20 @@ MB/s of what comes out:
 | ready to run | | 52 to 118 ms | under 1 ms | 56 to 162 ms |
 | added to a binary (stripped) | | 15.5 MB (11.3) | 2.3 MB (1.5) | 15.7 MB (11.4) |
 
+**The compiled column is too low** (found 2026-12-19, when the user asked why compiling didn't get
+closer to native): each figure counts the time to compile, 52 to 118 ms, as running. Of gzip's 154 ms
+compiled, 53 were that. Running alone it's about 320 MB/s to native's 520, so some 1.6 times slower, and
+zstd much the same. Tried for the rest, on gzip:
+
+- not what it is: a 64-bit rather than 32-bit buffer of bits in the decoder, WASM's SIMD, its bulk
+  memory copies;
+- a few ms of it: the checksum, which has instructions of its own natively;
+- already had for nearly nothing: checking that each access is inside its memory. wasmtime leaves
+  that to the CPU's page tables. With the checks made in code, it's some 1.5 times slower again.
+
+So what's left is in the code generated, and nobody's looked further. Compiling once and keeping it
+([[wasm-compiled-once]]) saves more than the rest on files under some 50 MB.
+
 **Why wasmi:** a seventh of the size, and it starts at once, so it's the faster of the two
 for small reads. Pulley isn't a way to have both: it needs the same compiler, and is three
 times slower than wasmi.
@@ -31,6 +45,7 @@ times slower than wasmi.
   engine behind one small module, so compiling is a second way through it.
 - Counting fuel costs wasmi 4 to 14%. The counts differ between engines (2.9 and 1.5
   billion for the same gzip), so running out may only ever be an error, never part of a result.
-- The xz decoder used (`lzma-rs`) holds all its output before giving any: another is needed.
+- `views/xz` uses `lzma-rust2`, which gives its output as it goes, and `views/zstd` `structured-zstd`: 21 and 115 MB/s
+  on wasmi, to 14 and 54 for the decoders measured above. `structured-zstd` doesn't compare checksums unless it's told to.
 
 See [[wasm-compiled-once]], [[few-views-built-in]].

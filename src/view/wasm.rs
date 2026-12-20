@@ -19,7 +19,8 @@
 //!   0 if the file's none it reads, or else how what it gives is read.
 //! - A file read in order is had by `next()`, its next piece, and one read
 //!   from anywhere by `length()` and `give(at, len)`. Each piece is where it
-//!   is in memory, in the high 32 bits, and how long, in the low.
+//!   is in memory, in the high 32 bits, and how long, in the low. One read
+//!   in order may have `length()` too, so it needn't all be made to know.
 //! - One that gives a tree has `list()`, the next of its entries (see
 //!   `entry`), each with a number by which `pick(id)` says which file's to
 //!   be read. What's made of the list, and of its names, is `Tree`'s to say.
@@ -505,21 +506,41 @@ pub struct Contents<'a> {
     pub reading: Arc<Reading>,
 }
 
+impl Contents<'_> {
+    /// How long a program says the one file it makes in order is, if it
+    /// says.
+    fn said(&self) -> io::Result<Option<u64>> {
+        if let Some(&said) = self.reading.says.get() {
+            return Ok(said);
+        }
+        let program = &self.of.program;
+        let mut running = Running::ready(&self.of, &*self.src)?;
+        let said = match running.export(program, "length") {
+            Ok(length) => Some(running.run::<(), u64>(program, &*self.src, length, ())?).filter(|&said| said != u64::MAX),
+            Err(_) => None,
+        };
+        Ok(*self.reading.says.get_or_init(|| said))
+    }
+}
+
 impl Bytes for Contents<'_> {
     fn size(&self) -> io::Result<u64> {
         match (self.of.member, self.of.way) {
             (Some((_, size)), _) => Ok(size),
-            (None, Way::InOrder) => self.reading.ran.size(&*self.src, &self.of),
+            (None, Way::InOrder) => self.said()?.map_or_else(|| self.reading.ran.size(&*self.src, &self.of), Ok),
             (None, Way::Anywhere) => self.reading.anywhere.length(&*self.src, &self.of),
         }
     }
 
     fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> {
         if self.of.way == Way::InOrder {
-            return match self.of.member {
-                None => self.reading.ran.read_at(&*self.src, &self.of, offset, size),
-                Some((_, long)) => self.reading.ran.read_of(&*self.src, &self.of, (offset, size), long),
-            };
+            // What one file's said to be counts only if it's been asked, as
+            // saying so may take reading all it's made from
+            let ran = &self.reading.ran;
+            return self.of.member.map(|(_, long)| long).or_else(|| self.reading.says.get().copied().flatten()).map_or_else(
+                || ran.read_at(&*self.src, &self.of, offset, size),
+                |long| ran.read_of(&*self.src, &self.of, (offset, size), long),
+            );
         }
         let left = usize::try_from(self.size()?.saturating_sub(offset)).unwrap_or(usize::MAX).min(size);
         if left == 0 { Ok(Vec::new()) } else { self.reading.anywhere.read(&*self.src, &self.of, offset, left) }

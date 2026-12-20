@@ -298,3 +298,10 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   wiki had slowed to a commit every 600 s at most, partly from commits that `hk note` and `hk derive`
   ask for. Those don't count towards the pace now. I'd noted that as a suspicion and let it
   lie. The first failure's log was cut by my own `tail`, so it's only likely the same.
+- 0.17.2: xz and zstd as WASM views, both said to be as long as they are without being unpacked,
+  and read from any block or frame. A changed byte came back as other contents with no error, as the zstd
+  decoder compares checksums only if it's told to: the test I'd written for that found it. The user
+  asked why compiling wasn't nearer native speed, and my table was wrong: it had counted
+  compiling as running ([[wasm-interpreted-first]]).
+  Mesh `edits` failed once more, on a machine kept busy: about ten real writes in three minutes slow
+  a folder to a commit every 2 minutes, and only a gap of 21 sets it a step faster. Left to the user.

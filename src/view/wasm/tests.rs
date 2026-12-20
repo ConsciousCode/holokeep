@@ -338,3 +338,113 @@ fn what_a_program_gives_is_what_it_said() {
         assert!(gives(pieces).expect_err("another size").contains("another size"), "{pieces}");
     }
 }
+
+/// The views of `views/`, and what the `xz` and `zstd` commands made of
+/// `words(100_000)`: in one block, in blocks of 30,000 (with a filter for
+/// x86 and SHA-256), and given a file and a pipe.
+const XZ: &[u8] = include_bytes!("../../../views/xz.wasm");
+const ZSTD: &[u8] = include_bytes!("../../../views/zstd.wasm");
+const ONE_XZ: &[u8] = include_bytes!("../../../tests/fixtures/packed/one.xz");
+const BLOCKS_XZ: &[u8] = include_bytes!("../../../tests/fixtures/packed/blocks.xz");
+const SIZED_ZST: &[u8] = include_bytes!("../../../tests/fixtures/packed/sized.zst");
+const PIPED_ZST: &[u8] = include_bytes!("../../../tests/fixtures/packed/piped.zst");
+
+/// A frame of zstd's that's to be skipped.
+fn skipped(magic: u32, holds: &[u8]) -> Vec<u8> {
+    [&magic.to_le_bytes(), &u32::try_from(holds.len()).expect("small").to_le_bytes(), holds].concat()
+}
+
+/// These frames, each of `words(100_000)`, and a table of them.
+fn seekable(frames: &[&[u8]]) -> Vec<u8> {
+    let mut table: Vec<u8> = frames.iter().flat_map(|frame| [u32::try_from(frame.len()).expect("small"), 100_000]).flat_map(u32::to_le_bytes).collect();
+    table.extend(u32::try_from(frames.len()).expect("few").to_le_bytes());
+    table.extend([0, 0xb1, 0xea, 0x92, 0x8f]);
+    [frames.concat(), skipped(0x184d_2a5e, &table)].concat()
+}
+
+/// What one file a program gives is, read how it says.
+fn one_file<'a>(program: &Arc<Program>, src: Counted<'a>) -> io::Result<Option<Contents<'a>>> {
+    Ok(match program.open(&src)? {
+        Some(Opened::File(_, way)) => Some(Contents { src: Box::new(src), of: Asked::file(program, way), reading: Arc::default() }),
+        _ => None,
+    })
+}
+
+/// What the commands packed is what was packed, of however many streams,
+/// blocks and frames, and is as long as it says without being unpacked.
+#[test]
+fn xz_and_zstd_are_one_file_read_from_anywhere() {
+    let (xz, zstd) = (program(XZ).expect("xz"), program(ZSTD).expect("zstd"));
+    let words = words(100_000);
+    let (missing, reads) = (Cell::new(None), Cell::new(0));
+    let table = seekable(&[PIPED_ZST, SIZED_ZST, PIPED_ZST]);
+    for (what, program, src, times, way, says) in [
+        ("a block", &xz, ONE_XZ.to_vec(), 1, Way::InOrder, true),
+        ("blocks", &xz, BLOCKS_XZ.to_vec(), 1, Way::Anywhere, true),
+        ("streams", &xz, [ONE_XZ, &[0; 8], BLOCKS_XZ, ONE_XZ, &[0; 4]].concat(), 3, Way::Anywhere, true),
+        ("a frame", &zstd, SIZED_ZST.to_vec(), 1, Way::InOrder, true),
+        ("a frame from a pipe", &zstd, PIPED_ZST.to_vec(), 1, Way::InOrder, false),
+        ("frames", &zstd, [&skipped(0x184d_2a50, b"1234")[..], SIZED_ZST, SIZED_ZST].concat(), 2, Way::InOrder, true),
+        ("frames with a table", &zstd, table, 3, Way::Anywhere, true),
+    ] {
+        let data = words.repeat(times);
+        let file = one_file(program, Counted(Held(&src, &missing), &reads)).expect("open").expect(what);
+        assert_eq!(file.of.way, way, "{what}");
+        assert_eq!(file.size().expect("size"), len64(&data), "{what}");
+        if way == Way::InOrder {
+            assert_eq!(file.reading.says.get().copied().flatten().is_some(), says, "{what}");
+            assert_eq!(file.reading.ran.held() == 0, says, "{what}, unpacked only if it doesn't say");
+        }
+        for at in [data.len() - 10, 0, 59_990, 100, data.len() / 2, 29_999] {
+            let read = file.read_at(u64::try_from(at).expect("small"), 40_000).expect(what);
+            assert!(read == data[at..data.len().min(at.saturating_add(40_000))], "{what} from {at}");
+        }
+        let mut all = Vec::new();
+        file.write_to(&mut all).expect(what);
+        assert!(all == data, "{what}");
+    }
+    // Only the last block, its index and what's read ahead
+    let long = [ONE_XZ; 20].concat();
+    let file = one_file(&xz, Counted(Held(&long, &missing), &reads)).expect("open").expect("xz");
+    reads.set(0);
+    assert_eq!(file.read_at(1_950_000, 10).expect("read"), words[50_000..50_010]);
+    assert!(reads.get() < 3 * ONE_XZ.len(), "{} read", reads.get());
+}
+
+/// Cut short, or with a byte changed, it's an error, unless the byte
+/// counts for nothing: never other contents.
+#[test]
+fn xz_and_zstd_that_s_damaged_is_an_error() {
+    let missing = Cell::new(None);
+    let data = words(100_000);
+    let twice = data.repeat(2);
+    let table = seekable(&[SIZED_ZST, PIPED_ZST]);
+    for (program, src, data) in [(XZ, ONE_XZ, &data), (XZ, BLOCKS_XZ, &data), (ZSTD, SIZED_ZST, &data), (ZSTD, PIPED_ZST, &data), (ZSTD, &table, &twice)] {
+        let program = program_of(program);
+        let read = |src: &[u8]| {
+            let reads = Cell::new(0);
+            let file = one_file(&program, Counted(Held(src, &missing), &reads))?.ok_or(io::ErrorKind::InvalidData)?;
+            let mut out = Vec::new();
+            file.size()?;
+            file.write_to(&mut out).map(|()| out)
+        };
+        assert_eq!(read(src).expect("whole"), *data);
+        assert!(read(&src[..src.len() / 3]).is_err());
+        let ends = src.len() - 40;
+        for at in (0..40).chain((40..ends).step_by(4_999)).chain(ends..src.len()) {
+            let mut changed = src.to_vec();
+            changed[at] ^= 0x41;
+            // All but the table of some frames is all that's in them
+            for (what, src) in [("cut", &src[..at]), ("changed", &changed)] {
+                assert!(read(src).map_or(true, |read| read == *data), "{what} at {at} of {}", changed.len());
+            }
+        }
+    }
+    for program in [XZ, ZSTD].map(program_of) {
+        for not in [&b""[..], b"words", b"\xfd7zXZ", b"\x28\xb5\x2f", &skipped(0x184d_2a50, b"")] {
+            assert!(program.open(&Held(not, &missing)).expect("open").is_none());
+        }
+    }
+}
+
+fn program_of(bytes: &[u8]) -> Arc<Program> { program(bytes).expect("program") }

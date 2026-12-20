@@ -60,6 +60,9 @@ pub struct Reading {
     pub(super) inflated: Pieces<inflate::Point>,
     pub(super) ran: Pieces<wasm::Running>,
     pub(super) anywhere: wasm::Anywhere,
+    /// How long a program says one file it makes in order is, once it's
+    /// asked, if it says.
+    pub(super) says: OnceLock<Option<u64>>,
 }
 
 impl Reading {
@@ -127,7 +130,7 @@ impl<M: InOrder> Pieces<M> {
         known().ok_or_else(|| invalid("bytes with no end".to_owned()))
     }
 
-    fn held(&self) -> usize {
+    pub fn held(&self) -> usize {
         self.0.try_lock().map_or(0, |state| {
             let each = state.now.as_ref().map_or(0, M::held);
             let pieces: usize = state.pieces.iter().map(|(_, piece)| piece.len()).sum();

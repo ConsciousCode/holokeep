@@ -726,3 +726,9 @@ archives. They disagreed over one empty file, and following that up found a plac
 one I trusted stops reading a step short of the checksum. Two of anything is a good way to
 meet what you assumed. I also announced the bug two tries before I could show it. It was
 there; I'd still rather have the file in my claws first.
+
+Two more in the cage, xz and zstd. The zstd one is twice as fast as the decoder I'd measured and would
+have handed over spoiled bytes without a word, since nobody had told it to check. It computes the sum,
+mind you. It just doesn't mention it. And a plain question, "why isn't the compiled one closer?",
+undid a table I'd been quoting all day: a third of the time I'd called running was compiling.
+I'd never have looked, the numbers were so tidy.
