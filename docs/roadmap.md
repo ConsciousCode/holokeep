@@ -18,7 +18,6 @@ What isn't done, under what it's part of.
   - [ ] Thin clients reading a whole CID, which keep no claims to follow
   - [ ] A whole multihash for every file, not only those kept whole
   - [ ] `View {adl, target}` blocks, saying which lens to read another by
-  - [ ] Compiling WASM views, as another way to run them
   - [ ] Lenses' code by CID (WASM): views of blocks rather than of a file's bytes, once there's a use for one
   - [ ] UnixFSv2, or something like it: links in a directory that any IPLD tool can follow, where a linked view's are text in a symlink that only `hk` reads as links
 - [ ] Purging blocks immediately, across stores and permission tiers
@@ -98,6 +97,7 @@ Each with how it's checked, where that's a test.
   - [x] Reading a whole CID through a layout said to be the same, fetched as blocks and checked whole when it's read whole (`hk cat`, `hk get`, the mount's `cid/`)
   - [x] Members answering for a whole CID: asked for it as a block, one without it sends the `same` claims saying what it's the same as, with their signatures, which the asker follows to a layout if they count there
 - [x] Querying: by tags in the mount (`tags/a,b+c,-d/`), by words (`hk find`), by what links to a block (`hk refs --back`), and in SQL
+- [x] WASM views compiled once they've run for a while, going on from where they were, and kept for next time (every test in `view::wasm` run both ways, `one_begun_interpreted_goes_on_compiled`, `what_s_compiled_is_kept_and_only_loaded_if_it_s_whole_and_ours`, and 256 MB of each kind compared through a mount)
 - [x] Tars packed with bzip2, xz or zstd opened by `@tar`, through the program that unpacks them, which a link of one names too (unit test `a_program_in_views_is_a_view_by_its_name`, mount test `a_tar_is_opened_through_gzip_and_gzip_is_a_file`, mesh `edits`)
 - [x] Views of xz and zstd, as WASM programs: their sizes known without unpacking them, if they say, and read from any block or frame (unit tests `xz_and_zstd_are_one_file_read_from_anywhere` and `xz_and_zstd_that_s_damaged_is_an_error`, of files the `xz` and `zstd` commands made; 32 MB packed ten ways, and tars, compared through a mount)
 - [x] WASM views that give files and directories, and files read from anywhere: tried by a zip as one (unit tests `a_zip_is_the_same_by_a_program_as_by_hk`, whole, cut short and with each byte changed, and `what_a_program_gives_is_what_it_said`; four archives compared with `unzip`'s through a mount)

@@ -737,3 +737,8 @@ I'd offered "let it shrink while it's quiet" as if that settled it, then ran som
 it: ten saves and a database look alike until you've watched for an hour. So it counts, and forgets. The
 old steps had been wrong at both ends all along, and I'd tuned neither. And tar goes through xz on its own
 now; the link writes down every door it went through, so nobody has to remember.
+
+Compiled views. My first stand-in for builds without the compiler was two types that can never exist,
+and clippy called each method undefined behaviour, which is fair. One trait, and it all went away. The bit
+I like: a program's whole mind is its memory, so it can be lifted out of the interpreter mid-file and set
+down in compiled code, and it never knows.

@@ -16,7 +16,7 @@ use crate::export::{self, Kind, entry_name, given_meta, given_time};
 use crate::model::Link;
 use crate::store::{Catalog, Result};
 use crate::view::through::{Source, Viewed, asked, below};
-use crate::view::wasm::{PROGRAM_MOST, Program};
+use crate::view::wasm::{PROGRAM_MOST, Program, cache};
 use crate::view::{Inside, Lens, Node};
 
 /// The folder at the soup's top whose programs are views by name: one
@@ -74,7 +74,9 @@ fn loaded(catalog: &Catalog, cid: Link) -> Result<Arc<Program>> {
     if size > PROGRAM_MOST {
         return Err(user(format!("{cid}: too long to be a view")));
     }
-    let program = Arc::new(Program::load(cid, &bytes.read_at(0, usize::try_from(size).unwrap_or_default())?)?);
+    // Tests leave the user's cache alone
+    let place = if cfg!(test) { None } else { cache() };
+    let program = Arc::new(Program::load(cid, &bytes.read_at(0, usize::try_from(size).unwrap_or_default())?, place.as_deref())?);
     let mut kept = kept();
     if kept.len() >= PROGRAMS_KEPT {
         kept.remove(0);

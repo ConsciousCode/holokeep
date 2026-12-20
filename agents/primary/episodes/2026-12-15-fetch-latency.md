@@ -311,3 +311,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.18.0: `src.tar.xz@tar`, through the program in `views/` that unpacks it. A link of one names each
   view gone through, `/cid/<cid>@<program>@tar`, so it outlives `views/`; older builds take that for a
   plain symlink, and don't keep what it's of.
+- 0.18.1: views compiled by wasmtime once they've run as long as compiling takes, in the background,
+  going on from the interpreter's memory. The user: "I think it's worth compilation". 3 to 4 times
+  as fast on 256 MB. Also from them: 20 s for autosave is "plenty", and, "way way way down the line",
+  an editor for holokeep with its undo tree in IPLD (in `IDEAS.md`). They're thinking about existence.

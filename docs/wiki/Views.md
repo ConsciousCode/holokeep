@@ -170,16 +170,24 @@ hk view bz2 server.log.bz2 server.log   # linked by the program's CID
   than it is: many gigabytes of zeros, say.
 - Listing a tree may run as long again, and each read of a file that's read from anywhere
   some 1.5 seconds.
-- It's interpreted, so it's some 4 to 8 times slower than the same code built in.
+- It's interpreted at first, so that it starts at once. Since 0.18.1, one that's been run for
+  about as long as compiling it takes (a tenth to a quarter of a second) is compiled in the
+  background, and what's being read goes on compiled from where it was, some 4 times as fast.
+  That's still somewhat slower than the same code built in.
+- What it compiles to is kept in `~/.cache/holokeep/views` (or under `$XDG_CACHE_HOME`), for the
+  64 programs used latest, so it's compiled once on each machine, until an update of `hk`
+  changes the compiler. It can be deleted at any time. It's never shared: it's run without
+  being checked again, so `hk` only loads what's in a directory that's yours and that nobody
+  else can write to.
 
 There are three so far. Each opens what a command packs as one file, of as many parts as
 were run together, and checks the sums it has:
 
-| Program | Opens | MB a second | Its size | Read from the middle |
+| Program | Opens | MB a second, interpreted and compiled | Its size | Read from the middle |
 |---|---|---|---|---|
-| `bz2` | `.bz2` | about 12 | known once it's all unpacked | from points kept on the way |
-| `xz` (since 0.17.2) | `.xz` | about 20 | known at once, from the index at its end | from any block, if it has several, as `xz -T0` makes of a file over some 24 MB |
-| `zstd` (since 0.17.2) | `.zst` | about 100 | known without unpacking, if zstd was given a file rather than a pipe | from any frame, if it's in the seekable format (`t2sz` makes tars so) |
+| `bz2` | `.bz2` | about 10, 33 | known once it's all unpacked | from points kept on the way |
+| `xz` (since 0.17.2) | `.xz` | about 25, 95 | known at once, from the index at its end | from any block, if it has several, as `xz -T0` makes of a file over some 24 MB |
+| `zstd` (since 0.17.2) | `.zst` | about 140, 370 | known without unpacking, if zstd was given a file rather than a pipe | from any frame, if it's in the seekable format (`t2sz` makes tars so) |
 
 - `xz` and `zstd` files that aren't so made are read from points kept on the way, as bzip2's
   are. A point is a copy of the program's memory, so one that takes over 32 MB, as `xz -9`'s does,

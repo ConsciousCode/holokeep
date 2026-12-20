@@ -7,8 +7,11 @@
 //! grows with what it reads, so one that never ends is stopped. Any of it
 //! going wrong is an error, never a shorter file.
 //!
-//! This is all that knows there's an engine, `wasmi`, which interprets. One
-//! that compiles would be another way to `run` here.
+//! One's interpreted at first (`interpreted`), and compiled once it's been
+//! run for about as long as compiling it takes (`compiled`), so a short read
+//! never waits for that, and a long one isn't slow for long. All there is of
+//! most between calls is their memory, so one can go on in the other
+//! part way through a file. Nothing else here knows which it is.
 //!
 //! The interface, which the wiki's "Views" page says more of:
 //!
@@ -27,9 +30,9 @@
 
 use std::fmt;
 use std::io;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-
-use wasmi::{Caller, Config, EnforcedLimits, Engine, Error, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, TypedResumableCall, Val, WasmParams, WasmResults};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::pieces::{InOrder, PIECE, Reading};
 use super::tree::{self, Member, Tree, path};
@@ -37,6 +40,12 @@ use super::{Bytes, Fields, Opened, Way, invalid};
 use crate::dag::len64;
 use crate::model::Link;
 use crate::unixfs::Meta;
+
+mod compiled;
+mod interpreted;
+
+use compiled::Compiled;
+pub use compiled::cache;
 
 /// The section saying what it is.
 const SECTION: &str = "hk-view";
@@ -65,11 +74,67 @@ const FUEL_A_READ: u64 = 4 << 30;
 /// The longest reason one may give for failing.
 const REASON_MOST: usize = 200;
 
-static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
-    let mut config = Config::default();
-    config.consume_fuel(true).allow_start_fn(false).enforced_limits(EnforcedLimits::strict());
-    Engine::new(&config)
-});
+/// A number given to a function of a program, or by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Num {
+    I32(u32),
+    I64(u64),
+}
+
+/// What a program stops for while it's run.
+trait Asks {
+    /// Up to this many bytes of the file from a place, and how much longer it
+    /// may run for them.
+    fn read(&mut self, at: u64, len: usize) -> io::Result<(Vec<u8>, u64)>;
+    fn size(&mut self) -> io::Result<u64>;
+}
+
+/// Why a program ended other than by finishing.
+#[derive(Debug)]
+enum Ended {
+    /// The file couldn't be read.
+    Unread(io::Error),
+    /// It ran for as long as it may.
+    TooLong,
+    /// It asked for bytes to go in memory it hasn't got.
+    NoRoom,
+    /// It said why itself.
+    Failed(String),
+    /// Anything else, as the engine says it.
+    Wrong(String),
+}
+
+/// A program being run, interpreted or compiled.
+trait Machine: Send {
+    fn has(&mut self, name: &str) -> bool;
+
+    /// Call a function of it, seeing to what it stops for.
+    fn call(&mut self, name: &str, with: &[Num], asks: &mut dyn Asks) -> Result<Option<Num>, Ended>;
+
+    fn memory(&self) -> &[u8];
+
+    /// Make its memory this.
+    fn remember(&mut self, memory: &[u8]) -> Result<(), String>;
+
+    /// How much longer it may run.
+    fn fuel(&self) -> u64;
+
+    fn set_fuel(&mut self, fuel: u64);
+}
+
+/// The text a program gives as why it failed, from its memory.
+fn reason(memory: Option<&[u8]>, text: u32, len: u32) -> String {
+    let said = || {
+        let from = memory?.get(usize::try_from(text).ok()?..)?;
+        let text = from.get(..usize::try_from(len).ok()?.min(REASON_MOST))?;
+        Some(String::from_utf8_lossy(text).replace(char::is_control, "?"))
+    };
+    said().unwrap_or_else(|| "a view failed".to_owned())
+}
+
+/// What's left to run by once this many bytes are read, which it pays for,
+/// and is given more for.
+const fn refuelled(fuel: u64, read: u64, more: u64) -> u64 { fuel.saturating_sub(read).saturating_add(more) }
 
 /// What a program's section says.
 #[derive(serde::Deserialize)]
@@ -109,7 +174,8 @@ pub struct Program {
     cid: Link,
     /// Its CID, as text.
     name: String,
-    module: Module,
+    module: wasmi::Module,
+    compiled: Arc<Compiled>,
     gives: Gives,
     resumes: bool,
     begins: Vec<(usize, Vec<u8>)>,
@@ -125,26 +191,14 @@ impl PartialEq for Program {
 
 impl Eq for Program {}
 
-/// What a program stops for.
-#[derive(Debug)]
-enum Wants {
-    Read { at: u64, into: u32, len: u32 },
-    Size,
-    Fail(String),
-}
-
-impl fmt::Display for Wants {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{self:?}") }
-}
-
-impl wasmi::errors::HostError for Wants {}
-
 impl Program {
     /// A program, if these bytes are one this build can run.
-    pub fn load(cid: Link, bytes: &[u8]) -> io::Result<Self> {
+    ///
+    /// What it's compiled to is kept in `kept`, if there's such a place.
+    pub fn load(cid: Link, bytes: &[u8], kept: Option<&Path>) -> io::Result<Self> {
         let name = cid.to_string();
         let cant = |why: &str| invalid(format!("{name} isn't a view that can be run: {why}"));
-        let module = Module::new(&ENGINE, bytes).map_err(|e| cant(&e.to_string()))?;
+        let module = interpreted::module(bytes).map_err(|e| cant(&e))?;
         let about = module.custom_sections()
             .find(|section| section.name() == SECTION)
             .ok_or_else(|| cant("it has no `hk-view` section"))?
@@ -158,7 +212,8 @@ impl Program {
             let bytes = multibase::Base::Base16Lower.decode(begins.hex.to_ascii_lowercase()).ok()?;
             (!bytes.is_empty() && begins.at.saturating_add(bytes.len()) <= BEGINS_MOST).then_some((begins.at, bytes))
         }).collect::<Option<_>>().ok_or_else(|| cant("what it begins with is no hex, or too far in"))?;
-        Ok(Self { cid, name, module, gives: about.gives, resumes: about.resumes, begins })
+        let compiled = Arc::new(Compiled::new(&name, bytes, kept));
+        Ok(Self { cid, name, module, compiled, gives: about.gives, resumes: about.resumes, begins })
     }
 
     /// Its CID, as text: what it's known by in links and keys.
@@ -183,11 +238,10 @@ impl Program {
 
     /// All it lists, as a tree.
     fn listed(self: &Arc<Self>, mut running: Running, src: &dyn Bytes) -> io::Result<Tree> {
-        let list = running.export::<(), u64>(self, "list")?;
-        running.fuelled(self, FUEL_AT_FIRST)?;
+        running.fuelled(FUEL_AT_FIRST);
         let mut tree = Tree::default();
         loop {
-            let given = running.run(self, src, list, ())?;
+            let given = running.long(self, src, "list", &[])?;
             let mut entries = Fields(running.at(self, given)?);
             if entries.0.is_empty() {
                 return Ok(tree);
@@ -225,8 +279,8 @@ impl Program {
         Some((name, Member { size: if dir { 0 } else { size }, meta, symlink: what == b'l', dir, kept }))
     }
 
-    fn wrong(&self, e: &Error) -> io::Error {
-        invalid(format!("view {}: {e}", self.name))
+    fn wrong(&self, why: &str) -> io::Error {
+        invalid(format!("view {}: {why}", self.name))
     }
 }
 
@@ -263,9 +317,8 @@ impl Asked {
 
 /// A program part way through giving what's in some bytes.
 pub struct Running {
-    store: Store<StoreLimits>,
-    instance: Instance,
-    memory: Memory,
+    machine: Box<dyn Machine>,
+    compiled: bool,
     resumes: bool,
     /// How far into the file it's read, since it was last let run on.
     read: u64,
@@ -283,35 +336,52 @@ pub struct Kept {
     made: u64,
 }
 
-impl Running {
-    fn new(program: &Program, fuel: u64) -> io::Result<Self> {
-        let wrong = |e: &Error| program.wrong(e);
-        let limits = StoreLimitsBuilder::new().memory_size(MEMORY_MOST).table_elements(1 << 16).instances(1).memories(1).tables(8).build();
-        let mut store = Store::new(&ENGINE, limits);
-        store.limiter(|limits| limits);
-        store.set_fuel(fuel).map_err(|e| wrong(&e))?;
-        let instance = linker().and_then(|linker| linker.instantiate_and_start(&mut store, &program.module)).map_err(|e| wrong(&e))?;
-        let memory = instance.get_memory(&store, "memory").ok_or_else(|| invalid(format!("view {} has no memory", program.name)))?;
-        Ok(Self { store, instance, memory, resumes: program.resumes, read: 0, given: Vec::new(), made: 0 })
+/// The file a program's of, as it's read while it runs.
+struct Reads<'a> {
+    src: &'a dyn Bytes,
+    /// How far into it it's read.
+    furthest: &'a mut u64,
+    /// How long it's waited.
+    waited: Duration,
+}
+
+impl Asks for Reads<'_> {
+    fn read(&mut self, at: u64, len: usize) -> io::Result<(Vec<u8>, u64)> {
+        let asked = Instant::now();
+        let bytes = self.src.read_at(at, len)?;
+        self.waited = self.waited.saturating_add(asked.elapsed());
+        let to = at.saturating_add(len64(&bytes));
+        // What it reads again gives it no longer
+        let fresh = to.saturating_sub(*self.furthest).min(len64(&bytes));
+        *self.furthest = to.max(*self.furthest);
+        Ok((bytes, fresh.saturating_mul(FUEL_A_BYTE)))
     }
 
-    fn export<P: WasmParams, R: WasmResults>(&self, program: &Program, name: &str) -> io::Result<TypedFunc<P, R>> {
-        self.instance.get_typed_func(&self.store, name).map_err(|e| program.wrong(&e))
+    fn size(&mut self) -> io::Result<u64> { self.src.size() }
+}
+
+impl Running {
+    fn new(program: &Program, fuel: u64) -> io::Result<Self> {
+        let (machine, compiled): (Box<dyn Machine>, _) = match program.compiled.machine(fuel) {
+            Some(machine) => (machine, true),
+            None => (Box::new(interpreted::Machine::new(&program.module, fuel).map_err(|e| program.wrong(&e))?), false),
+        };
+        Ok(Self { machine, compiled, resumes: program.resumes, read: 0, given: Vec::new(), made: 0 })
     }
 
     /// Let it run for this long, and for what it reads from now, read
     /// before or not.
-    fn fuelled(&mut self, program: &Program, fuel: u64) -> io::Result<()> {
+    fn fuelled(&mut self, fuel: u64) {
         self.read = 0;
-        self.store.set_fuel(fuel).map_err(|e| program.wrong(&e))
+        self.machine.set_fuel(fuel);
     }
 
     /// Whether the file's one it reads, and how what it gives is read.
     fn open(&mut self, program: &Program, src: &dyn Bytes) -> io::Result<Option<Way>> {
-        let open = self.export::<(), u32>(program, "open")?;
-        match self.run(program, src, open, ())? {
-            0 => Ok(None),
-            said => way_of(said).map(Some).ok_or_else(|| invalid(format!("view {} says what it reads in no way known", program.name))),
+        match self.run(program, src, "open", &[])? {
+            Some(Num::I32(0)) => Ok(None),
+            Some(Num::I32(said)) if let Some(way) = way_of(said) => Ok(Some(way)),
+            _ => Err(invalid(format!("view {} says what it reads in no way known", program.name))),
         }
     }
 
@@ -321,12 +391,24 @@ impl Running {
         let mut running = Self::new(program, FUEL_TO_OPEN)?;
         running.open(program, src)?.ok_or_else(|| invalid(format!("not something {} can open", program.name)))?;
         if let Some((id, _)) = of.member {
-            let pick = running.export::<u64, ()>(program, "pick")?;
-            running.fuelled(program, FUEL_A_READ)?;
-            running.run(program, src, pick, id)?;
+            running.fuelled(FUEL_A_READ);
+            running.run(program, src, "pick", &[Num::I64(id)])?;
         }
-        running.fuelled(program, FUEL_AT_FIRST)?;
+        running.fuelled(FUEL_AT_FIRST);
         Ok(running)
+    }
+
+    /// Go on compiled from here, if it's been compiled since it was begun,
+    /// and can be gone on with by its memory alone.
+    fn hasten(&mut self, program: &Program) {
+        if self.resumes
+            && !self.compiled
+            && let Some(mut machine) = program.compiled.machine(self.machine.fuel())
+            && machine.remember(self.machine.memory()).is_ok()
+        {
+            self.machine = machine;
+            self.compiled = true;
+        }
     }
 
     /// A piece of its memory it says is something, by where and how long.
@@ -335,67 +417,34 @@ impl Running {
         if len == 0 {
             return Ok(&[]);
         }
-        self.memory.data(&self.store).get(at..).and_then(|from| from.get(..len))
+        self.machine.memory().get(at..).and_then(|from| from.get(..len))
             .ok_or_else(|| invalid(format!("view {} gives memory it hasn't got", program.name)))
     }
 
     /// Call a function of it, reading what it stops for.
-    fn run<P: WasmParams, R: WasmResults>(&mut self, program: &Program, src: &dyn Bytes, func: TypedFunc<P, R>, with: P) -> io::Result<R> {
-        let wrong = |e: &Error| program.wrong(e);
-        let mut call = func.call_resumable(&mut self.store, with).map_err(|e| wrong(&e))?;
-        loop {
-            let stopped = match call {
-                TypedResumableCall::Finished(result) => return Ok(result),
-                TypedResumableCall::OutOfFuel(_) => return Err(invalid(format!("view {} ran for too long", program.name))),
-                TypedResumableCall::HostTrap(stopped) => stopped,
-            };
-            let answer = match stopped.host_error().downcast_ref::<Wants>() {
-                Some(&Wants::Read { at, into, len }) => Val::I32(self.put(program, src, (at, into, len))?.cast_signed()),
-                Some(Wants::Size) => Val::I64(src.size()?.cast_signed()),
-                Some(Wants::Fail(why)) => return Err(invalid(why.clone())),
-                None => return Err(wrong(stopped.host_error())),
-            };
-            call = stopped.resume(&mut self.store, &[answer]).map_err(|e| wrong(&e))?;
+    fn run(&mut self, program: &Program, src: &dyn Bytes, name: &str, with: &[Num]) -> io::Result<Option<Num>> {
+        let begun = Instant::now();
+        let mut reads = Reads { src, furthest: &mut self.read, waited: Duration::ZERO };
+        let ended = self.machine.call(name, with, &mut reads);
+        if !self.compiled {
+            program.compiled.ran(begun.elapsed().saturating_sub(reads.waited));
         }
+        ended.map_err(|ended| match ended {
+            Ended::Unread(e) => e,
+            Ended::TooLong => invalid(format!("view {} ran for too long", program.name)),
+            Ended::NoRoom => invalid(format!("view {} reads into memory it hasn't got", program.name)),
+            Ended::Failed(why) => invalid(why),
+            Ended::Wrong(why) => program.wrong(&why),
+        })
     }
 
-    /// Put some of the file in its memory, saying how much, and let it run
-    /// for longer by what it hadn't read.
-    fn put(&mut self, program: &Program, src: &dyn Bytes, (at, into, len): (u64, u32, u32)) -> io::Result<u32> {
-        let bad = || invalid(format!("view {} reads into memory it hasn't got", program.name));
-        let (into, len) = (usize::try_from(into).map_err(|_| bad())?, usize::try_from(len).map_err(|_| bad())?);
-        let end = into.checked_add(len).ok_or_else(bad)?;
-        if end > self.memory.data_size(&self.store) {
-            return Err(bad());
+    /// Call one that gives a long number.
+    fn long(&mut self, program: &Program, src: &dyn Bytes, name: &str, with: &[Num]) -> io::Result<u64> {
+        match self.run(program, src, name, with)? {
+            Some(Num::I64(number)) => Ok(number),
+            _ => Err(program.wrong(&format!("{name} doesn't give an i64"))),
         }
-        let bytes = src.read_at(at, len)?;
-        self.memory.write(&mut self.store, into, &bytes).map_err(|_| bad())?;
-        let (count, to) = (len64(&bytes), at.saturating_add(len64(&bytes)));
-        let fresh = to.saturating_sub(self.read).min(count);
-        self.read = self.read.max(to);
-        // What it reads again, it pays for
-        let fuel = self.store.get_fuel().unwrap_or_default().saturating_sub(count).saturating_add(fresh.saturating_mul(FUEL_A_BYTE));
-        self.store.set_fuel(fuel).map_err(|e| program.wrong(&e))?;
-        u32::try_from(count).map_err(|_| bad())
     }
-}
-
-/// What a program's given to call. Each stops it, for what it wants to be
-/// seen to out here, where the file is.
-fn linker() -> Result<Linker<StoreLimits>, Error> {
-    let mut linker = Linker::new(&ENGINE);
-    linker.func_wrap("hk", "read", |at: u64, into: u32, len: u32| -> Result<u32, Error> { Err(Error::host(Wants::Read { at, into, len })) })?;
-    linker.func_wrap("hk", "size", || -> Result<u64, Error> { Err(Error::host(Wants::Size)) })?;
-    linker.func_wrap("hk", "fail", |caller: Caller<'_, StoreLimits>, text: u32, len: u32| -> Result<(), Error> {
-        let memory = caller.get_export("memory").and_then(wasmi::Extern::into_memory);
-        let why = memory.and_then(|memory| {
-            let from = memory.data(&caller).get(usize::try_from(text).ok()?..)?;
-            let text = from.get(..usize::try_from(len).ok()?.min(REASON_MOST))?;
-            Some(String::from_utf8_lossy(text).replace(char::is_control, "?"))
-        });
-        Err(Error::host(Wants::Fail(why.unwrap_or_else(|| "a view failed".to_owned()))))
-    })?;
-    Ok(linker)
 }
 
 impl InOrder for Running {
@@ -408,10 +457,10 @@ impl InOrder for Running {
 
     fn piece(&mut self, src: &dyn Bytes, of: &Asked) -> io::Result<(Vec<u8>, bool)> {
         let program = &of.program;
-        let next = self.export::<(), u64>(program, "next")?;
+        self.hasten(program);
         let mut ended = false;
         while self.given.len() < PIECE {
-            let given = self.run(program, src, next, ())?;
+            let given = self.long(program, src, "next", &[])?;
             let piece = self.at(program, given)?.to_vec();
             if piece.is_empty() {
                 ended = true;
@@ -428,8 +477,8 @@ impl InOrder for Running {
 
     fn keep(&self) -> Option<Kept> {
         self.resumes.then(|| Kept {
-            memory: self.memory.data(&self.store).to_vec(),
-            fuel: self.store.get_fuel().unwrap_or_default(),
+            memory: self.machine.memory().to_vec(),
+            fuel: self.machine.fuel(),
             read: self.read,
             given: self.given.clone(),
             made: self.made,
@@ -439,14 +488,11 @@ impl InOrder for Running {
     fn go_on(kept: &Kept, of: &Asked) -> io::Result<Self> {
         let program = &of.program;
         let mut running = Self::new(program, kept.fuel)?;
-        let wrong = |why: &dyn fmt::Display| invalid(format!("view {}: {why}", program.name));
-        let more = kept.memory.len().saturating_sub(running.memory.data_size(&running.store)).div_ceil(64 << 10);
-        running.memory.grow(&mut running.store, u64::try_from(more).unwrap_or(u64::MAX)).map_err(|e| wrong(&e))?;
-        running.memory.write(&mut running.store, 0, &kept.memory).map_err(|e| wrong(&e))?;
+        running.machine.remember(&kept.memory).map_err(|e| program.wrong(&e))?;
         Ok(Self { read: kept.read, given: kept.given.clone(), made: kept.made, ..running })
     }
 
-    fn held(&self) -> usize { self.memory.data_size(&self.store).saturating_add(self.given.len()) }
+    fn held(&self) -> usize { self.machine.memory().len().saturating_add(self.given.len()) }
 }
 
 /// A program kept ready to give any part of a file, unless the last read
@@ -462,7 +508,8 @@ impl Anywhere {
             Some(running) => running,
             None => Running::ready(of, src)?,
         };
-        running.fuelled(&of.program, FUEL_A_READ)?;
+        running.hasten(&of.program);
+        running.fuelled(FUEL_A_READ);
         let given = what(&mut running)?;
         *kept = Some(running);
         drop(kept);
@@ -470,20 +517,17 @@ impl Anywhere {
     }
 
     fn length(&self, src: &dyn Bytes, of: &Asked) -> io::Result<u64> {
-        self.with(src, of, |running| {
-            let length = running.export(&of.program, "length")?;
-            running.run(&of.program, src, length, ())
-        })
+        self.with(src, of, |running| running.long(&of.program, src, "length", &[]))
     }
 
     /// This many bytes from `offset`, which it has.
     fn read(&self, src: &dyn Bytes, of: &Asked, offset: u64, size: usize) -> io::Result<Vec<u8>> {
         self.with(src, of, |running| {
-            let give = running.export::<(u64, u32), u64>(&of.program, "give")?;
             let mut out = Vec::new();
             while out.len() < size {
                 let left = size.saturating_sub(out.len());
-                let given = running.run(&of.program, src, give, (offset.saturating_add(len64(&out)), u32::try_from(left).unwrap_or(u32::MAX)))?;
+                let with = [Num::I64(offset.saturating_add(len64(&out))), Num::I32(u32::try_from(left).unwrap_or(u32::MAX))];
+                let given = running.long(&of.program, src, "give", &with)?;
                 let part = running.at(&of.program, given)?;
                 if part.is_empty() || part.len() > left {
                     return Err(invalid(format!("view {} gives {} bytes where it has {left}", of.program.name, part.len())));
@@ -515,10 +559,8 @@ impl Contents<'_> {
         }
         let program = &self.of.program;
         let mut running = Running::ready(&self.of, &*self.src)?;
-        let said = match running.export(program, "length") {
-            Ok(length) => Some(running.run::<(), u64>(program, &*self.src, length, ())?).filter(|&said| said != u64::MAX),
-            Err(_) => None,
-        };
+        let said = if running.machine.has("length") { Some(running.long(program, &*self.src, "length", &[])?) } else { None };
+        let said = said.filter(|&said| said != u64::MAX);
         Ok(*self.reading.says.get_or_init(|| said))
     }
 }

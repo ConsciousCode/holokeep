@@ -1,6 +1,6 @@
 [package]
 name = "holokeep"
-version = "0.18.0"
+version = "0.18.1"
 edition = "2024"
 
 [[bin]]
@@ -8,11 +8,13 @@ name = "hk"
 path = "src/main.rs"
 
 [features]
-default = ["net", "fuse"]
+default = ["net", "fuse", "compile"]
 # The private mesh: libp2p, and a daemon to run it
 net = ["dep:libp2p", "dep:libp2p-stream", "dep:tokio", "dep:notify", "dep:ureq", "dep:serde_json"]
 # `hk mount`: the soup as a read-only filesystem
 fuse = ["dep:fuser", "dep:libc"]
+# Views that are WASM programs compiled, once they've run for a while
+compile = ["dep:wasmtime"]
 fuser = ["dep:fuser"]
 libc = ["dep:libc"]
 
@@ -61,6 +63,7 @@ crc32fast = "1.5.4"
 flate2 = "1.1.10"
 miniz_oxide = "0.9.1"
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
+wasmtime = { version = "51.0.2", optional = true, default-features = false, features = ["runtime", "std", "cranelift", "async"] }
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde", "display"] }
 
 [lints]
@@ -98,11 +101,15 @@ serde_json = "1"
 incremental = false
 
 # Tests run WASM views, some 50 times slower on an interpreter that isn't
-# optimised
+# optimised, and compile them
 [profile.dev.package]
 wasmi = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 wasmi_core = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 wasmi_ir = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+cranelift-codegen = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+cranelift-frontend = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+regalloc2 = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wasmtime-internal-cranelift = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 
 [profile.release]
 # Symbols kept, so a stack sampled from a running daemon names its

@@ -1,9 +1,9 @@
 ---
 name: wasm-compiled-once
-description: "proposed by the user (2026-12-19), not soon: WASM programs in the soup compiled ahead of time on first run and cached by the program's CID; the cache must also be keyed by engine, settings and CPU, and only this machine's own output loaded, as compiled code is run as it is"
+description: "the user's idea, built for views in 0.18.1: WASM programs in the soup compiled once they've run a while and cached by the program's CID; the cache must also be keyed by engine, settings and CPU, and only this machine's own output loaded, as compiled code is run as it is"
 kind: decision
 date: 2026-12-19
-status: proposed
+status: accepted
 links: [derive-is-of-what-it-was, a-derive-is-signed-of-one-file-read, what-is-public]
 metadata:
   type: project
@@ -30,6 +30,23 @@ made again at will, and no one else should use it. `words.db` is the pattern.
 
 A `derive` does fit what a program *makes*: WASI hands it its files, so what it
 read is known.
+
+## Built, for views (0.18.1)
+
+The user, told it adds some 11 to 15 MB to `hk`: "I think it's worth compilation, 15 MB
+isn't *that* much in the grand scheme of things and it suffers much more than the initial
+test cases we looked at." It came to 12.7 MB. It's the `compile` feature, on by default.
+
+- **When:** once it's been interpreted for about as long as compiling takes (1 µs a byte of
+  it), in the background. It's the rent-or-buy rule: never over twice the best that could
+  have been done, without knowing how much there'll be to read. No setting.
+- **Going over part way:** a program that says it `resumes` has all it knows in its memory
+  between calls, so the memory's copied over. One that doesn't is compiled from its next start.
+- **Kept** in `~/.cache/holokeep/views`, 64 at most, by CID and wasmtime's own hash of its
+  version, settings and CPU, with a SHA-256 in front against damage (not against an attacker:
+  for that, the directory must be the user's, and writable by nobody else).
+- 256 MB through a mount, 0.18.0 and 0.18.1: zstd 1.7 s and 0.7, xz 10 and 2.8, bzip2 27 and 8.
+- Fuel is still counted, at some 15 to 25% of the speed, as it's what stops one that never ends.
 
 ## What comes before it
 

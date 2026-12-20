@@ -29,4 +29,7 @@ spent quiet is enough instead. Simulated on writers, old rule and new:
 for someone typing for hours. `pace=` in the rules holds one further back. Before changing the numbers, run
 such writers through the new rule and the old.
 
+Told that typing for hours now waits some 20 s, where it was 1 s: "20s is within a margin of
+error for autosave so I think it's plenty" (the user, 2026-12-19).
+
 See [[homeostasis-over-hyperparameters]].

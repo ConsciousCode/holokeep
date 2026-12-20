@@ -5,6 +5,11 @@ use super::super::tree::Found;
 use super::super::zip::{self, tests::{Put, zipped}};
 use super::*;
 
+thread_local! {
+    /// Whether programs here are compiled before they're run.
+    static COMPILED: Cell<bool> = const { Cell::new(false) };
+}
+
 /// The view of bzip2 that's built in `views/`.
 pub const BZ2: &[u8] = include_bytes!("../../../views/bz2.wasm");
 
@@ -30,7 +35,12 @@ impl Bytes for Held<'_> {
 }
 
 fn program(bytes: &[u8]) -> io::Result<Arc<Program>> {
-    Program::load(crate::claim::tag("a view").expect("cid"), bytes).map(Arc::new)
+    let program = Program::load(crate::claim::tag("a view").expect("cid"), bytes, None)?;
+    #[cfg(feature = "compile")]
+    if COMPILED.get() {
+        program.compiled.compile();
+    }
+    Ok(Arc::new(program))
 }
 
 fn contents<'a>(program: &Arc<Program>, data: &'a [u8], missing: &'a Cell<Option<u64>>) -> Contents<'a> {
@@ -448,3 +458,96 @@ fn xz_and_zstd_that_s_damaged_is_an_error() {
 }
 
 fn program_of(bytes: &[u8]) -> Arc<Program> { program(bytes).expect("program") }
+
+/// All of the above again, compiled, and what only that does.
+#[cfg(feature = "compile")]
+mod compiled {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+    use crate::testutil::Scratch;
+
+    /// The same test, of programs compiled first.
+    macro_rules! compiled {
+        ($($test:ident)*) => { $(
+            #[test]
+            fn $test() {
+                COMPILED.set(true);
+                super::$test();
+            }
+        )* };
+    }
+
+    compiled! {
+        bzip2_is_one_file_of_all_its_runs_read_from_anywhere
+        bzip2_cut_short_or_changed_is_an_error
+        a_program_that_s_wrong_is_stopped
+        a_program_is_gone_back_to_only_if_it_says_so
+        a_zip_is_the_same_by_a_program_as_by_hk
+        a_zip_with_long_records_is_the_same_by_both
+        a_file_read_from_anywhere_reads_only_what_s_asked_for
+        what_a_program_gives_is_what_it_said
+        xz_and_zstd_are_one_file_read_from_anywhere
+        xz_and_zstd_that_s_damaged_is_an_error
+    }
+
+    #[test]
+    fn one_begun_interpreted_goes_on_compiled() {
+        let data = words(3 << 20);
+        let packed = bzip2(&data);
+        let program = program(BZ2).expect("program");
+        let missing = Cell::new(None);
+        let bz2 = contents(&program, &packed, &missing);
+        let half = data.len() / 2;
+        let same = bz2.read_at(0, half).expect("the first half") == data[..half];
+        assert!(same, "the first half");
+        program.compiled.compile();
+        assert!(program.compiled.machine(0).is_some(), "compiled");
+        let same = bz2.read_at(len64(&data[..half]), data.len()).expect("the rest") == data[half..];
+        assert!(same, "the rest");
+    }
+
+    #[test]
+    fn one_run_for_long_enough_is_compiled() {
+        let data = words(9 << 20);
+        let packed = bzip2(&data);
+        let program = program(BZ2).expect("program");
+        let missing = Cell::new(None);
+        assert!(program.compiled.machine(0).is_none(), "not before it's run");
+        let same = contents(&program, &packed, &missing).read_at(0, data.len()).expect("read") == data;
+        assert!(same, "read");
+        let begun = Instant::now();
+        while program.compiled.machine(0).is_none() {
+            assert!(begun.elapsed() < Duration::from_mins(1), "never compiled");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn what_s_compiled_is_kept_and_only_loaded_if_it_s_whole_and_ours() {
+        let scratch = Scratch::new("compiled-kept");
+        let dir = scratch.0.join("views");
+        let load = || Program::load(crate::claim::tag("a view").expect("cid"), BZ2, Some(&dir)).expect("program");
+        let ready = || load().compiled.machine(0).is_some();
+        assert!(!ready(), "nothing's kept yet");
+        load().compiled.compile();
+        assert!(ready(), "loaded");
+        assert_eq!(fs::metadata(&dir).expect("there").permissions().mode() & 0o777, 0o700);
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o770)).expect("set");
+        assert!(!ready(), "others could have written it");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("set");
+        assert!(ready(), "ours again");
+
+        let kept: Vec<_> = fs::read_dir(&dir).expect("list").map(|entry| entry.expect("entry").path()).collect();
+        let [kept] = kept.as_slice() else { panic!("{kept:?}") };
+        let mut code = fs::read(kept).expect("read");
+        let middle = code.len() / 2;
+        code[middle] ^= 1;
+        fs::write(kept, &code).expect("write");
+        assert!(!ready(), "changed");
+        load().compiled.compile();
+        assert!(ready(), "kept anew");
+    }
+}
