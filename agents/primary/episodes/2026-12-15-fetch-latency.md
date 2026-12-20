@@ -294,3 +294,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   bug before I had a file that showed it, and two tries passed before one did. The user saw
   that a linked view is no link to other IPLD tools, and asked when UnixFSv2 should come
   ([[linked-views-are-opaque-to-ipld]]).
+- 0.17.1: the mesh's `edits` failed under load, twice. The second time the log was kept: the
+  wiki had slowed to a commit every 600 s at most, partly from commits that `hk note` and `hk derive`
+  ask for. Those don't count towards the pace now. I'd noted that as a suspicion and let it
+  lie. The first failure's log was cut by my own `tail`, so it's only likely the same.

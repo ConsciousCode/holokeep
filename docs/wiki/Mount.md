@@ -538,6 +538,9 @@ The pace starts at zero and moves through the steps 5 s, 30 s, 2 min and 10 min:
 - It speeds up by a step after a commit that comes more than ten times the pace plus a
   minute after the previous one.
 
+Commits that a command asks for (see [[#From outside: `hk fs`]]) don't count, since
+0.17.1: before, running a few, such as `hk note`, slowed the ones after.
+
 So notes that are saved occasionally are committed immediately, while a continuously
 written database settles at a commit every 10 min. The mount reports when an anchor's
 pace changes.

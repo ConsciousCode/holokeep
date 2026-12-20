@@ -664,7 +664,10 @@ impl Committer {
                     let pace = self.of(&anchor, |it| {
                         it.settled = changes;
                         let was = it.pace;
-                        it.committed(now);
+                        // One asked for says nothing of how often it's written to
+                        if !self.asked.load(Ordering::Relaxed) {
+                            it.committed(now);
+                        }
                         (was != it.pace).then_some(it.pace)
                     });
                     eprintln!("{anchor} is {value} now");

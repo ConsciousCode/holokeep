@@ -2690,6 +2690,30 @@ mod tests {
         AnyCid::V1(importer.add_path(&out, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid)
     }
 
+    /// Commits that commands ask for, as `hk note` does, don't make an
+    /// anchor one that's written to often.
+    #[test]
+    fn commits_asked_for_leave_the_pace_alone() {
+        let scratch = Scratch::new("mount-asked");
+        let (soup, anchor, repo) = writable(&scratch);
+        let dir = ino(&soup, &format!("anchors/{anchor}")).expect("anchor").ino.0;
+        let write = |name: &str| {
+            let (_, fh) = soup.create(dir, OsStr::new(name)).expect("create");
+            soup.write(fh, 0, b"words").expect("write");
+            soup.release(fh);
+        };
+        for name in ["one", "two", "three", "four"] {
+            let was = value(&repo, &anchor);
+            write(name);
+            soup.committer.commit_whole(&mut Catalog::open_repo(&repo).expect("catalog"));
+            assert_ne!(value(&repo, &anchor), was, "{name}: committed when asked");
+        }
+        let was = value(&repo, &anchor);
+        write("five");
+        soup.committer.commit_as_of(&mut Catalog::open_repo(&repo).expect("catalog"), false, std::time::Instant::now() + Duration::from_secs(2));
+        assert_ne!(value(&repo, &anchor), was, "once it's quiet, as any other");
+    }
+
     #[test]
     fn a_file_left_open_is_committed_as_it_was_synced() {
         let scratch = Scratch::new("mount-fsync");
