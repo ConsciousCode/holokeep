@@ -715,3 +715,8 @@ have a soft spot for tar: no index, no apologies, every header summed in octal.
 Moved the views' reading out of the mount, and the mount's part shrank from some 400 lines
 to 130. It had never needed to be there. `unzip` quietly drops an escape character from a
 name, and we don't; I'd rather show it as `?` and keep what the zip says.
+
+The soup runs something now. Sixty kilobytes of somebody else's bzip2, with no clock and no
+door, stopped each time it wants a bite and handed it through the bars. It's the first thing
+in the hoard that does anything, and the ward held: I wrote it a dozen bad cousins and all of
+them were stopped. Nearly told myself a trial had failed when it had run yesterday's build.

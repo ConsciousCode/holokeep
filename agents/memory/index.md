@@ -55,6 +55,7 @@ become. Add a line to the right index for each new note.
 - [built-in-views-are-late-bound](decisions/built-in-views-are-late-bound.md): `hk view` is a symlink, `/cid/<cid>@zip`; built-in views by name, WASM ones by CID
 - [Few views built in](decisions/few-views-built-in.md) — zip, tar and gzip; any more as WASM
 - [WASM interpreted first](decisions/wasm-interpreted-first.md) — wasmi, and what it, wasmtime and Pulley measured; compiling grafted on later
+- [How WASM views are called](decisions/wasm-view-interface.md) — stopped to be given bytes, memory copied to go back, 9P's verbs without its sessions
 - [parents-are-name-at-caret](decisions/parents-are-name-at-caret.md): `name@^/` lists the folders a block is in, once each; replaced `@=` in 0.12.11
 - [tag-names-percent-encoded](decisions/tag-names-percent-encoded.md): tags/ writes `/` `%` NUL as %2F %25 %00, no substitutes; mime:type/subtype and mime:type/*
 - [local-value-and-uses](decisions/local-value-and-uses.md): one fading `uses` count per leaf, also trim's order

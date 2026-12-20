@@ -283,3 +283,7 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - 0.15.8: views without a mount: `hk cat`, `get`, `fs ls` and `fs stat` of
   `photos.zip@zip/2019`. The reading moved out of the mount, so both use the same. The user
   would have further views be WASM, not built in ([[few-views-built-in]]).
+- 0.16.0: WASM views, on wasmi: `views/bz2.wasm` in the soup makes `@bz2`. Measured first
+  against wasmtime and Pulley, at the user's word that the interpreter comes first. My
+  first limits, set from bzip2's fuel alone, would have let a loop run for over a minute: fuel
+  isn't time.
