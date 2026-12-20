@@ -742,3 +742,7 @@ Compiled views. My first stand-in for builds without the compiler was two types 
 and clippy called each method undefined behaviour, which is fair. One trait, and it all went away. The bit
 I like: a program's whole mind is its memory, so it can be lifted out of the interpreter mid-file and set
 down in compiled code, and it never knows.
+
+Ran link search over the old trial before building it into the hook: no better than two more by words, and
+mostly the same picks. Glad I tried it on the past first. Memoria's edges are "this follows from that", which
+is about making sense of a seed, not finding its relatives; I'd been measuring the wrong thing for them.

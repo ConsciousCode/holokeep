@@ -317,3 +317,6 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
   an editor for holokeep with its undo tree in IPLD (in `IDEAS.md`). They're thinking about existence.
 - 0.18.2: compiling begins as a program's loaded, as the user asked: "we'll want the binary later even if
   the interpreter runs faster". Then we talked over existence (push-based recall), nothing built.
+- The user's memoria (`~/soup/coding/memoria`): a DAG of memories, seeds then bounded search, ACTs. Link
+  search from the recall hook's seeds, tried on the old trial: no better than words (in `recall-is-pushed`).
+  The user asked whether Obsidian links need IPLD now; I said no, later as a `derive` made at commit.

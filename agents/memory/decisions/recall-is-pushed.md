@@ -67,5 +67,21 @@ messages, so expect a little less. A note is shown once in a session till a
 compaction. What it showed is in `agents/primary/private/recalled.jsonl`: judge
 it by what was opened after, once there are some weeks of it.
 
+**Following links from what stands out** (2026-12-20; the user, on memoria's seeds and
+bounded search: "Link search is a fantastic first test case"). On the same messages, the
+neighbours of what's shown, both ways along `[[links]]` and `links:`, ranked by their own words:
+
+| shown beside the seeds | right | messages with a right one (of 61) |
+|---|---|---|
+| nothing more | | 31 |
+| the two nearest by links | 14 of 108 (13%) | 39 |
+| the next two by words | 16 of 122 (13%) | 42 |
+
+Links did no better than words. Half their picks were the same, and every right one words had
+in their first six. These notes are densely linked and use the messages' own words, and "right"
+favours words, so this says little of things that share no words (photos, old documents).
+Memoria's links are of another kind too: a memory's parents, followed to understand it, not to
+find more like it. That would be judged by whether a context makes sense, not by this.
+
 **So, proposed:** words first, which need no model, then MiniLM beside them,
 as good here as models several times slower.
