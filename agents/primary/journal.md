@@ -756,3 +756,7 @@ leaves are the very ones Kubo makes of the file alone, without anyone agreeing t
 unpacked files are one hoard. The program only points; hk holds the knife, so a bad chunker can only waste
 room, never lie. My zip64 reader trusted the wrong end record first: the test's writer left zip64's count at
 nought, and the spec says to read the big record only where the small one says "too big". The test caught it.
+
+Rules naming chunkers. The neat part was where the name gets looked up: the importer can't hold the catalog
+(it's lent out as the sink), so it asks the sink. The sink *is* the catalog's hand, after all. Broke the overlay's
+line on purpose to see the test go red first; it did.

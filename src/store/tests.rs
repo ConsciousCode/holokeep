@@ -5059,6 +5059,52 @@ fn a_watched_directory_leaves_out_what_its_rules_say() {
     assert_eq!(names_in(&catalog, &entry(&catalog, &imported, "notes")), ["a.txt", "keep.log"], "a nearer rules file says over, and is a dotfile");
 }
 
+/// The chunkers' program for tars, as built in `chunkers/`.
+pub const TAR_CHUNKER: &[u8] = include_bytes!("../../chunkers/tar.wasm");
+
+/// Make the root's top hold `chunkers/tar.wasm`, and these rules.
+pub fn root_with_chunkers(catalog: &mut Catalog, top: &Path, rules: &str) {
+    std::fs::create_dir_all(top.join(crate::fs::CHUNKERS)).expect("mkdir");
+    std::fs::write(top.join(crate::fs::CHUNKERS).join("tar.wasm"), TAR_CHUNKER).expect("write");
+    std::fs::write(top.join(".souprules"), rules).expect("write");
+    let value: Link = Importer { hidden: true, ..Importer::default() }.add_path(top, &mut Copying::new(catalog), &mut |_, _| {}).expect("import").expect("top").cid.into();
+    let root = catalog.root_anchor().expect("root").expect("a root");
+    catalog.set_anchor(&root, &value).expect("set");
+}
+
+/// Whether a file's root links to this leaf.
+pub fn has_leaf(catalog: &Catalog, file: &Link, leaf: &Link) -> bool {
+    let block = catalog.get_block(file).expect("get").expect("there");
+    crate::links::links(file.codec(), block.data()).expect("links").contains(leaf)
+}
+
+#[test]
+fn a_watched_directory_is_cut_as_its_rules_say() {
+    let scratch = Scratch::new("watch-chunker");
+    let member = content(100_000, 3);
+    let tarred = crate::view::tar::tests::tar(&[("member", b'0', &member, "")]);
+    let watched = scratch.path().join("watched");
+    std::fs::create_dir_all(watched.join("sub")).expect("mkdir");
+    for (path, data) in [("a.tar", &tarred[..]), ("plain.tar", &tarred), ("sub/.souprules", b"*.tar chunker=size\n"), ("sub/b.tar", &tarred), ("c.zip", b"no chunker by that name")] {
+        std::fs::write(watched.join(path), data).expect("write");
+    }
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    root_with_chunkers(&mut catalog, &scratch.path().join("top"), "*.tar chunker=tar\nplain.tar chunker=size\n*.zip chunker=missing\n");
+
+    let (_, imported) = catalog.batch(|catalog| catalog.import_mounted(&Importer::default(), &watched, &mut |_, _| {})).expect("import");
+    let by_size = |data: &[u8]| -> Link { Importer::default().add_file(data, &mut crate::dag::NullSink).expect("import").cid.into() };
+    let (cut, leaf) = (entry(&catalog, &imported, "a.tar"), by_size(&member));
+    assert!(has_leaf(&catalog, &cut, &leaf), "the tar's member is a leaf of its own");
+    assert_ne!(cut, by_size(&tarred));
+    assert_eq!(entry(&catalog, &imported, "plain.tar"), by_size(&tarred), "a later rule says over");
+    assert_eq!(entry(&catalog, &entry(&catalog, &imported, "sub"), "b.tar"), by_size(&tarred), "a nearer rules file says over");
+    assert_eq!(entry(&catalog, &imported, "c.zip"), by_size(b"no chunker by that name"), "one that isn't there cuts by size");
+    let said = catalog.attrs_of(cut.multihash()).expect("attrs");
+    let program = crate::fs::chunker_named(&catalog, "tar").expect("named").expect("there");
+    assert_eq!(said.get(crate::claim::Attr::CHUNKER).and_then(|heads| heads.first()).and_then(|(_, attr)| attr.value().cloned()), Some(crate::claim::Value::Link(program.cid().clone())));
+    assert!(!catalog.attrs_of(by_size(&tarred).multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER), "what's cut by size says nothing");
+}
+
 #[test]
 fn a_watch_stopped_stays_as_it_was_and_whats_unchanged_isnt_read_again() {
     use std::os::unix::fs::PermissionsExt as _;

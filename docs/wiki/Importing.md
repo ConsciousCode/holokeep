@@ -103,8 +103,9 @@ holokeep's repo has three:
 - It runs under the same limits as a view, interpreted at first and compiled in the
   background. `fastcdc` reads every byte, so 256 MB took 0.8 s where cutting by size took
   0.5 s; `tar` and `zip` read only their headers.
-- Only `hk add` in a repo of your own takes one, so far: not `hk watch add`, the mount, a
-  thin client or another user's repo.
+- `.souprules` names one for what's saved through the mount and what's watched, as
+  `*.tar chunker=tar` (since 0.18.4; see [[Rules]]). `hk add -s` takes one in a repo of your
+  own, but not from a thin client or in another user's repo, so far.
 
 **Writing one.** It's built as a view is, with `gives = "cuts"` in its `hk-view` section.
 `open()` says 1 if it cuts the file, or 0 to have it cut by size; then each `next()` is the

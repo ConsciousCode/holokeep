@@ -2059,13 +2059,13 @@ fn open_repo(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
 /// `repo`, where there is one.
 fn importer(chunker: &str, max_file_links: usize, hidden: bool, repo: Option<&Catalog>) -> anyhow::Result<Importer> {
     let (chunk_size, cut) = match ChunkerType::parse(chunker) {
-        Some(ChunkerType::Size(chunk_size)) => (chunk_size, None),
+        Some(ChunkerType::Size(chunk_size)) => (chunk_size, holokeep::import::Cut::default()),
         Some(ChunkerType::Rabin { .. }) => anyhow::bail!("unsupported chunker {chunker:?}: for cuts by what's in a file, there's `fastcdc`"),
         None => {
             let repo = repo.context("a chunker that's a program is used by `hk add` in a repo of your own, and nowhere else yet")?;
             let program = holokeep::fs::chunker_named(repo, chunker)?
                 .with_context(|| format!("no chunker {chunker:?}: it's size-[bytes], or a program in the soup's chunkers/, or one by its CID"))?;
-            (holokeep::import::CHUNK_SIZE, Some(holokeep::import::Cut::new(program)))
+            (holokeep::import::CHUNK_SIZE, holokeep::import::Cut::by(program))
         },
     };
     if chunk_size == 0 || max_file_links < 2 {
@@ -2261,11 +2261,7 @@ fn add_here(dir: Option<PathBuf>, command: Command) -> anyhow::Result<()> {
         } else {
             add(&importer, &path, quiet, &mut Copying::new(repo))?
         };
-        if let Some(cut) = &importer.cut {
-            for root in cut.taken() {
-                repo.set_attr(&root, Attr::CHUNKER, Some(Value::Link(cut.program.cid().clone())))?;
-            }
-        }
+        repo.say_cut(&importer.cut)?;
         if !no_keep {
             repo.keep_as(&added.root, copies)?;
         }

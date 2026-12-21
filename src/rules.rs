@@ -7,6 +7,7 @@
 //! .obsidian/   detach
 //! *.db         pace=30s
 //! cache/       app=obsidian inline
+//! *.tar        chunker=tar
 //! ```
 //!
 //! A pattern without a slash but at its end matches a name anywhere
@@ -40,7 +41,7 @@ pub const FILE: &str = ".souprules";
 pub const MOST: usize = 64 * 1024;
 
 /// What the rules say of something made.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Whether a directory is made an anchor of its own, mounted where
     /// it's made, rather than part of the anchor it's in.
@@ -55,16 +56,23 @@ pub struct Settings {
     /// Whether what's by this name in a watched directory is left out of
     /// what's imported of it. So far, the mount makes no use of it.
     pub skip: Option<bool>,
+    /// What a file by this name is cut into leaves by, as it's imported:
+    /// a program in the soup's `chunkers/` or by its CID, as `hk add -s`
+    /// names one, or `size`, every 1 MiB, as it is otherwise.
+    pub chunker: Option<std::sync::Arc<str>>,
 }
+
+/// What `chunker=` says to cut by size alone, as an outer rule may not.
+pub const BY_SIZE: &str = "size";
 
 impl Settings {
     /// These, with what `over` says over them.
     fn and(self, over: Self) -> Self {
-        Self { detach: over.detach.or(self.detach), pace: over.pace.or(self.pace), copies: over.copies.or(self.copies), skip: over.skip.or(self.skip) }
+        Self { detach: over.detach.or(self.detach), pace: over.pace.or(self.pace), copies: over.copies.or(self.copies), skip: over.skip.or(self.skip), chunker: over.chunker.or(self.chunker) }
     }
 
     /// Whether what they're said of is left out.
-    pub fn skipped(self) -> bool {
+    pub fn skipped(&self) -> bool {
         self.skip == Some(true)
     }
 }
@@ -125,7 +133,7 @@ impl Rules {
             let applies = (dir || !rule.dir_only)
                 && rule.app.as_deref().is_none_or(|wanted| app == Some(wanted))
                 && glob(&rule.pattern, if rule.path { rel } else { name });
-            if applies { settings.and(rule.settings) } else { settings }
+            if applies { settings.and(rule.settings.clone()) } else { settings }
         })
     }
 }
@@ -150,7 +158,8 @@ impl Rule {
                 Some(("app", app)) if !app.is_empty() => rule.app = Some(app.to_owned()),
                 Some(("copies", "0")) => return Err("copies=0 isn't yet: a cache dropped under pressure would be left half there".to_owned()),
                 Some(("copies", copies)) => rule.settings.copies = Some(copies.parse().ok().filter(|&copies| copies > 0).ok_or_else(|| format!("{copies:?} isn't a number of copies"))?),
-                _ => return Err(format!("{word:?} isn't a setting: detach, inline, skip, include, pace=<time>, copies=<n> or app=<name>")),
+                Some(("chunker", name)) if !name.is_empty() && !name.contains('/') => rule.settings.chunker = Some(name.into()),
+                _ => return Err(format!("{word:?} isn't a setting: detach, inline, skip, include, pace=<time>, copies=<n>, chunker=<name> or app=<name>")),
             }
         }
         Ok(rule)
@@ -246,5 +255,17 @@ mod tests {
         assert_eq!(rules.0.len(), 2);
         assert_eq!(errors.len(), 5, "{errors:?}");
         assert!(errors.first().is_some_and(|e| e.starts_with("line 4:")), "{errors:?}");
+    }
+
+    #[test]
+    fn a_chunker_is_named_and_a_nearer_rule_says_over() {
+        let (rules, errors) = Rules::parse("*.tar chunker=tar\nplain.tar chunker=size\n*.zip chunker=\n*.img chunker=a/b\n");
+        assert_eq!(errors.len(), 2, "no name, or a path: {errors:?}");
+        let chunker = |name: &str| rules.apply(Settings::default(), Path::new(name), false, None).chunker;
+        assert_eq!(chunker("x/a.tar").as_deref(), Some("tar"));
+        assert_eq!(chunker("plain.tar").as_deref(), Some(BY_SIZE));
+        assert_eq!(chunker("a.zip"), None);
+        let nearer = Rules::parse("a.tar include\n").0;
+        assert_eq!(nearer.apply(rules.apply(Settings::default(), Path::new("a.tar"), false, None), Path::new("a.tar"), false, None).chunker.as_deref(), Some("tar"), "kept where nothing says otherwise");
     }
 }

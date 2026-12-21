@@ -63,6 +63,7 @@ __pycache__/   copies=1
 | `pace=<time>` | An anchor mounted under this name is committed (its changes saved into the soup) at most this often, in addition to respecting its own pace (see [[Mount#Committing]]). Times are written like `30s`, `5m`, `1h` or `0`. |
 | `skip` | Something with this name in a watched directory isn't imported. In the mount, something new with this name stays in the anchor's work directory and isn't committed. |
 | `include` | Something with this name is imported after all, even though an earlier rule said `skip`. |
+| `chunker=<name>` | A file with this name is cut into leaves by this chunker as it's committed or imported: a program in the soup's `chunkers/`, or one by its CID, as `hk add -s` names one (see [[Importing#Chunkers: cutting where a program says]]); `chunker=size` cuts it every 1 MiB, as it is otherwise, where an earlier rule named one. One that isn't there is said once, and what it would cut is cut by size (since 0.18.4). |
 | `app=<name>` | The rule applies only to things created by the application with this name, identified from the process making the request, via `/proc/<pid>/comm`. |
 
 ## Built-in rules
@@ -101,9 +102,23 @@ imports them once they've finished and been renamed to their final names.
 
 The built-in rules apply, then the rules file at the top of the root, then each
 `.souprules` file in the watched directory and below, from the top down, with each
-file's paths relative to its own directory. So far only `skip` and `include` have any
-effect there. `app=` can't work, because a change on disk isn't known to come from any
+file's paths relative to its own directory. So far only `skip`, `include` and `chunker=`
+have any effect there. `app=` can't work, because a change on disk isn't known to come from any
 particular application.
+
+### `chunker=`
+
+A chunker named by a rule cuts what's saved through the mount, as each anchor's committed,
+and what a watched directory imports, as `hk add -s` would. Only what's read again is cut
+again: a file already in the soup keeps the leaves it has till it changes, so a rule added
+later takes effect file by file. What's cut so says which program cut it, as `hk.chunker`.
+
+```
+*.tar       chunker=tar
+*.zip       chunker=zip
+*.img       chunker=fastcdc
+VMs/*.qcow2 chunker=fastcdc
+```
 
 ### Other settings
 
@@ -122,4 +137,4 @@ Not yet implemented:
 - `copies=0`, meaning a cache that the mesh may drop entirely when space is short,
   which requires dropping whole anchors at once so that nothing is left half present.
 
-Source: `src/mount/rules.rs`, `src/mount.rs` (`settings_for`, `rules_at`), `src/mount/write.rs` (`mkdir_by`, `anchor_at`).
+Source: `src/rules.rs`, `src/import.rs` (`add_path_by`), `src/store/overlay.rs` (`overlay_file`), `src/mount.rs` (`settings_for`, `rules_at`), `src/mount/write.rs` (`mkdir_by`, `anchor_at`).

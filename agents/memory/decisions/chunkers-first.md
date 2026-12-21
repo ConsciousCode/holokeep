@@ -29,11 +29,18 @@ in the soup's `chunkers/`, or by CID: `hk add -s tar`. Between its cuts, every
 Files under 16 KiB in an archive aren't cut around. The root says
 `hk.chunker = <program CID>`. Kubo's layout stays the default.
 
+**Rules (0.18.4).** The user: "Go ahead on .souprules". `chunker=<name>` in
+`.souprules`, `chunker=size` to cut by size below a rule naming one. The
+importer asks its sink for the program by name (`BlockSink::chunker`), as the
+catalog is what can find it, so the watch and the mount's commits get it
+with no more plumbing; `Settings` is no longer `Copy`. A name that can't be
+had is said once and cuts by size: a save isn't refused for it.
+
 **Left, for next:**
-- `.souprules` naming a chunker (`*.tar chunker=tar`), for the mount and
-  watched folders: `Settings` is `Copy`, and the watch rebuilds its importer
-  (`store.rs`, `watch`), so both need the program carried through.
-- A file saved again through the mount keeping the chunker it was cut by.
+- A file saved again through the mount keeping the chunker it was cut by,
+  where no rule names one (`hk.chunker` on what it was says which).
+- The mount's fold check (`folded`, `overlay.rs`) imports with no chunker, so a
+  file a rule cuts is never taken as unchanged there: it's only read again.
 - Extractors (#2), then outside sources (#3) as jobs. For hexchat's logs,
   `hk watch add ~/.config/hexchat/logs` imports them as they grow already;
   reading them as messages is the extractor and entries side.

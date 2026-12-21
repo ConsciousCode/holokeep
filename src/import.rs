@@ -10,7 +10,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use bytes::Bytes;
+use std::sync::Arc;
+
 use crate::view::Bytes as _;
+use crate::view::wasm::Program;
 
 use crate::block::Block;
 use crate::chunker::{Chunker, SizeChunker};
@@ -39,27 +42,32 @@ pub struct Importer<F = BalancedLayout, D = DynamicDirectory> {
     /// Record each file's mode and mtime, and each directory's mtime, on its root (`ipfs add
     /// --preserve-mode --preserve-mtime`), which gives it a CID of its own.
     pub preserve: bool,
-    /// A program saying where files are cut into leaves, if not by size
-    /// alone.
-    pub cut: Option<Cut>,
+    /// What cuts files into leaves, if not size alone, and what it's cut.
+    pub cut: Cut,
 }
 
-/// A program saying where files are cut, as `hk add -s tar` names one,
-/// and the files it's cut, by their roots.
+/// The program saying where files are cut into leaves, as `hk add -s tar`
+/// names one, if any, unless rules name another (`chunker=`); and each file
+/// a program's cut, by its root, beside the program.
+#[derive(Default)]
 pub struct Cut {
-    pub program: std::sync::Arc<crate::view::wasm::Program>,
-    cut: std::sync::Mutex<Vec<crate::model::Link>>,
+    pub program: Option<Arc<Program>>,
+    cut: std::sync::Mutex<Vec<(crate::model::Link, crate::model::Link)>>,
 }
 
 impl Cut {
-    pub fn new(program: std::sync::Arc<crate::view::wasm::Program>) -> Self {
-        Self { program, cut: std::sync::Mutex::default() }
+    pub fn by(program: Arc<Program>) -> Self {
+        Self { program: Some(program), ..Self::default() }
     }
 
-    /// The roots of the files it's cut since this was last asked, which
-    /// those it didn't cut aren't among.
-    pub fn taken(&self) -> Vec<crate::model::Link> {
+    /// The roots of the files a program's cut since this was last asked,
+    /// each with the program: those cut by size aren't among them.
+    pub fn taken(&self) -> Vec<(crate::model::Link, crate::model::Link)> {
         std::mem::take(&mut *self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn note(&self, root: &DagLink, program: &Program) {
+        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((root.cid.clone().into(), program.cid().clone()));
     }
 }
 
@@ -99,7 +107,7 @@ impl Default for Importer {
             hidden: false,
             rules: None,
             preserve: false,
-            cut: None,
+            cut: Cut::default(),
         }
     }
 }
@@ -127,9 +135,24 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         sink: &mut impl BlockSink,
         report: &mut impl FnMut(&Path, &DagLink),
     ) -> io::Result<Option<DagLink>> {
+        // A file alone is cut as the rules say of its name
+        let name = path.file_name().map_or(path, Path::new);
+        let settings = self.rules.as_ref().map(|rules| rules.apply(crate::rules::Settings::default(), name, false, None)).unwrap_or_default();
+        self.add_path_by(path, sink, report, settings.chunker.as_deref())
+    }
+
+    /// As `add_path`, a file being cut by the chunker named, as
+    /// `.souprules` names one, if any (`crate::rules::Settings::chunker`).
+    pub fn add_path_by(
+        &self,
+        path: &Path,
+        sink: &mut impl BlockSink,
+        report: &mut impl FnMut(&Path, &DagLink),
+        chunker: Option<&str>,
+    ) -> io::Result<Option<DagLink>> {
         let kind = fs::symlink_metadata(path)?.file_type();
         let link = if kind.is_file() {
-            self.import_file(path, sink)?
+            self.import_file(path, sink, chunker)?
         }
         else if kind.is_dir() {
             let ruled = self.rules.iter().map(|rules| (path.to_path_buf(), rules.clone())).collect();
@@ -152,14 +175,23 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
     }
 
     /// Import a file, telling the sink where each leaf came from.
-    fn import_file(&self, path: &Path, sink: &mut impl BlockSink) -> io::Result<DagLink> {
+    fn import_file(&self, path: &Path, sink: &mut impl BlockSink, chunker: Option<&str>) -> io::Result<DagLink> {
         if let Some(link) = sink.unchanged(path)? {
             return Ok(link);
         }
+        let program = match chunker {
+            Some(crate::rules::BY_SIZE) => None,
+            Some(name) => sink.chunker(name)?,
+            None => self.cut.program.clone(),
+        };
         sink.begin_file(path)?;
         let file = File::open(path)?;
         let meta = if self.preserve { crate::unixfs::Meta::of_file(&file.metadata()?) } else { crate::unixfs::Meta::default() };
-        let root = match self.cut_file(&file, path, meta, sink)? {
+        let cut = match &program {
+            Some(program) => self.cut_file(&file, path, meta, sink, program)?,
+            None => None,
+        };
+        let root = match cut {
             Some(root) => root,
             None => self.read_file(file, Some(path), meta, sink)?,
         };
@@ -167,15 +199,12 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         Ok(root)
     }
 
-    /// Import a file where the program cutting files says, and by size
-    /// between: none if there's no such program, or it doesn't cut this.
-    fn cut_file(&self, file: &File, path: &Path, meta: crate::unixfs::Meta, sink: &mut impl BlockSink) -> io::Result<Option<DagLink>> {
-        let Some(cut) = &self.cut else {
-            return Ok(None);
-        };
+    /// Import a file where a program says, and by size between: none if
+    /// it doesn't cut this.
+    fn cut_file(&self, file: &File, path: &Path, meta: crate::unixfs::Meta, sink: &mut impl BlockSink, program: &Arc<Program>) -> io::Result<Option<DagLink>> {
         let size = file.metadata()?.len();
         let src = Opened(file, size);
-        let Some(mut cuts) = (if size == 0 { None } else { cut.program.cut(&src)? }) else {
+        let Some(mut cuts) = (if size == 0 { None } else { program.cut(&src)? }) else {
             return Ok(None);
         };
         let chunk = u64::try_from(self.chunk_size).unwrap_or(u64::MAX);
@@ -192,7 +221,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         }
         layout.set_meta(meta);
         let root = layout.finalize(sink)?;
-        cut.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(root.cid.clone().into());
+        self.cut.note(&root, program);
         Ok(Some(root))
     }
 
@@ -271,7 +300,8 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
             }
             let entry_path = entry.path();
             let is_dir = entry.file_type()?.is_dir();
-            if skipped(&ruled, &entry_path, is_dir) {
+            let settings = settings(&ruled, &entry_path, is_dir);
+            if settings.skipped() {
                 continue;
             }
             let link = if is_dir {
@@ -279,7 +309,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
                 report(&entry_path, &link);
                 Some(link)
             } else {
-                self.add_path(&entry_path, sink, report)?
+                self.add_path_by(&entry_path, sink, report, settings.chunker.as_deref())?
             };
             if let Some(link) = link {
                 dir.add_link(name.as_bytes().to_vec(), link, sink)?;
@@ -305,14 +335,11 @@ fn rules_in(dir: &Path) -> Option<crate::rules::Rules> {
     Some(rules)
 }
 
-/// Whether the rules heeded say to leave out what's at `path`, a directory
-/// if `dir`.
-fn skipped(ruled: &Ruled, path: &Path, dir: bool) -> bool {
-    ruled.iter()
-        .fold(crate::rules::Settings::default(), |settings, (from, rules)| {
-            rules.apply(settings, path.strip_prefix(from).unwrap_or(path), dir, None)
-        })
-        .skipped()
+/// What the rules heeded say of what's at `path`, a directory if `dir`.
+fn settings(ruled: &Ruled, path: &Path, dir: bool) -> crate::rules::Settings {
+    ruled.iter().fold(crate::rules::Settings::default(), |settings, (from, rules)| {
+        rules.apply(settings, path.strip_prefix(from).unwrap_or(path), dir, None)
+    })
 }
 
 /// Store a chunk as a raw leaf.

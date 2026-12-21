@@ -4113,6 +4113,14 @@ impl Catalog {
         Ok(())
     }
 
+    /// Say of each file a chunker cut which it was (`hk.chunker`).
+    pub fn say_cut(&self, cut: &crate::import::Cut) -> Result<()> {
+        for (root, program) in cut.taken() {
+            self.set_attr(&root, crate::claim::Attr::CHUNKER, Some(crate::claim::Value::Link(program)))?;
+        }
+        Ok(())
+    }
+
     /// Import a path in place, mounted on its anchor, or a new one: the
     /// anchor's set to what it's imported as, if that's new. Returns the
     /// mount and what it's now.
@@ -4136,6 +4144,7 @@ impl Catalog {
             .add_path(&path, &mut InPlace::new(self).again(previous), &mut note)?
             .ok_or_else(|| Error::Invalid { store: "router", reason: format!("unsupported file type: {}", path.display()) })?;
         let root: Link = root.cid.into();
+        self.say_cut(&importer.cut)?;
         // Once for each block: what's only been touched since is as it was
         for (cid, mtime) in mtimes {
             if self.mtime_of(cid.multihash())?.is_none() {
@@ -5314,6 +5323,21 @@ impl BlockSink for Catalog {
         self.put_block(&block, CidVersion::V1).map_err(io::Error::other)?;
         self.breathe().map_err(io::Error::other)
     }
+
+    /// One that can't be had is said once, and what it would cut is cut by
+    /// size: a save isn't refused for it.
+    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let why = match crate::fs::chunker_named(self, name) {
+            Ok(Some(program)) => return Ok(Some(program)),
+            Ok(None) => format!("no chunker {name:?} in the soup's {}/", crate::fs::CHUNKERS),
+            Err(e) => format!("chunker {name:?}: {e}"),
+        };
+        if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned()) {
+            eprintln!("{why}: what the rules say it cuts is cut by size");
+        }
+        Ok(None)
+    }
 }
 
 /// Stores of a router may be shared with it.
@@ -5392,6 +5416,10 @@ impl BlockSink for InPlace<'_> {
         BlockSink::put(self.router, block)
     }
 
+    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        self.router.chunker(name)
+    }
+
     fn put_from(&mut self, block: Block, provenance: Provenance<'_>) -> io::Result<()> {
         if let (Some((_, whole)), Provenance::FileRange { offset, .. }) = (&mut self.file, provenance) {
             whole.push(offset, block.data())?;
@@ -5453,6 +5481,10 @@ impl<'a> Copying<'a> {
 impl BlockSink for Copying<'_> {
     fn put(&mut self, block: Block) -> io::Result<()> {
         BlockSink::put(self.router, block)
+    }
+
+    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        self.router.chunker(name)
     }
 
     fn put_from(&mut self, block: Block, provenance: Provenance<'_>) -> io::Result<()> {

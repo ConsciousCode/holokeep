@@ -567,6 +567,7 @@ impl Catalog {
         // What's new and the rules skip stays in the work directory alone
         let ruled: Ruled = vec![(PathBuf::new(), std::sync::Arc::new(self.watch_rules()?))];
         let built = self.overlay_node(&importer, Some(&mount.path), Path::new(""), root.clone().map(|cid| (cid, None)), &marks, &ruled)?;
+        self.say_cut(&importer.cut)?;
         let value: Link = match built {
             Some(link) => link.cid.into(),
             // Everything's gone: an empty directory
@@ -729,12 +730,13 @@ impl Catalog {
     }
 
     /// What a file, or anything else not a directory, in a work directory
-    /// is: read, unless it's what the anchor had there.
-    fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base) -> Result<Option<DagLink>> {
+    /// is: read, unless it's what the anchor had there, and cut by the
+    /// chunker the rules name, if any.
+    fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base, chunker: Option<&str>) -> Result<Option<DagLink>> {
         if meta.is_file() && let Some(link) = self.unchanged_in_place(path, meta, base, importer.preserve)? {
             return Ok(Some(link));
         }
-        let link = importer.add_path(path, &mut InPlace::new(self), &mut |_, _| {})?;
+        let link = importer.add_path_by(path, &mut InPlace::new(self), &mut |_, _| {}, chunker)?;
         if meta.is_file() && let Some(link) = &link {
             self.note_imported(path, meta.len(), link)?;
         }
@@ -832,7 +834,10 @@ impl Catalog {
         let work_here = work_at.unwrap_or_default();
         let marked_below = marks.range(rel.to_path_buf()..).take_while(|(path, _)| path.starts_with(rel)).any(|(path, _)| path != rel);
         match meta {
-            Some(meta) if !meta.is_dir() => self.overlay_file(importer, &work_here, &meta, &base),
+            Some(meta) if !meta.is_dir() => {
+                let settings = ruled.iter().fold(crate::rules::Settings::default(), |settings, (from, rules)| rules.apply(settings, rel.strip_prefix(from).unwrap_or(rel), false, None));
+                self.overlay_file(importer, &work_here, &meta, &base, settings.chunker.as_deref())
+            },
             None if !marked_below => Ok(base.map(|(cid, size)| DagLink { cid: Cidv1::from(cid), tsize: size.unwrap_or_default(), filesize: 0 })),
             _ => {
                 // A directory, of what's in the work directory over what
@@ -1038,6 +1043,31 @@ mod tests {
         fs::rename(work.join("film.mkv.part"), work.join("film.mkv")).expect("rename");
         let second = catalog.import_overlay(&mount).expect("import");
         assert_eq!(names(&catalog, &second), [".souprules", "film.mkv", "had.part", "keep.log", "note"]);
+    }
+
+    #[test]
+    fn what_s_saved_through_the_mount_is_cut_as_the_rules_say() {
+        use crate::store::tests::{has_leaf, root_with_chunkers};
+        let scratch = Scratch::new("overlay-chunker");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        root_with_chunkers(&mut catalog, &scratch.path().join("top"), "*.tar chunker=tar\n");
+        let before = scratch.path().join("before");
+        write(&before.join("note"), "a note");
+        let anchor = catalog.new_anchor().expect("anchor");
+        let root = add(&mut catalog, &before);
+        catalog.set_anchor(&anchor, &root).expect("set");
+        let work = scratch.path().join("work");
+        let mount = Mount { anchor, path: work.clone(), chunk_size: crate::import::CHUNK_SIZE, width: crate::dag::FILE_WIDTH, hidden: true, overlay: true };
+        catalog.mount(&mount).expect("mount");
+
+        let member: Vec<u8> = (0..100_000_u32).map(|i| u8::try_from(i % 251).expect("byte")).collect();
+        fs::create_dir_all(&work).expect("mkdir");
+        fs::write(work.join("a.tar"), crate::view::tar::tests::tar(&[("member", b'0', &member, "")])).expect("write");
+        let value = catalog.import_overlay(&mount).expect("import");
+        let file = export::list(&catalog, &value).expect("list").into_iter().find(|entry| entry.name == b"a.tar").expect("a.tar").cid;
+        let leaf: Link = Importer::default().add_file(member.as_slice(), &mut crate::dag::NullSink).expect("import").cid.into();
+        assert!(has_leaf(&catalog, &file, &leaf), "the tar's member is a leaf of its own");
+        assert!(catalog.attrs_of(file.multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER));
     }
 
     #[test]

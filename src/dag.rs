@@ -38,6 +38,14 @@ pub trait BlockSink {
         Ok(())
     }
 
+    /// The chunker a rule names, as `.souprules` does: a program in the
+    /// soup's `chunkers/`, or by its CID. None where it's not to be had,
+    /// as here, when the file's cut by size.
+    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        let _ = name;
+        Ok(None)
+    }
+
     /// What the file at `path` was imported as before, if this knows and
     /// it's unchanged since, so it needn't be read again.
     fn unchanged(&mut self, path: &std::path::Path) -> io::Result<Option<DagLink>> {
