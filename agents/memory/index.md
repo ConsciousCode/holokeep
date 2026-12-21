@@ -49,6 +49,7 @@ become. Add a line to the right index for each new note.
 - [new-files-are-read-later](decisions/new-files-are-read-later.md): a new file is noted and read in the background, for its type and words; the index is settled, not queued
 - [derive-is-of-what-it-was](decisions/derive-is-of-what-it-was.md): what was made from what, not carried over an edit, so it can be told as stale; keeps and runs nothing
 - [a-derive-is-signed-of-one-file-read](decisions/a-derive-is-signed-of-one-file-read.md): `hk derive run` watches a command through the mount, and signs only where what wrote a file read one
+- [ideas-are-versioned](decisions/ideas-are-versioned.md): `IDEAS.md` is committed since 2026-12-20, so stale ideas go with their history kept
 - [wasm-compiled-once](decisions/wasm-compiled-once.md): WASM from the soup compiled once, cached by CID, engine and CPU; only what this machine compiled is loaded (views do so since 0.18.1)
 - [views-start-with-unixfs](decisions/views-start-with-unixfs.md): the first view is UnixFS over dag-pb, since it spans blocks; then `View` blocks, the mount, a zip, WASM
 - [views-are-asked-for-by-name](decisions/views-are-asked-for-by-name.md): `name@zip/` opens, `name@/` only suggests; `hk view` links one

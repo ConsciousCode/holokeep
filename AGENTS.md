@@ -14,7 +14,9 @@ snapshot of the one in the soup) says how each piece works.
   with a descriptive message and push to `origin master`
   (`git push origin master`: the branch has no upstream set). No need to
   ask. Never commit a red tree, never force-push.
-- **Never commit `IDEAS.md`.** It holds the user's own uncommitted notes.
+- **`IDEAS.md` is the user's** inbox of longer-term ideas: committed
+  like the rest, but changed only as they ask, with additions of your own
+  marked "Hale".
 - **Gate on exit codes, not on grepping output.** A `grep -E
   "FAIL|all passed" && git commit` chain once committed over a failing
   run, since the grep matched `FAIL`.
