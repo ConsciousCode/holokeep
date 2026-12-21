@@ -4,6 +4,8 @@ use std::path::Path;
 
 use super::{By, Ended, Job, Ran, had, run_by};
 use crate::cid::{AnyCid, CidVersion};
+use crate::claim::{Claim, Derive, Sign};
+use crate::keys::Key;
 use crate::export;
 use crate::import::Importer;
 use crate::model::Link;
@@ -98,4 +100,41 @@ fn a_job_ends_as_its_program_says() {
         let (repo, job) = walking(&scratch, repo, &["fail"]);
         assert_eq!(run_by(&repo, &job, false, by).expect("run").0.ended, Ended::Exit(3), "{by:?}");
     }
+}
+
+/// A stranger saying a job made something: a forged result, which must
+/// not be had for what the job made. Its user's other devices are believed.
+fn forged(catalog: &Catalog, job: &Job, by: &crate::keys::Key) -> Ran {
+    catalog.put_block(&job.block(), CidVersion::V1).expect("put");
+    let ran = Ran { job: job.cid(), out: job.program.clone(), stdout: job.program.clone(), stderr: job.program.clone(), ended: Ended::Exit(0) };
+    let block = ran.block();
+    catalog.put_block(&block, CidVersion::V1).expect("put");
+    let derive = Claim::Derive(Derive::new([AnyCid::V1(block.cid().clone())], [job.cid()], Some(super::BY.to_owned())).expect("derive"));
+    catalog.put_block(&derive.block(), CidVersion::V1).expect("put");
+    let sign = Claim::Sign(Sign::new(by, [derive.cid()], None, 1).expect("sign"));
+    catalog.put_block(&sign.block(), CidVersion::V1).expect("put");
+    ran
+}
+
+#[test]
+fn a_job_is_had_only_as_its_user_says_it_ran() {
+    let scratch = Scratch::new("job-forged");
+    let (repo, job) = walking(&scratch, "repo", &[]);
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    let lie = forged(&catalog, &job, &Key::generate().expect("key"));
+    assert_eq!(had(&catalog, &job.cid()).expect("had"), None, "a stranger's word");
+    drop(catalog);
+    let (ran, had_it) = run_by(&repo, &job, false, By::Interpreted).expect("run");
+    assert!(!had_it, "run, not had");
+    assert_ne!(ran, lie);
+    assert_eq!(had(&Catalog::open_repo(&repo).expect("catalog"), &job.cid()).expect("had"), Some(ran), "its own word");
+
+    // In a user's mesh, what another of their devices says
+    let (theirs, job) = walking(&scratch, "theirs", &["other"]);
+    let catalog = Catalog::open_repo(&theirs).expect("catalog");
+    let root = catalog.found_user(b"pass", crate::keys::Cost::NONE).expect("found").0;
+    let device = Key::generate().expect("key");
+    catalog.certify(&root, &device.id()).expect("certify");
+    let said = forged(&catalog, &job, &device);
+    assert_eq!(had(&catalog, &job.cid()).expect("had"), Some(said));
 }

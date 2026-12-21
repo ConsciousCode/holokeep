@@ -128,7 +128,9 @@ impl Ran {
     pub fn block(&self) -> Block { block_of(&self.ipld()) }
 }
 
-/// What's been said a job made, if it's been run.
+/// What's been said a job made, if it's been run. Only this user's word
+/// counts, as only claims of users with an account here do (`claims::LIVE`):
+/// anyone else could say a job made anything.
 pub fn had(catalog: &Catalog, job: &Link) -> Result<Option<Ran>> {
     for made in catalog.made_into(job.multihash())? {
         if made.by() != Some(BY) || made.from() != std::slice::from_ref(job) {
