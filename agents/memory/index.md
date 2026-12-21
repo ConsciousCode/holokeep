@@ -53,6 +53,7 @@ become. Add a line to the right index for each new note.
 - [chunkers-first](decisions/chunkers-first.md): WASM importing began as chunkers, `hk add -s tar|zip|fastcdc`; extractors and outside sources wait
 - [extractors-at-import-and-by-hand](decisions/extractors-at-import-and-by-hand.md): extractors run by `extract=` rules at import and by `hk extract` over what `find` picks; `hk.<table>.<name>` attributes
 - [no-rules-built-in](decisions/no-rules-built-in.md): no rule is built in since 0.18.7; a new soup's first commit writes them into its root `.souprules`, heeded as if there till then
+- [jobs-wasm-first-llm-as-host](decisions/jobs-wasm-first-llm-as-host.md): jobs run WASM first, shaped by ACTs (triggered, long-lived, pure, calling a model); a model is a host function treated as pure
 - [wasm-compiled-once](decisions/wasm-compiled-once.md): WASM from the soup compiled once, cached by CID, engine and CPU; only what this machine compiled is loaded (views do so since 0.18.1)
 - [views-start-with-unixfs](decisions/views-start-with-unixfs.md): the first view is UnixFS over dag-pb, since it spans blocks; then `View` blocks, the mount, a zip, WASM
 - [views-are-asked-for-by-name](decisions/views-are-asked-for-by-name.md): `name@zip/` opens, `name@/` only suggests; `hk view` links one
