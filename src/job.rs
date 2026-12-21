@@ -24,6 +24,8 @@ use crate::model::{Ipld, Link};
 use crate::multihash::MultihashFunc;
 use crate::store::{Catalog, Error, Result};
 
+#[cfg(feature = "compile")]
+mod compiled;
 mod interpreted;
 pub mod wasi;
 
@@ -144,10 +146,42 @@ pub fn had(catalog: &Catalog, job: &Link) -> Result<Option<Ran>> {
     Ok(None)
 }
 
+/// How a job's program is run.
+#[derive(Debug, Clone, Copy)]
+pub enum By<'a> {
+    Interpreted,
+    /// Compiled first, if it can be here, keeping what it's compiled to
+    /// in a directory, if one's given, or having it from there.
+    Compiled(Option<&'a Path>),
+}
+
+/// Where what jobs' programs are compiled to is kept: the user's cache.
+pub fn kept() -> Option<std::path::PathBuf> { crate::view::wasm::cache().map(|views| views.with_file_name("jobs")) }
+
 /// Run a job in this repo, unless it's been run, and say what it made:
 /// whether it's what was had. What it says is shown as it's said, if
 /// `echo`, as well as kept.
 pub fn run(repo: &Path, job: &Job, echo: bool) -> Result<(Ran, bool)> {
+    let kept = kept();
+    run_by(repo, job, echo, By::Compiled(kept.as_deref()))
+}
+
+/// Run a program as `by` says, if it can be so; else interpreted.
+#[cfg_attr(not(feature = "compile"), allow(clippy::needless_pass_by_value, reason = "it's compiled with the feature"))]
+fn ran_by(by: By<'_>, name: &str, program: &[u8], wasi: wasi::Wasi) -> std::result::Result<(wasi::Wasi, Ended), String> {
+    #[cfg(feature = "compile")]
+    if let By::Compiled(kept) = by
+        && let Some(module) = compiled::module(name, program, kept)
+    {
+        return compiled::run(&module?, wasi);
+    }
+    #[cfg(not(feature = "compile"))]
+    let _ = (by, name);
+    interpreted::run(program, wasi)
+}
+
+/// Run a job as [`run`] does, its program as `by` says.
+pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>) -> Result<(Ran, bool)> {
     let mut catalog = Catalog::open_repo(repo)?;
     let block = job.block();
     catalog.put_block(&block, CidVersion::V1)?;
@@ -164,7 +198,7 @@ pub fn run(repo: &Path, job: &Job, echo: bool) -> Result<(Ran, bool)> {
     args.extend(job.args.iter().map(|arg| arg.as_bytes().to_vec()));
     let inputs = job.inputs.iter().map(|(name, cid)| (name.as_bytes().to_vec(), cid.clone())).collect();
     let wasi = wasi::Wasi::new(Catalog::open_repo(repo)?, args, inputs, out.path().to_path_buf(), echo, job.seed());
-    let (wasi, ended) = interpreted::run(&program, wasi).map_err(|why| Error::User(format!("{} can't be run: {why}", job.program)))?;
+    let (wasi, ended) = ran_by(by, &job.program.to_string(), &program, wasi).map_err(|why| Error::User(format!("{} can't be run: {why}", job.program)))?;
     let (_, stdout, stderr) = wasi.said();
     let importer = Importer { hidden: true, ..Importer::default() };
     let made = importer.add_path(out.path(), &mut catalog, &mut |_, _| {})?.ok_or_else(|| Error::User("what the job made was nothing".into()))?;

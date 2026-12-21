@@ -8,7 +8,7 @@ use super::Ended;
 use super::wasi::{self, Done, MODULE, Wasi};
 
 /// The most memory a job's program may have.
-const MEMORY_MOST: usize = 1 << 30;
+pub const MEMORY_MOST: usize = 1 << 30;
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::new(&Config::default()));
 

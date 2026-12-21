@@ -48,13 +48,9 @@ impl Compiled {
     /// What's kept in a place of a program of this name, or what it's being
     /// compiled to, to be kept there.
     pub fn new(name: &str, bytes: &[u8], kept: Option<&Path>) -> Arc<Self> {
-        let kept = ENGINE.as_ref().zip(kept).map(|(engine, dir)| {
-            let mut hasher = DefaultHasher::new();
-            engine.precompile_compatibility_hash().hash(&mut hasher);
-            dir.join(format!("{name}-{:016x}", hasher.finish()))
-        });
+        let kept = ENGINE.as_ref().zip(kept).map(|(engine, dir)| kept_at(engine, dir, name));
         let module = OnceLock::new();
-        let loaded = kept.as_deref().and_then(load).is_some_and(|loaded| module.set(Some(loaded)).is_ok());
+        let loaded = ENGINE.as_ref().zip(kept.as_deref()).and_then(|(engine, kept)| load(engine, kept)).is_some_and(|loaded| module.set(Some(loaded)).is_ok());
         let this = Arc::new(Self { bytes: bytes.to_vec(), kept, #[cfg(test)] loaded, module });
         if !loaded && this.kept.is_some() {
             let compiling = Arc::clone(&this);
@@ -90,6 +86,31 @@ impl Compiled {
     }
 }
 
+/// Where what an engine compiled of a program of this name is kept, in a
+/// directory: by the engine's version, its settings and the CPU too.
+fn kept_at(engine: &Engine, dir: &Path, name: &str) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    engine.precompile_compatibility_hash().hash(&mut hasher);
+    dir.join(format!("{name}-{:016x}", hasher.finish()))
+}
+
+/// A program compiled by an engine of its own, as a job's is, all at once:
+/// what's kept of it in a directory, if it's there and whole, or else
+/// compiled now, and kept there.
+pub fn compiled_by(engine: &Engine, name: &str, bytes: &[u8], dir: Option<&Path>) -> Result<Module, String> {
+    let kept = dir.map(|dir| kept_at(engine, dir, name));
+    if let Some(module) = kept.as_deref().and_then(|kept| load(engine, kept)) {
+        return Ok(module);
+    }
+    let module = Module::new(engine, bytes).map_err(|e| e.to_string())?;
+    if let Some(kept) = &kept
+        && let Err(e) = save(kept, &module)
+    {
+        eprintln!("{name} compiled couldn't be kept at {}: {e}", kept.display());
+    }
+    Ok(module)
+}
+
 /// Whether a directory's this user's, and only theirs to write to, as what's
 /// in it is run as it is.
 fn own(dir: &Path) -> bool {
@@ -100,7 +121,7 @@ fn own(dir: &Path) -> bool {
 }
 
 /// What's kept at a path, if it's whole.
-fn load(path: &Path) -> Option<Module> {
+fn load(engine: &Engine, path: &Path) -> Option<Module> {
     if !path.parent().is_some_and(own) {
         return None;
     }
@@ -114,7 +135,7 @@ fn load(path: &Path) -> Option<Module> {
     // SAFETY: it's what `save` was given of a module compiled here: it's in
     // a directory only this user writes to, and is as its sum says. The
     // engine refuses one of another version, settings or CPU.
-    unsafe { Module::deserialize(ENGINE.as_ref()?, code) }.ok()
+    unsafe { Module::deserialize(engine, code) }.ok()
 }
 
 /// Keep what a program's compiled to, letting go of those used longest ago.

@@ -53,6 +53,8 @@ mod interpreted;
 
 use compiled::Compiled;
 pub use compiled::cache;
+#[cfg(feature = "compile")]
+pub use compiled::compiled_by;
 pub use cuts::Cuts;
 
 /// The section saying what it is.

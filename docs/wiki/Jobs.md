@@ -58,6 +58,19 @@ the same way, since running it again would end the same.
 A program that can't be run at all (not WASM, no `_start`, or wanting a call hk
 doesn't give) isn't kept: nothing's said, so a later hk that can run it will.
 
+## Compiled
+
+A job's program is compiled to the machine's own code before it's run (since
+0.18.10), by wasmtime, as [[Views]] are once they've run a while: a
+job is long enough that compiling is soon paid for. What it's compiled to is kept in
+the user's cache, `~/.cache/holokeep/jobs`, by the program's CID and the engine's
+version, settings and CPU, and only what this user compiled on this machine is ever
+loaded. So a program is compiled once a machine, however many jobs run it. Built
+without the `compile` feature, or on a CPU wasmtime can't compile for, it's
+interpreted, which makes the same files, only slower.
+
+Unlike a view, a job isn't counted as it runs: it's stopped as any process is.
+
 ## Writing one
 
 Any language that builds for `wasm32-wasip1` will do. In Rust,
@@ -71,9 +84,8 @@ directory's listed in is by name, so neither varies from one run to the next.
 
 ## Still to come
 
-Jobs are compiled, as views are, rather than only interpreted; started by a trigger
-(a file changing, a timer); kept running, to be attached to from any machine; sent
-to a machine that holds their inputs; and given a model to ask, as a call of hk's
-treated as pure, rather than a network.
+Jobs started by a trigger (a file changing, a timer); kept running, to be attached
+to from any machine; sent to a machine that holds their inputs; and given a model to
+ask, as a call of hk's treated as pure, rather than a network.
 
-Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
+Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.

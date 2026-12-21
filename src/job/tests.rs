@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use super::{Ended, Job, Ran, had, run};
+use super::{By, Ended, Job, Ran, had, run_by};
 use crate::cid::{AnyCid, CidVersion};
 use crate::export;
 use crate::import::Importer;
@@ -45,44 +45,57 @@ fn walking(scratch: &Scratch, repo: &str, args: &[&str]) -> (std::path::PathBuf,
     (repo, Job { program: AnyCid::V1(block.cid().clone()), args: args.iter().map(|&arg| arg.to_owned()).collect(), inputs })
 }
 
+fn kept(scratch: &Scratch) -> std::path::PathBuf { scratch.path().join("kept") }
+
 #[test]
 fn a_job_reads_only_what_it_s_given_and_what_it_leaves_in_out_is_what_it_made() {
     let scratch = Scratch::new("job-walk");
-    let (repo, job) = walking(&scratch, "repo", &["hello", "there"]);
-    let (ran, had_it) = run(&repo, &job, false).expect("run");
-    assert!(!had_it);
-    let catalog = Catalog::open_repo(&repo).expect("catalog");
-    let said = text(&catalog, &ran.stdout);
-    assert_eq!(ran.ended, Ended::Exit(0), "{said}{}", text(&catalog, &ran.stderr));
-    assert!(said.contains("asked: hello there\n"), "{said}");
-    assert!(said.contains("time: 0\n"), "no clock: {said}");
-    assert!(said.contains("inputs read only: true\n"), "{said}");
-    assert_eq!(text(&catalog, &ran.stderr), "wrote 3 files, counts 34 bytes\n");
-    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "counts")), "dir/a.txt 2\ndir/sub/b.txt 3\none 1\n");
-    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "upper/dir/sub/b.txt")), "X\nY\nZ\n");
-    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "upper/one")), "ALONE\n");
+    let dir = kept(&scratch);
+    for (by, repo) in [(By::Interpreted, "interpreted"), (By::Compiled(Some(&dir)), "compiled")] {
+        let (repo, job) = walking(&scratch, repo, &["hello", "there"]);
+        let (ran, had_it) = run_by(&repo, &job, false, by).expect("run");
+        assert!(!had_it);
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        let said = text(&catalog, &ran.stdout);
+        assert_eq!(ran.ended, Ended::Exit(0), "{by:?}: {said}{}", text(&catalog, &ran.stderr));
+        assert!(said.contains("asked: hello there\n"), "{said}");
+        assert!(said.contains("time: 0\n"), "no clock: {said}");
+        assert!(said.contains("inputs read only: true\n"), "{by:?}: {said}");
+        assert_eq!(text(&catalog, &ran.stderr), "wrote 3 files, counts 34 bytes\n");
+        assert_eq!(text(&catalog, &at(&catalog, &ran.out, "counts")), "dir/a.txt 2\ndir/sub/b.txt 3\none 1\n");
+        assert_eq!(text(&catalog, &at(&catalog, &ran.out, "upper/dir/sub/b.txt")), "X\nY\nZ\n");
+        assert_eq!(text(&catalog, &at(&catalog, &ran.out, "upper/one")), "ALONE\n");
+    }
 }
 
 #[test]
-fn a_job_run_again_is_had_not_run_and_is_the_same_wherever_it_s_run() {
+fn a_job_run_again_is_had_not_run_and_is_the_same_wherever_and_however_it_s_run() {
     let scratch = Scratch::new("job-again");
+    let dir = kept(&scratch);
     let (repo, job) = walking(&scratch, "repo", &[]);
-    let (ran, _) = run(&repo, &job, false).expect("run");
+    let (ran, _) = run_by(&repo, &job, false, By::Interpreted).expect("run");
     let catalog = Catalog::open_repo(&repo).expect("catalog");
     assert_eq!(had(&catalog, &job.cid()).expect("had"), Some(ran.clone()));
-    assert_eq!(run(&repo, &job, false).expect("again"), (ran.clone(), true));
+    assert_eq!(run_by(&repo, &job, false, By::Interpreted).expect("again"), (ran.clone(), true));
 
-    // Another repo, run afresh, makes the same
+    // Another repo, compiled afresh, makes the same, and keeps what it's compiled to
     let (elsewhere, same) = walking(&scratch, "elsewhere", &[]);
     assert_eq!(same, job);
-    let (there, had_it): (Ran, bool) = run(&elsewhere, &job, false).expect("run");
+    let (there, had_it): (Ran, bool) = run_by(&elsewhere, &job, false, By::Compiled(Some(&dir))).expect("run");
     assert!(!had_it);
     assert_eq!(there, ran);
+    if cfg!(feature = "compile") {
+        let compiled: Vec<_> = fs::read_dir(&dir).expect("kept").collect();
+        assert_eq!(compiled.len(), 1, "what it's compiled to is kept");
+    }
 }
 
 #[test]
 fn a_job_ends_as_its_program_says() {
     let scratch = Scratch::new("job-fail");
-    let (repo, job) = walking(&scratch, "repo", &["fail"]);
-    assert_eq!(run(&repo, &job, false).expect("run").0.ended, Ended::Exit(3));
+    let dir = kept(&scratch);
+    for (by, repo) in [(By::Interpreted, "interpreted"), (By::Compiled(Some(&dir)), "compiled")] {
+        let (repo, job) = walking(&scratch, repo, &["fail"]);
+        assert_eq!(run_by(&repo, &job, false, by).expect("run").0.ended, Ended::Exit(3), "{by:?}");
+    }
 }

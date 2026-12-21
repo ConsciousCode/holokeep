@@ -13,7 +13,7 @@
 //! Built without the `compile` feature, none is ever compiled.
 
 #[cfg(feature = "compile")]
-pub use with::Compiled;
+pub use with::{Compiled, compiled_by};
 #[cfg(not(feature = "compile"))]
 pub use without::Compiled;
 
