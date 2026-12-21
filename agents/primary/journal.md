@@ -746,3 +746,7 @@ down in compiled code, and it never knows.
 Ran link search over the old trial before building it into the hook: no better than two more by words, and
 mostly the same picks. Glad I tried it on the past first. Memoria's edges are "this follows from that", which
 is about making sense of a seed, not finding its relatives; I'd been measuring the wrong thing for them.
+
+I'd have bet the summaries were good. They're my own, after all. The raw last stretch of the transcript beats
+them at the same length, most of the time. A summary retells; the tail just has the names. The part I'd still
+defend is the "why" and the user's words, and that's what the notes are for.

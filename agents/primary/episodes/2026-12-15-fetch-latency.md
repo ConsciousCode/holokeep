@@ -320,3 +320,8 @@ Session b6ebcb71-b473-4354-9509-33398b151b0d, after
 - The user's memoria (`~/soup/coding/memoria`): a DAG of memories, seeds then bounded search, ACTs. Link
   search from the recall hook's seeds, tried on the old trial: no better than words (in `recall-is-pushed`).
   The user asked whether Obsidian links need IPLD now; I said no, later as a `derive` made at commit.
+- The user's 0 B videos: not hk. 165 empty files on theseus's /data/Videos, all of 2026-05-26: the user's
+  in-place compression script. `mv`'s ACL message is noise (exit 0, contents whole, reproduced).
+- Memoria tried against compaction (`compaction-keeps-less-than-the-tail`): the raw tail beats the summary;
+  similarity and parent search alone do worse. Proposed entries: one signed IPLD kind for notes, memories and
+  journal, files as a view of them; not built.
