@@ -1,6 +1,6 @@
 ---
 name: compaction-keeps-less-than-the-tail
-description: "trial (2026-12-20) on this session's 46 compactions: the latest raw transcript, at the summary's size, held more of what the turns after needed than the summary did; memoria-style recall (word seeds, then a search along parent links) did worse than either unless given the latest entries too"
+description: "trial (2026-12-20) on this session's 46 compactions: the latest raw transcript, at the summary's size, held more of what the turns after needed than the summary did; memoria-style recall (word seeds, then a search along parent links) did worse than either unless given the latest entries too; at a session's start, recall from earlier transcripts by the first message beat what is loaded now (7 of 9, none lost)"
 kind: lesson
 date: 2026-12-20
 links: [recall-is-pushed, wasm-compiled-once]
@@ -36,6 +36,23 @@ The latest transcript beat the summary in 33 and 35 of 46.
 decisions, which aren't counted. "From memory" favours what I had in context. One
 session, and I'm the one remembering.
 
+**At a session's start** (the same day; the user: "Yes" to trying it offline). At the 9 real
+starts of this project's transcripts, and 52 compactions taken as starts: what a new session
+loads now (AGENTS.md, character, MEMORY.md, state.md) against memoria at that size, seeded by
+the first message, over the notes and wiki as git had them, and over all earlier transcripts:
+
+| | starts: from memory | fetched again | beats what's loaded, of 9 |
+|---|---|---|---|
+| loaded now | 13% | 4% | |
+| memoria, notes | 6% | 3% | 2, loses 5 |
+| memoria, transcripts | 28% | 5% | 4, loses 1 |
+| memoria, both | 27% | 4% | 6, loses 0 |
+| half loaded, half memoria | 29% | 5% | 7, loses 0 |
+
+At compactions, what's loaded did about as well as the best (half and half: 17% to 15%,
+23 wins to 27). The notes do worst, as they're plain prose with few of the names counted;
+the transcripts are full of them. So this favours transcripts, and 9 starts is few; but
+"from memory" favours what was loaded, which memoria beat anyway.
+
 **How to apply:** decisions go into notes as they're made (they already do), so a
-compaction needs less retelling. Memoria is still untried where it should be strongest: a
-new session, seeded from notes and episodes.
+compaction needs less retelling. At a start, recall from earlier transcripts by the first message looks worth trying live.
