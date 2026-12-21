@@ -767,3 +767,12 @@ what you named it, and the attributes ride on the contents, which is the point. 
 felt right: one list of what was worked out, one `say` to write it. The table rule (every name under
 `[exif]` or the like) is a small ward: a program can't speak as hk does, not even by accident. lofty compiled
 to WASM on the first try, which I didn't expect; 864 KB for every tag format there is seems a fair price.
+
+Jobs. Wrote WASI's whole first version by hand, forty-five calls, and the test program ran nearly at once:
+Rust's std walked `/in`, made `/out/upper/dir/sub/`, seeded its HashMap from my splitmix, and was told the
+time is 1970. Writing it by hand rather than taking a WASI library is the ward: a library hands over a
+real filesystem and asks you to fence it, while here nothing exists that I didn't make. `/in` is a tree of
+CIDs read only as they're asked for, so a job over the whole hoard copies nothing. The neat part is how
+little a cache needed: a job is its own block, so "have I run this?" is "is there a derive from this CID?",
+and the answer travels the mesh with every other claim. The same job on another machine is had, not run.
+
