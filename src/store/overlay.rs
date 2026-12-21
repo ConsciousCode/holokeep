@@ -661,11 +661,11 @@ impl Catalog {
             // One whose ranges don't say so is read, if that's soon done,
             // as the mount's changes wait meanwhile; one bigger stays
             // as it'd be imported, with its mode and mtime
-            let importer = mount.importer();
+            let mut importer = mount.importer();
             let same = match &base {
                 Some((cid, Some(_))) => match self.unchanged_in_place(path, &meta, &base, importer.preserve)? {
                     Some(link) => Link::from(link.cid) == *cid,
-                    None => meta.len() <= FOLD_READ && importer.add_path(path, &mut crate::dag::NullSink, &mut |_, _| {})?.is_some_and(|link| Link::from(link.cid) == *cid),
+                    None => meta.len() <= FOLD_READ && self.cut_as(&mut importer, path, cid)?,
                 },
                 _ => false,
             };
@@ -692,6 +692,17 @@ impl Catalog {
         }
         if meta.is_dir() { fs::remove_dir(path)? } else { fs::remove_file(path)? }
         Ok(true)
+    }
+
+    /// Whether a file, read, is what's at `cid`, cut as that was: by the
+    /// program its `hk.chunker` names, or by size.
+    fn cut_as(&self, importer: &mut crate::import::Importer, path: &Path, cid: &Link) -> Result<bool> {
+        importer.cut.program = match self.cut_by(cid)? {
+            Some(program) => crate::fs::chunker_named(self, &program.to_string())?,
+            None => None,
+        };
+        let link = importer.add_path_by(path, &mut crate::dag::NullSink, &mut |_, _| {}, None)?;
+        Ok(link.is_some_and(|link| Link::from(link.cid) == *cid))
     }
 
     /// What a value becomes with marks over it, and no work directory:
@@ -725,18 +736,27 @@ impl Catalog {
         }
         let want = if preserve { Meta::of_file(meta) } else { Meta::default() };
         let link = self.stamped(cid, *tsize, meta.len(), want)?;
+        // Said again with a new mode or mtime, it was still cut as it was
+        if Link::from(link.cid.clone()) != *cid && let Some(program) = self.cut_by(cid)? {
+            self.set_attr(&link.cid.clone().into(), crate::claim::Attr::CHUNKER, Some(crate::claim::Value::Link(program)))?;
+        }
         self.note_imported(path, meta.len(), &link)?;
         Ok(Some(link))
     }
 
     /// What a file, or anything else not a directory, in a work directory
     /// is: read, unless it's what the anchor had there, and cut by the
-    /// chunker the rules name, if any.
+    /// chunker the rules name, or if they name none, by the one that cut
+    /// what the anchor had there.
     fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base, chunker: Option<&str>) -> Result<Option<DagLink>> {
         if meta.is_file() && let Some(link) = self.unchanged_in_place(path, meta, base, importer.preserve)? {
             return Ok(Some(link));
         }
-        let link = importer.add_path_by(path, &mut InPlace::new(self), &mut |_, _| {}, chunker)?;
+        let was = match (chunker, base) {
+            (None, Some((cid, _))) => self.cut_by(cid)?.map(|program| program.to_string()),
+            _ => None,
+        };
+        let link = importer.add_path_by(path, &mut InPlace::new(self), &mut |_, _| {}, chunker.or(was.as_deref()))?;
         if meta.is_file() && let Some(link) = &link {
             self.note_imported(path, meta.len(), link)?;
         }
@@ -1068,6 +1088,35 @@ mod tests {
         let leaf: Link = Importer::default().add_file(member.as_slice(), &mut crate::dag::NullSink).expect("import").cid.into();
         assert!(has_leaf(&catalog, &file, &leaf), "the tar's member is a leaf of its own");
         assert!(catalog.attrs_of(file.multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER));
+
+        // Saved again with no rule naming a chunker, it's cut as it was
+        root_with_chunkers(&mut catalog, &scratch.path().join("top"), "");
+        fs::write(work.join("a.tar"), crate::view::tar::tests::tar(&[("member", b'0', &member, ""), ("more", b'0', b"more", "")])).expect("write");
+        let value = catalog.import_overlay(&mount).expect("import");
+        let file = export::list(&catalog, &value).expect("list").into_iter().find(|entry| entry.name == b"a.tar").expect("a.tar").cid;
+        assert!(has_leaf(&catalog, &file, &leaf), "the member is still a leaf of its own");
+        assert!(catalog.attrs_of(file.multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER));
+    }
+
+    #[test]
+    fn a_file_is_told_the_same_as_one_cut_by_a_program_by_cutting_it_so() {
+        use crate::store::tests::root_with_chunkers;
+        let scratch = Scratch::new("overlay-cut-as");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        root_with_chunkers(&mut catalog, &scratch.path().join("top"), "");
+        let member: Vec<u8> = (0..100_000_u32).map(|i| u8::try_from(i % 251).expect("byte")).collect();
+        let path = scratch.path().join("a.tar");
+        fs::write(&path, crate::view::tar::tests::tar(&[("member", b'0', &member, "")])).expect("write");
+        let program = crate::fs::chunker_named(&catalog, "tar").expect("chunker").expect("in the soup");
+        let cutting = Importer { cut: crate::import::Cut::by(program), ..Importer::default() };
+        let cut: Link = cutting.add_path(&path, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid.into();
+        let by_size: Link = Importer::default().add_path(&path, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid.into();
+        assert_ne!(cut, by_size);
+        catalog.say_cut(&cutting.cut).expect("say");
+        assert!(catalog.cut_as(&mut Importer::default(), &path, &cut).expect("cut"), "cut as it was, it's the same");
+        assert!(catalog.cut_as(&mut Importer::default(), &path, &by_size).expect("cut"), "and so by size");
+        fs::write(&path, "changed").expect("write");
+        assert!(!catalog.cut_as(&mut Importer::default(), &path, &cut).expect("cut"));
     }
 
     #[test]

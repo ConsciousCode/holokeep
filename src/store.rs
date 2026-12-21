@@ -4121,6 +4121,16 @@ impl Catalog {
         Ok(())
     }
 
+    /// The program a file's root was cut by, as its `hk.chunker` says: none
+    /// if it was cut by size.
+    pub fn cut_by(&self, root: &Link) -> Result<Option<Link>> {
+        let heads = self.attrs_of(root.multihash())?.remove(crate::claim::Attr::CHUNKER).unwrap_or_default();
+        Ok(heads.into_iter().find_map(|(_, attr)| match attr.value() {
+            Some(crate::claim::Value::Link(program)) => Some(program.clone()),
+            _ => None,
+        }))
+    }
+
     /// Import a path in place, mounted on its anchor, or a new one: the
     /// anchor's set to what it's imported as, if that's new. Returns the
     /// mount and what it's now.

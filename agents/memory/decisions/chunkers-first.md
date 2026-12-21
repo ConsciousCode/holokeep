@@ -36,11 +36,12 @@ catalog is what can find it, so the watch and the mount's commits get it
 with no more plumbing; `Settings` is no longer `Copy`. A name that can't be
 had is said once and cuts by size: a save isn't refused for it.
 
+**0.18.5:** a file saved again through the mount, where no rule names a
+chunker, is cut by the program its base's `hk.chunker` names; the fold
+check cuts as the base was cut (`cut_as`), so it needs no rules at all:
+whether a file is the base only asks how the base was cut.
+
 **Left, for next:**
-- A file saved again through the mount keeping the chunker it was cut by,
-  where no rule names one (`hk.chunker` on what it was says which).
-- The mount's fold check (`folded`, `overlay.rs`) imports with no chunker, so a
-  file a rule cuts is never taken as unchanged there: it's only read again.
 - Extractors (#2), then outside sources (#3) as jobs. For hexchat's logs,
   `hk watch add ~/.config/hexchat/logs` imports them as they grow already;
   reading them as messages is the extractor and entries side.

@@ -112,6 +112,10 @@ A chunker named by a rule cuts what's saved through the mount, as each anchor's 
 and what a watched directory imports, as `hk add -s` would. Only what's read again is cut
 again: a file already in the soup keeps the leaves it has till it changes, so a rule added
 later takes effect file by file. What's cut so says which program cut it, as `hk.chunker`.
+A file saved again through the mount where no rule names a chunker is cut as it was, by
+the program its `hk.chunker` names, so a file added with `hk add -s` stays cut so as it's
+edited; only `chunker=size` puts it back to cutting by size (since 0.18.5). Rules for the
+whole soup and every watched directory go in `.souprules` at the top of the soup.
 
 ```
 *.tar       chunker=tar
