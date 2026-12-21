@@ -28,7 +28,7 @@ use crate::view::{Inside, Lens, Node};
 use crate::view::through::{Source, Viewed};
 
 mod viewed;
-pub use viewed::{CHUNKERS, EXTRACTORS, InView, VIEWS, chunker_named, extractor_named, in_view, view_named, views, views_linked};
+pub use viewed::{CHUNKERS, EXTRACTORS, InView, JOBS, VIEWS, chunker_named, extractor_named, in_view, job_named, view_named, views, views_linked};
 
 fn user(what: impl Into<String>) -> Error {
     Error::User(what.into())

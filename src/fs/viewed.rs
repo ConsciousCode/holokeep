@@ -30,6 +30,7 @@ pub const CHUNKERS: &str = "chunkers";
 /// The folder at the soup's top whose programs say something of files as
 /// they're imported: `extractors/exif.wasm` is `extract=exif`.
 pub const EXTRACTORS: &str = "extractors";
+pub const JOBS: &str = "jobs";
 
 /// How many programs are kept ready to run.
 const PROGRAMS_KEPT: usize = 32;
@@ -74,6 +75,11 @@ pub fn extractor_named(catalog: &Catalog, name: &str) -> Result<Option<Arc<Progr
         return Err(user(format!("{}: it says nothing of what files are", program.name())));
     }
     Ok(program)
+}
+
+/// A job's program by its name in the soup's `jobs/`: its CID.
+pub fn job_named(catalog: &Catalog, name: &str) -> Result<Option<Link>> {
+    at(catalog, &[JOBS.into(), format!("{name}.wasm").into_bytes()]).map(|program| contents(catalog, program)).transpose()
 }
 
 /// A program by its CID, or by its name in a folder at the soup's top.

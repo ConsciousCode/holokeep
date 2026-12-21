@@ -141,6 +141,10 @@ enum Command {
     /// out of date can be told. It's only said: it keeps nothing
     #[command(subcommand)]
     Derive(DeriveCommand),
+    /// Run WASM programs over what they're given, each once: what one made
+    /// is had again, never run again
+    #[command(subcommand)]
+    Job(JobCommand),
     /// Find what's in the soup by words: each in its path, in a note or
     /// anything else said of it, or in a tag it has, whatever its case, and
     /// one at least in its own name or said of it. Then the text files that
@@ -605,6 +609,27 @@ impl AskArgs {
     const fn any(self) -> bool {
         self.ask || self.ask_all
     }
+}
+
+#[derive(Subcommand, Debug)]
+enum JobCommand {
+    /// Run a program built for WASI (wasm32-wasip1) over what it's given,
+    /// read only in /in, and say what it left in /out; or, if it's been run
+    /// with all the same, what it made then. It has no clock, network or
+    /// randomness, so it makes the same each time. What it writes out is
+    /// shown, and kept
+    Run {
+        /// The program: by its name in the soup's jobs/, a path of the soup,
+        /// or a CID
+        program: String,
+        /// What it's given to read, as /in/<name>: `<name>=<path|cid>`, or a
+        /// path alone, by its own name
+        #[arg(long = "in", value_name = "NAME=PATH|CID")]
+        inputs: Vec<String>,
+        /// What it's asked, after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2326,6 +2351,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Command::Lost(command) => lost(args.repo, command),
         Command::Same(command) => same(args.repo, command),
         Command::Derive(command) => derive(args.repo, command),
+        Command::Job(command) => job(args.repo, command),
         Command::Public(command) => public(args.repo, command),
         Command::Watch(command) => watch(args.repo, command),
         Command::Overlay(command) => overlay(args.repo, command),
@@ -4923,6 +4949,43 @@ fn extract(repo: Option<PathBuf>, name: &str, whats: Vec<Named>) -> anyhow::Resu
         }
     }
     anyhow::ensure!(failed == 0, "{failed} not read");
+    Ok(())
+}
+
+/// `hk job run`: run a job, or have what it made, showing what it said.
+fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
+    let JobCommand::Run { program, inputs, args } = command;
+    let dir = repo_dir(repo.clone())?;
+    let catalog = repo_as_written(repo)?;
+    let program = match holokeep::fs::job_named(&catalog, &program)? {
+        Some(cid) if !program.contains('/') => cid,
+        _ => contents_of(&catalog, program.parse()?).with_context(|| format!("no job {program:?}: it's a program in the soup's jobs/, a path of the soup, or a CID"))?,
+    };
+    let mut given = std::collections::BTreeMap::new();
+    for input in inputs {
+        let (name, what) = match input.split_once('=') {
+            Some((name, what)) => (name.to_owned(), what.to_owned()),
+            None => (Path::new(&input).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), input),
+        };
+        anyhow::ensure!(!matches!(name.as_str(), "" | "." | "..") && !name.contains('/'), "{name:?}: no name for what's in /in, which is one without a /");
+        let cid = contents_of(&catalog, what.parse()?).with_context(|| what.clone())?;
+        anyhow::ensure!(given.insert(name.clone(), cid).is_none(), "two are given as {name}");
+    }
+    drop(catalog);
+    let job = holokeep::job::Job { program, args, inputs: given };
+    let (ran, had) = holokeep::job::run(&dir, &job, true)?;
+    let catalog = open_repo(Some(dir))?;
+    if had {
+        io::stdout().write_all(&holokeep::export::read_at(&catalog, &ran.stdout, 0, usize::MAX)?)?;
+        io::stderr().write_all(&holokeep::export::read_at(&catalog, &ran.stderr, 0, usize::MAX)?)?;
+    }
+    io::stdout().flush()?;
+    let when = if had { ", when it was run before" } else { "" };
+    match ran.ended {
+        holokeep::job::Ended::Exit(0) => eprintln!("job {} made {}{when}", ran.job, ran.out),
+        holokeep::job::Ended::Exit(code) => anyhow::bail!("job {} ended with {code}{when}, leaving {}", ran.job, ran.out),
+        holokeep::job::Ended::Trap(why) => anyhow::bail!("job {} went wrong{when}: {why}", ran.job),
+    }
     Ok(())
 }
 

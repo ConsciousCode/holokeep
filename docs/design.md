@@ -115,6 +115,13 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   (`hk.exif.taken`). They're worked out of the bytes, so any machine says the same, and
   the table keeps a program from saying what `hk` itself says. They're said of the
   file's contents, not its path, so a copy anywhere has them already.
+- **A [job](wiki/Jobs.md) is a WASI program given only what it's named**: its inputs
+  read only in `/in`, a `/out` of its own, no clock, network or randomness. So what it
+  makes depends on the job alone, and is had again rather than run again, found by a
+  `derive` from the job's block. WASI's calls are written in `hk`, over its own files,
+  rather than taken from a WASI library, so nothing else is reachable, and both engines
+  can run them. A model, when jobs ask one, is to be a call of `hk`'s, treated as pure,
+  not a network. [The user's reasons](../agents/memory/decisions/jobs-wasm-first-llm-as-host.md).
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than
