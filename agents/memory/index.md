@@ -157,6 +157,7 @@ become. Add a line to the right index for each new note.
 - [a-notice-sent-once-was-lost](lessons/a-notice-sent-once-was-lost.md): a copy held without what links to it was denied after a week; a node now asks daily what links to what it can't place; guard `what_links_to_a_block_is_had_by_asking`
 - [a-collected-sign-broke-the-chain](lessons/a-collected-sign-broke-the-chain.md): collecting a sign left a gap in its key's chain, so revoking the key would have trusted nothing before it; guard `a_collected_sign_keeps_its_place_in_its_chain`
 - [a-tag-taken-away-never-came-back](lessons/a-tag-taken-away-never-came-back.md): a tomb is permanent and tag claims had no counter, so a tag removed could not be given again, silently; guard `a_tag_taken_away_can_be_given_again`
+- [a-commit-left-two-files-out](lessons/a-commit-left-two-files-out.md): staged by hand, a commit missed two changed files, so its tests didn't build though the checks passed; guard: `git diff --name-only` after staging
 - [a-batch-s-claims-dont-count-yet](lessons/a-batch-s-claims-dont-count-yet.md): claims put in a batch are signed as it ends, so nothing asked within it sees them; guard `extended_attributes_are_said_of_a_files_contents`
 
 ## Episodes
