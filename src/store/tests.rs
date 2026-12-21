@@ -5062,10 +5062,14 @@ fn a_watched_directory_leaves_out_what_its_rules_say() {
 /// The chunkers' program for tars, as built in `chunkers/`.
 pub const TAR_CHUNKER: &[u8] = include_bytes!("../../chunkers/tar.wasm");
 
-/// Make the root's top hold `chunkers/tar.wasm`, and these rules.
+/// Make the root's top hold `chunkers/tar.wasm`, `extractors/exif.wasm`
+/// and `extractors/audio.wasm`, and these rules.
 pub fn root_with_chunkers(catalog: &mut Catalog, top: &Path, rules: &str) {
     std::fs::create_dir_all(top.join(crate::fs::CHUNKERS)).expect("mkdir");
     std::fs::write(top.join(crate::fs::CHUNKERS).join("tar.wasm"), TAR_CHUNKER).expect("write");
+    std::fs::create_dir_all(top.join(crate::fs::EXTRACTORS)).expect("mkdir");
+    std::fs::write(top.join(crate::fs::EXTRACTORS).join("exif.wasm"), crate::view::wasm::attrs_tests::EXIF).expect("write");
+    std::fs::write(top.join(crate::fs::EXTRACTORS).join("audio.wasm"), crate::view::wasm::attrs_tests::AUDIO).expect("write");
     std::fs::write(top.join(".souprules"), rules).expect("write");
     let value: Link = Importer { hidden: true, ..Importer::default() }.add_path(top, &mut Copying::new(catalog), &mut |_, _| {}).expect("import").expect("top").cid.into();
     let root = catalog.root_anchor().expect("root").expect("a root");
@@ -5103,6 +5107,31 @@ fn a_watched_directory_is_cut_as_its_rules_say() {
     let program = crate::fs::chunker_named(&catalog, "tar").expect("named").expect("there");
     assert_eq!(said.get(crate::claim::Attr::CHUNKER).and_then(|heads| heads.first()).and_then(|(_, attr)| attr.value().cloned()), Some(crate::claim::Value::Link(program.cid().clone())));
     assert!(!catalog.attrs_of(by_size(&tarred).multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER), "what's cut by size says nothing");
+}
+
+#[test]
+fn a_watched_directory_s_files_are_said_of_as_its_rules_say() {
+    use crate::view::wasm::attrs_tests::{photo, song};
+    let scratch = Scratch::new("watch-extract");
+    let watched = scratch.path().join("watched");
+    std::fs::create_dir_all(watched.join("old")).expect("mkdir");
+    for (path, data) in [("a.jpg", photo()), ("b.flac", song()), ("c.mp3", [song(), b"another".to_vec()].concat()), ("old/.souprules", b"* extract=none\n".to_vec()), ("old/d.jpg", photo())] {
+        std::fs::write(watched.join(path), data).expect("write");
+    }
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    root_with_chunkers(&mut catalog, &scratch.path().join("top"), "*.jpg extract=exif\n*.flac extract=audio,exif\n*.mp3 extract=missing\n");
+
+    let (_, imported) = catalog.batch(|catalog| catalog.import_mounted(&Importer::default(), &watched, &mut |_, _| {})).expect("import");
+    let said = |file: &Link| catalog.attrs_of(file.multihash()).expect("attrs");
+    let photo = said(&entry(&catalog, &imported, "a.jpg"));
+    assert_eq!(photo.get("hk.exif.make").and_then(|heads| heads.first()).and_then(|(_, attr)| attr.value().cloned()), Some(crate::claim::Value::Text("Dragonlens".to_owned())));
+    let song = said(&entry(&catalog, &imported, "b.flac"));
+    assert!(song.contains_key("hk.audio.title"), "{song:?}");
+    assert!(!song.keys().any(|name| name.starts_with("hk.exif.")), "what an extractor doesn't read it says nothing of");
+    let mp3 = entry(&catalog, &imported, "c.mp3");
+    assert!(!said(&mp3).keys().any(|name| name.starts_with("hk.audio.")), "one that isn't there says nothing, and the file's imported");
+    // The same photo under old/ is the same block: a.jpg's said already
+    assert_eq!(entry(&catalog, &entry(&catalog, &imported, "old"), "d.jpg"), entry(&catalog, &imported, "a.jpg"));
 }
 
 #[test]

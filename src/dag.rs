@@ -38,11 +38,12 @@ pub trait BlockSink {
         Ok(())
     }
 
-    /// The chunker a rule names, as `.souprules` does: a program in the
-    /// soup's `chunkers/`, or by its CID. None where it's not to be had,
-    /// as here, when the file's cut by size.
-    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
-        let _ = name;
+    /// A program a rule names, as `.souprules` does: one in the soup's
+    /// folder of its kind (`chunkers/`, `extractors/`), or by its CID. None
+    /// where it's not to be had, as here, when a file's cut by size and
+    /// nothing's said of it.
+    fn program(&mut self, folder: &str, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        let _ = (folder, name);
         Ok(None)
     }
 

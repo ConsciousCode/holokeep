@@ -29,7 +29,8 @@
 //!   be read. What's made of the list, and of its names, is `Tree`'s to say.
 //!
 //! A program may say where a file's cut into leaves as it's imported,
-//! rather than what's in it: see `cuts`.
+//! rather than what's in it: see `cuts`; or what's said of it, as its
+//! attributes: see `attrs`.
 
 use std::fmt;
 use std::io;
@@ -43,6 +44,9 @@ use crate::dag::len64;
 use crate::model::Link;
 use crate::unixfs::Meta;
 
+mod attrs;
+#[cfg(test)]
+pub use attrs::tests as attrs_tests;
 mod compiled;
 mod cuts;
 mod interpreted;
@@ -165,6 +169,8 @@ enum Gives {
     Tree,
     /// Where to cut a file into leaves, as it's imported: no view.
     Cuts,
+    /// What's said of a file, as it's imported: no view.
+    Attrs,
     #[serde(other)]
     Newer,
 }
@@ -233,10 +239,14 @@ impl Program {
     /// Whether it gives one file, rather than a tree of them.
     pub fn is_file(&self) -> bool { self.gives == Gives::File }
 
+    /// Whether it's a view, giving files, rather than saying something of
+    /// them as they're imported.
+    pub const fn shows(&self) -> bool { matches!(self.gives, Gives::File | Gives::Tree) }
+
     /// What it finds in some bytes, or none if they aren't what it reads.
     pub fn open(self: &Arc<Self>, src: &dyn Bytes) -> io::Result<Option<Opened>> {
-        if self.cuts() {
-            return Err(self.wrong("it says where files are cut, and shows nothing"));
+        if !self.shows() {
+            return Err(self.wrong("it says something of files as they're imported, and shows nothing"));
         }
         let mut running = Running::new(self, FUEL_TO_OPEN)?;
         let Some(way) = running.open(self, src)? else {

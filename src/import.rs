@@ -42,32 +42,38 @@ pub struct Importer<F = BalancedLayout, D = DynamicDirectory> {
     /// Record each file's mode and mtime, and each directory's mtime, on its root (`ipfs add
     /// --preserve-mode --preserve-mtime`), which gives it a CID of its own.
     pub preserve: bool,
-    /// What cuts files into leaves, if not size alone, and what it's cut.
-    pub cut: Cut,
+    /// The programs that cut files and say something of them, and what
+    /// they've said.
+    pub programs: Programs,
 }
 
-/// The program saying where files are cut into leaves, as `hk add -s tar`
-/// names one, if any, unless rules name another (`chunker=`); and each file
-/// a program's cut, by its root, beside the program.
+/// The programs run on each file imported, and what they've said.
+///
+/// The chunker says where files are cut into leaves, as `hk add -s tar`
+/// names one, unless rules name another (`chunker=`); extractors say
+/// something of each file, besides any the rules name (`extract=`). What's
+/// worked out so is kept by each file's root: the attributes `hk.chunker`
+/// and those extractors give.
 #[derive(Default)]
-pub struct Cut {
-    pub program: Option<Arc<Program>>,
-    cut: std::sync::Mutex<Vec<(crate::model::Link, crate::model::Link)>>,
+pub struct Programs {
+    pub chunker: Option<Arc<Program>>,
+    pub extractors: Vec<Arc<Program>>,
+    said: std::sync::Mutex<Vec<(crate::model::Link, String, crate::claim::Value)>>,
 }
 
-impl Cut {
-    pub fn by(program: Arc<Program>) -> Self {
-        Self { program: Some(program), ..Self::default() }
+impl Programs {
+    pub fn cutting(program: Arc<Program>) -> Self {
+        Self { chunker: Some(program), ..Self::default() }
     }
 
-    /// The roots of the files a program's cut since this was last asked,
-    /// each with the program: those cut by size aren't among them.
-    pub fn taken(&self) -> Vec<(crate::model::Link, crate::model::Link)> {
-        std::mem::take(&mut *self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    /// What's been worked out of the files imported since this was last
+    /// asked: each root, an attribute's name, and its value.
+    pub fn said(&self) -> Vec<(crate::model::Link, String, crate::claim::Value)> {
+        std::mem::take(&mut *self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
-    fn note(&self, root: &DagLink, program: &Program) {
-        self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((root.cid.clone().into(), program.cid().clone()));
+    fn note(&self, root: &DagLink, name: String, value: crate::claim::Value) {
+        self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((root.cid.clone().into(), name, value));
     }
 }
 
@@ -107,7 +113,7 @@ impl Default for Importer {
             hidden: false,
             rules: None,
             preserve: false,
-            cut: Cut::default(),
+            programs: Programs::default(),
         }
     }
 }
@@ -138,21 +144,21 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         // A file alone is cut as the rules say of its name
         let name = path.file_name().map_or(path, Path::new);
         let settings = self.rules.as_ref().map(|rules| rules.apply(crate::rules::Settings::default(), name, false, None)).unwrap_or_default();
-        self.add_path_by(path, sink, report, settings.chunker.as_deref())
+        self.add_path_by(path, sink, report, &settings)
     }
 
-    /// As `add_path`, a file being cut by the chunker named, as
-    /// `.souprules` names one, if any (`crate::rules::Settings::chunker`).
+    /// As `add_path`, a file being cut by the chunker the rules name, if
+    /// any, and said something of by the extractors they name.
     pub fn add_path_by(
         &self,
         path: &Path,
         sink: &mut impl BlockSink,
         report: &mut impl FnMut(&Path, &DagLink),
-        chunker: Option<&str>,
+        settings: &crate::rules::Settings,
     ) -> io::Result<Option<DagLink>> {
         let kind = fs::symlink_metadata(path)?.file_type();
         let link = if kind.is_file() {
-            self.import_file(path, sink, chunker)?
+            self.import_file(path, sink, settings)?
         }
         else if kind.is_dir() {
             let ruled = self.rules.iter().map(|rules| (path.to_path_buf(), rules.clone())).collect();
@@ -175,14 +181,14 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
     }
 
     /// Import a file, telling the sink where each leaf came from.
-    fn import_file(&self, path: &Path, sink: &mut impl BlockSink, chunker: Option<&str>) -> io::Result<DagLink> {
+    fn import_file(&self, path: &Path, sink: &mut impl BlockSink, settings: &crate::rules::Settings) -> io::Result<DagLink> {
         if let Some(link) = sink.unchanged(path)? {
             return Ok(link);
         }
-        let program = match chunker {
+        let program = match settings.chunker.as_deref() {
             Some(crate::rules::BY_SIZE) => None,
-            Some(name) => sink.chunker(name)?,
-            None => self.cut.program.clone(),
+            Some(name) => sink.program(crate::fs::CHUNKERS, name)?,
+            None => self.programs.chunker.clone(),
         };
         sink.begin_file(path)?;
         let file = File::open(path)?;
@@ -193,10 +199,35 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         };
         let root = match cut {
             Some(root) => root,
-            None => self.read_file(file, Some(path), meta, sink)?,
+            None => self.read_file(&file, Some(path), meta, sink)?,
         };
         sink.end_file(path, &root)?;
+        let mut extractors = self.programs.extractors.clone();
+        for name in settings.extractors() {
+            extractors.extend(sink.program(crate::fs::EXTRACTORS, name)?);
+        }
+        self.extract(&file, path, &root, &extractors)?;
         Ok(root)
+    }
+
+    /// Note what each extractor says of a file imported. One that can't
+    /// read it is said, and the file's imported nonetheless.
+    fn extract(&self, file: &File, path: &Path, root: &DagLink, extractors: &[Arc<Program>]) -> io::Result<()> {
+        if extractors.is_empty() {
+            return Ok(());
+        }
+        let src = Opened(file, file.metadata()?.len());
+        for program in extractors {
+            match program.extract(&src) {
+                Ok(said) => {
+                    for (name, value) in said {
+                        self.programs.note(root, name, value);
+                    }
+                },
+                Err(e) => eprintln!("{}: {e}", path.display()),
+            }
+        }
+        Ok(())
     }
 
     /// Import a file where a program says, and by size between: none if
@@ -221,7 +252,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         }
         layout.set_meta(meta);
         let root = layout.finalize(sink)?;
-        self.cut.note(&root, program);
+        self.programs.note(&root, crate::claim::Attr::CHUNKER.to_owned(), crate::claim::Value::Link(program.cid().clone()));
         Ok(Some(root))
     }
 
@@ -309,7 +340,7 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
                 report(&entry_path, &link);
                 Some(link)
             } else {
-                self.add_path_by(&entry_path, sink, report, settings.chunker.as_deref())?
+                self.add_path_by(&entry_path, sink, report, &settings)?
             };
             if let Some(link) = link {
                 dir.add_link(name.as_bytes().to_vec(), link, sink)?;

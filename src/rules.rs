@@ -60,20 +60,32 @@ pub struct Settings {
     /// a program in the soup's `chunkers/` or by its CID, as `hk add -s`
     /// names one, or `size`, every 1 MiB, as it is otherwise.
     pub chunker: Option<std::sync::Arc<str>>,
+    /// What says something of a file by this name, as it's imported: the
+    /// names of programs in the soup's `extractors/` or their CIDs, with
+    /// commas between, or `none`.
+    pub extract: Option<std::sync::Arc<str>>,
 }
 
 /// What `chunker=` says to cut by size alone, as an outer rule may not.
 pub const BY_SIZE: &str = "size";
 
+/// What `extract=` says to run no extractor, as an outer rule may not.
+pub const NO_EXTRACTOR: &str = "none";
+
 impl Settings {
     /// These, with what `over` says over them.
     fn and(self, over: Self) -> Self {
-        Self { detach: over.detach.or(self.detach), pace: over.pace.or(self.pace), copies: over.copies.or(self.copies), skip: over.skip.or(self.skip), chunker: over.chunker.or(self.chunker) }
+        Self { detach: over.detach.or(self.detach), pace: over.pace.or(self.pace), copies: over.copies.or(self.copies), skip: over.skip.or(self.skip), chunker: over.chunker.or(self.chunker), extract: over.extract.or(self.extract) }
     }
 
     /// Whether what they're said of is left out.
     pub fn skipped(&self) -> bool {
         self.skip == Some(true)
+    }
+
+    /// The extractors they name, in order.
+    pub fn extractors(&self) -> impl Iterator<Item = &str> {
+        self.extract.as_deref().unwrap_or_default().split(',').filter(|name| !name.is_empty() && *name != NO_EXTRACTOR)
     }
 }
 
@@ -159,7 +171,8 @@ impl Rule {
                 Some(("copies", "0")) => return Err("copies=0 isn't yet: a cache dropped under pressure would be left half there".to_owned()),
                 Some(("copies", copies)) => rule.settings.copies = Some(copies.parse().ok().filter(|&copies| copies > 0).ok_or_else(|| format!("{copies:?} isn't a number of copies"))?),
                 Some(("chunker", name)) if !name.is_empty() && !name.contains('/') => rule.settings.chunker = Some(name.into()),
-                _ => return Err(format!("{word:?} isn't a setting: detach, inline, skip, include, pace=<time>, copies=<n>, chunker=<name> or app=<name>")),
+                Some(("extract", names)) if names.split(',').all(|name| !name.is_empty() && !name.contains('/')) => rule.settings.extract = Some(names.into()),
+                _ => return Err(format!("{word:?} isn't a setting: detach, inline, skip, include, pace=<time>, copies=<n>, chunker=<name>, extract=<name>[,<name>...] or app=<name>")),
             }
         }
         Ok(rule)
@@ -267,5 +280,21 @@ mod tests {
         assert_eq!(chunker("a.zip"), None);
         let nearer = Rules::parse("a.tar include\n").0;
         assert_eq!(nearer.apply(rules.apply(Settings::default(), Path::new("a.tar"), false, None), Path::new("a.tar"), false, None).chunker.as_deref(), Some("tar"), "kept where nothing says otherwise");
+    }
+
+    #[test]
+    fn extractors_are_named_and_a_nearer_rule_says_over() {
+        let (rules, errors) = Rules::parse("*.jpg extract=exif
+*.mp3 extract=id3,exif
+old.jpg extract=none
+*.png extract=
+*.gif extract=a,,b
+");
+        assert_eq!(errors.len(), 2, "no name, or an empty one: {errors:?}");
+        let extract = |name: &str| rules.apply(Settings::default(), Path::new(name), false, None).extractors().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(extract("a.jpg"), ["exif"]);
+        assert_eq!(extract("a.mp3"), ["id3", "exif"]);
+        assert!(extract("old.jpg").is_empty());
+        assert!(extract("a.png").is_empty());
     }
 }

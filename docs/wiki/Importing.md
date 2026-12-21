@@ -113,6 +113,43 @@ next place to cut, or -1 when there are no more. `chunkers/hk.rs` in holokeep's 
 that much for a program written in Rust, which says only `cuts(size)`, where to cut, in
 order. A chunker is no view, and a view no chunker: naming one as the other is refused.
 
+## Extractors: what a file says of itself
+
+An *extractor* is a WASM program, as a chunker is, that reads a file as it's imported
+and says something of it: when and where a photo was taken, who sang a song (since
+0.18.6). What it says becomes the file's attributes, named `hk.` and the extractor's
+table: `hk.exif.taken`, `hk.audio.artist` (see [[Claims#Attributes]]). They're worked out,
+not said by anyone, so any machine reading the same file says the same, and they're there
+under every name the file has, as extended attributes in the mount:
+`getfattr -d -m user.hk.exif ~/soup/Photos/a.jpg`.
+
+```
+cp extractors/*.wasm ~/soup/extractors/   # from holokeep's repo: exif and audio
+```
+
+| Extractor | Reads | Says |
+|-----------|-------|------|
+| `exif` | JPEG, TIFF, HEIF, PNG and WebP with EXIF in them | `taken` (`2019-06-01 14:03:07+02:00`), `make`, `model`, `lens`, `software`, `width`, `height`, `orientation`, `latitude` and `longitude` (degrees, south and west below 0), `altitude`, `exposure` (`1/250`), `aperture`, `iso`, `focal` |
+| `audio` | MP3's ID3, FLAC's and Ogg's Vorbis comments, M4A's tags, and the rest the `lofty` crate reads | `title`, `artist`, `album`, `albumartist`, `genre`, `date`, `track`, `disc`, `seconds` |
+
+- **Rules run them as files come in**: `*.jpg extract=exif` in a `.souprules`, for what's
+  saved through the mount and what's watched (see [[Rules#`extract=`]]).
+- **`hk extract <name> <path...>` runs one over what's in the soup already**, a path of
+  the soup or a CID each, so `find` picks which:
+  `find ~/soup/Photos -iname '*.jpg' -exec hk extract exif {} +`. It prints what it said,
+  a line each.
+- **A file it doesn't read it says nothing of**, and one that fails is said on stderr:
+  the file's imported nonetheless.
+- It runs under a view's limits, and gives at most 64 KiB of TOML a file.
+
+**Writing one.** It says `gives = "attrs"` in its `hk-view` section. `open()` says 1 if it
+may read the file, or 0; then `attrs()` gives what it says, as TOML, where and how long in
+its memory as a view's pieces are. Each name is under a table (`[exif]`, then `taken =
+...`), so none can be one of hk's own; text and whole numbers are kept as they are, and
+fractions, times and true or false as text. A list is refused. `extractors/hk.rs` in
+holokeep's repo does that much for a program written in Rust, which says only
+`said(file)`, given the file to read and seek in.
+
 ## Hidden files
 
 By default, `hk add` skips names starting with `.`, as Kubo does when run
@@ -241,4 +278,4 @@ directory (the repo's directory of block files; see [[Storage]]). Its leaves
 are then recorded as ranges of that copy, so they stay contiguous on disk.
 Smaller files are stored block by block.
 
-Source: `src/import.rs`, `src/view/wasm/cuts.rs`, `chunkers/`, `src/dag.rs`, `src/hamt.rs`, `src/chunker.rs`, `scripts/kubo-compare.sh`.
+Source: `src/import.rs`, `src/view/wasm/cuts.rs`, `src/view/wasm/attrs.rs`, `chunkers/`, `extractors/`, `src/dag.rs`, `src/hamt.rs`, `src/chunker.rs`, `scripts/kubo-compare.sh`.

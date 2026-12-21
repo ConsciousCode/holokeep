@@ -21,6 +21,7 @@ hk tag ls <cid>                    # a block's tags
 hk tag find <name>                 # the blocks with a tag
 hk note <path> <text> [--from <url>]  # say something of a file or folder
 hk attr ls|get|set|rm ...          # what's said of it, and anything else to say, as extended attributes
+hk extract <name> <path>...       # what an extractor (exif, audio) reads in files, said of them as attributes
 hk derive add <made> <from>... [--by <how>]  # say what it was made from
 hk derive run [--by <how>] <command>...      # run it, and say what each file it wrote was made from
 hk derive ls [<path>] [--stale]   # what's made from what, or only what's out of date

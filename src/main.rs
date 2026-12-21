@@ -125,6 +125,18 @@ enum Command {
     /// attributes say it, without their `user.`
     #[command(subcommand)]
     Attr(AttrCommand),
+    /// Say of files what an extractor reads in them, as their attributes
+    /// (`hk.exif.taken`): a program in the soup's extractors/, or one by its
+    /// CID. Rules run them as files are imported (`extract=exif`); this is
+    /// for what's in the soup already, as `find ~/soup/Photos -name '*.jpg'
+    /// -exec hk extract exif {} +`
+    Extract {
+        /// The extractor
+        name: String,
+        /// Paths of the soup, or CIDs
+        #[arg(required = true)]
+        what: Vec<Named>,
+    },
     /// Say what a file was made from, as a PDF from its Markdown, so what's
     /// out of date can be told. It's only said: it keeps nothing
     #[command(subcommand)]
@@ -2059,13 +2071,13 @@ fn open_repo(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
 /// `repo`, where there is one.
 fn importer(chunker: &str, max_file_links: usize, hidden: bool, repo: Option<&Catalog>) -> anyhow::Result<Importer> {
     let (chunk_size, cut) = match ChunkerType::parse(chunker) {
-        Some(ChunkerType::Size(chunk_size)) => (chunk_size, holokeep::import::Cut::default()),
+        Some(ChunkerType::Size(chunk_size)) => (chunk_size, holokeep::import::Programs::default()),
         Some(ChunkerType::Rabin { .. }) => anyhow::bail!("unsupported chunker {chunker:?}: for cuts by what's in a file, there's `fastcdc`"),
         None => {
             let repo = repo.context("a chunker that's a program is used by `hk add` in a repo of your own, and nowhere else yet")?;
             let program = holokeep::fs::chunker_named(repo, chunker)?
                 .with_context(|| format!("no chunker {chunker:?}: it's size-[bytes], or a program in the soup's chunkers/, or one by its CID"))?;
-            (holokeep::import::CHUNK_SIZE, holokeep::import::Cut::by(program))
+            (holokeep::import::CHUNK_SIZE, holokeep::import::Programs::cutting(program))
         },
     };
     if chunk_size == 0 || max_file_links < 2 {
@@ -2075,7 +2087,7 @@ fn importer(chunker: &str, max_file_links: usize, hidden: bool, repo: Option<&Ca
         chunk_size,
         layout: BalancedLayout { width: max_file_links },
         hidden,
-        cut,
+        programs: cut,
         ..Importer::default()
     })
 }
@@ -2261,7 +2273,7 @@ fn add_here(dir: Option<PathBuf>, command: Command) -> anyhow::Result<()> {
         } else {
             add(&importer, &path, quiet, &mut Copying::new(repo))?
         };
-        repo.say_cut(&importer.cut)?;
+        repo.say(&importer.programs)?;
         if !no_keep {
             repo.keep_as(&added.root, copies)?;
         }
@@ -2309,7 +2321,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         },
         Command::Dag(command) => dag(args.repo, command),
         Command::Git(GitCommand::Import { git, no_keep }) => git_import(args.repo, &git, no_keep),
-        command @ (Command::Tag(_) | Command::Note { .. } | Command::Attr(_) | Command::Find { .. }) => said_and_found(args.repo, command),
+        command @ (Command::Tag(_) | Command::Note { .. } | Command::Attr(_) | Command::Extract { .. } | Command::Find { .. }) => said_and_found(args.repo, command),
         Command::Keep(command) => keep_here_or_there(args.repo, command),
         Command::Lost(command) => lost(args.repo, command),
         Command::Same(command) => same(args.repo, command),
@@ -4415,6 +4427,7 @@ fn said_and_found(repo: Option<PathBuf>, command: Command) -> anyhow::Result<()>
         Command::Tag(command) => tag_here_or_there(repo, command),
         Command::Note { what, text, from, rm } => note(repo, what, text, from, rm),
         Command::Attr(command) => attr(repo, command),
+        Command::Extract { name, what } => extract(repo, &name, what),
         Command::Find { words } => find(repo, &words),
         _ => Ok(()),
     }
@@ -4877,6 +4890,39 @@ fn attr(repo: Option<PathBuf>, command: AttrCommand) -> anyhow::Result<()> {
     if let Some(claim) = repo.batch(|repo| repo.set_attr(&what, &name, value))? {
         out!("{claim}");
     }
+    Ok(())
+}
+
+/// `hk extract`: what an extractor reads in files, said of each. One it
+/// can't read is said, and the rest are gone on with.
+fn extract(repo: Option<PathBuf>, name: &str, whats: Vec<Named>) -> anyhow::Result<()> {
+    let mut repo = repo_as_written(repo)?;
+    let program = holokeep::fs::extractor_named(&repo, name)?
+        .with_context(|| format!("no extractor {name:?}: it's a program in the soup's extractors/, or one by its CID"))?;
+    let mut failed = 0_usize;
+    for what in whats {
+        let shown = match &what { Named::Cid(cid) => cid.to_string(), Named::Path(path) => path.display().to_string() };
+        let said = contents_of(&repo, what).and_then(|cid| {
+            let holokeep::view::Node::Bytes(file) = holokeep::view::Lens::Unixfs.read(&repo, &cid)? else {
+                anyhow::bail!("not a file");
+            };
+            Ok((program.extract(&*file)?, cid))
+        });
+        match said {
+            Ok((said, _)) if said.is_empty() => eprintln!("{shown}: none {name} reads"),
+            Ok((said, cid)) => {
+                repo.batch(|repo| said.iter().try_for_each(|(attr, value)| repo.set_attr(&cid, attr, Some(value.clone())).map(drop)))?;
+                for (attr, value) in said {
+                    out!("{shown}\t{attr}\t{}", one_line(&value.to_string()));
+                }
+            },
+            Err(e) => {
+                eprintln!("{shown}: {e:#}");
+                failed = failed.saturating_add(1);
+            },
+        }
+    }
+    anyhow::ensure!(failed == 0, "{failed} not read");
     Ok(())
 }
 

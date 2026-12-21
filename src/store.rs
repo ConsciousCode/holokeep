@@ -4113,10 +4113,11 @@ impl Catalog {
         Ok(())
     }
 
-    /// Say of each file a chunker cut which it was (`hk.chunker`).
-    pub fn say_cut(&self, cut: &crate::import::Cut) -> Result<()> {
-        for (root, program) in cut.taken() {
-            self.set_attr(&root, crate::claim::Attr::CHUNKER, Some(crate::claim::Value::Link(program)))?;
+    /// Say what programs worked out of the files imported: which chunker cut
+    /// each (`hk.chunker`), and what extractors said (`hk.exif.taken`).
+    pub fn say(&self, programs: &crate::import::Programs) -> Result<()> {
+        for (root, name, value) in programs.said() {
+            self.set_attr(&root, &name, Some(value))?;
         }
         Ok(())
     }
@@ -4154,7 +4155,7 @@ impl Catalog {
             .add_path(&path, &mut InPlace::new(self).again(previous), &mut note)?
             .ok_or_else(|| Error::Invalid { store: "router", reason: format!("unsupported file type: {}", path.display()) })?;
         let root: Link = root.cid.into();
-        self.say_cut(&importer.cut)?;
+        self.say(&importer.programs)?;
         // Once for each block: what's only been touched since is as it was
         for (cid, mtime) in mtimes {
             if self.mtime_of(cid.multihash())?.is_none() {
@@ -5335,16 +5336,19 @@ impl BlockSink for Catalog {
     }
 
     /// One that can't be had is said once, and what it would cut is cut by
-    /// size: a save isn't refused for it.
-    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
-        static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
-        let why = match crate::fs::chunker_named(self, name) {
+    /// size, or what it would say left unsaid: a save isn't refused for it.
+    fn program(&mut self, folder: &str, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        static SAID: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let chunkers = folder == crate::fs::CHUNKERS;
+        let named = if chunkers { crate::fs::chunker_named(self, name) } else { crate::fs::extractor_named(self, name) };
+        let why = match named {
             Ok(Some(program)) => return Ok(Some(program)),
-            Ok(None) => format!("no chunker {name:?} in the soup's {}/", crate::fs::CHUNKERS),
-            Err(e) => format!("chunker {name:?}: {e}"),
+            Ok(None) => format!("no program {name:?} in the soup's {folder}/"),
+            Err(e) => format!("{folder}/{name}: {e}"),
         };
-        if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned()) {
-            eprintln!("{why}: what the rules say it cuts is cut by size");
+        if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((folder.to_owned(), name.to_owned())) {
+            let so = if chunkers { "what the rules say it cuts is cut by size" } else { "what the rules say it reads goes without" };
+            eprintln!("{why}: {so}");
         }
         Ok(None)
     }
@@ -5426,8 +5430,8 @@ impl BlockSink for InPlace<'_> {
         BlockSink::put(self.router, block)
     }
 
-    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
-        self.router.chunker(name)
+    fn program(&mut self, folder: &str, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        self.router.program(folder, name)
     }
 
     fn put_from(&mut self, block: Block, provenance: Provenance<'_>) -> io::Result<()> {
@@ -5493,8 +5497,8 @@ impl BlockSink for Copying<'_> {
         BlockSink::put(self.router, block)
     }
 
-    fn chunker(&mut self, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
-        self.router.chunker(name)
+    fn program(&mut self, folder: &str, name: &str) -> io::Result<Option<std::sync::Arc<crate::view::wasm::Program>>> {
+        self.router.program(folder, name)
     }
 
     fn put_from(&mut self, block: Block, provenance: Provenance<'_>) -> io::Result<()> {

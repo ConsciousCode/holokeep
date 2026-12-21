@@ -29,7 +29,7 @@ fn tree(router: &mut Catalog) -> Link {
         hidden: false,
         rules: None,
         preserve: false,
-        cut: crate::import::Cut::default(),
+        programs: crate::import::Programs::default(),
     };
     let root = importer.add_path(&t, router, &mut |_, _| {}).expect("import").expect("root");
     AnyCid::V1(root.cid)

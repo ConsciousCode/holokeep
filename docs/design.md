@@ -110,6 +110,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   leaves. A chunker only says where, and `hk` cuts, so one that's wrong costs sharing,
   never a wrong file; and Kubo's layout stays the default, as it's what makes CIDs agree
   with `ipfs add`. [Why it came first](../agents/memory/decisions/chunkers-first.md).
+- **What's in a file is said of it by an [extractor](wiki/Importing.md)**, a WASM
+  program as well, as attributes under `hk.` and the program's own table
+  (`hk.exif.taken`). They're worked out of the bytes, so any machine says the same, and
+  the table keeps a program from saying what `hk` itself says. They're said of the
+  file's contents, not its path, so a copy anywhere has them already.
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than

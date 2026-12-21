@@ -567,7 +567,7 @@ impl Catalog {
         // What's new and the rules skip stays in the work directory alone
         let ruled: Ruled = vec![(PathBuf::new(), std::sync::Arc::new(self.watch_rules()?))];
         let built = self.overlay_node(&importer, Some(&mount.path), Path::new(""), root.clone().map(|cid| (cid, None)), &marks, &ruled)?;
-        self.say_cut(&importer.cut)?;
+        self.say(&importer.programs)?;
         let value: Link = match built {
             Some(link) => link.cid.into(),
             // Everything's gone: an empty directory
@@ -697,11 +697,11 @@ impl Catalog {
     /// Whether a file, read, is what's at `cid`, cut as that was: by the
     /// program its `hk.chunker` names, or by size.
     fn cut_as(&self, importer: &mut crate::import::Importer, path: &Path, cid: &Link) -> Result<bool> {
-        importer.cut.program = match self.cut_by(cid)? {
+        importer.programs.chunker = match self.cut_by(cid)? {
             Some(program) => crate::fs::chunker_named(self, &program.to_string())?,
             None => None,
         };
-        let link = importer.add_path_by(path, &mut crate::dag::NullSink, &mut |_, _| {}, None)?;
+        let link = importer.add_path_by(path, &mut crate::dag::NullSink, &mut |_, _| {}, &crate::rules::Settings::default())?;
         Ok(link.is_some_and(|link| Link::from(link.cid) == *cid))
     }
 
@@ -748,15 +748,14 @@ impl Catalog {
     /// is: read, unless it's what the anchor had there, and cut by the
     /// chunker the rules name, or if they name none, by the one that cut
     /// what the anchor had there.
-    fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base, chunker: Option<&str>) -> Result<Option<DagLink>> {
+    fn overlay_file(&mut self, importer: &crate::import::Importer, path: &Path, meta: &fs::Metadata, base: &Base, mut settings: crate::rules::Settings) -> Result<Option<DagLink>> {
         if meta.is_file() && let Some(link) = self.unchanged_in_place(path, meta, base, importer.preserve)? {
             return Ok(Some(link));
         }
-        let was = match (chunker, base) {
-            (None, Some((cid, _))) => self.cut_by(cid)?.map(|program| program.to_string()),
-            _ => None,
-        };
-        let link = importer.add_path_by(path, &mut InPlace::new(self), &mut |_, _| {}, chunker.or(was.as_deref()))?;
+        if settings.chunker.is_none() && let Some((cid, _)) = base {
+            settings.chunker = self.cut_by(cid)?.map(|program| program.to_string().into());
+        }
+        let link = importer.add_path_by(path, &mut InPlace::new(self), &mut |_, _| {}, &settings)?;
         if meta.is_file() && let Some(link) = &link {
             self.note_imported(path, meta.len(), link)?;
         }
@@ -856,7 +855,7 @@ impl Catalog {
         match meta {
             Some(meta) if !meta.is_dir() => {
                 let settings = ruled.iter().fold(crate::rules::Settings::default(), |settings, (from, rules)| rules.apply(settings, rel.strip_prefix(from).unwrap_or(rel), false, None));
-                self.overlay_file(importer, &work_here, &meta, &base, settings.chunker.as_deref())
+                self.overlay_file(importer, &work_here, &meta, &base, settings)
             },
             None if !marked_below => Ok(base.map(|(cid, size)| DagLink { cid: Cidv1::from(cid), tsize: size.unwrap_or_default(), filesize: 0 })),
             _ => {
@@ -1108,11 +1107,11 @@ mod tests {
         let path = scratch.path().join("a.tar");
         fs::write(&path, crate::view::tar::tests::tar(&[("member", b'0', &member, "")])).expect("write");
         let program = crate::fs::chunker_named(&catalog, "tar").expect("chunker").expect("in the soup");
-        let cutting = Importer { cut: crate::import::Cut::by(program), ..Importer::default() };
+        let cutting = Importer { programs: crate::import::Programs::cutting(program), ..Importer::default() };
         let cut: Link = cutting.add_path(&path, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid.into();
         let by_size: Link = Importer::default().add_path(&path, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid.into();
         assert_ne!(cut, by_size);
-        catalog.say_cut(&cutting.cut).expect("say");
+        catalog.say(&cutting.programs).expect("say");
         assert!(catalog.cut_as(&mut Importer::default(), &path, &cut).expect("cut"), "cut as it was, it's the same");
         assert!(catalog.cut_as(&mut Importer::default(), &path, &by_size).expect("cut"), "and so by size");
         fs::write(&path, "changed").expect("write");

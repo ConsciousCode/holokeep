@@ -26,7 +26,7 @@ impl Program {
     /// Where it cuts some bytes, or none if they're none it cuts.
     pub fn cut<'a>(self: &Arc<Self>, src: &'a dyn Bytes) -> io::Result<Option<Cuts<'a>>> {
         if !self.cuts() {
-            return Err(self.wrong("it's a view, which says nothing of where files are cut"));
+            return Err(self.wrong("it says nothing of where files are cut"));
         }
         let mut running = Running::new(self, FUEL_TO_OPEN)?;
         match running.run(self, src, "open", &[])? {

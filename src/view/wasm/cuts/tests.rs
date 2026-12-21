@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::block::Block;
 use crate::dag::BlockSink;
-use crate::import::{Cut, Importer};
+use crate::import::{Importer, Programs};
 use crate::testutil::Scratch;
 use crate::view::tar::tests::tar;
 use crate::view::zip::tests::zipped;
@@ -50,7 +50,7 @@ fn program(bytes: &[u8]) -> Arc<Program> {
     Arc::new(Program::load(crate::claim::tag("a chunker").expect("cid"), bytes, None).expect("program"))
 }
 
-fn cutting(bytes: &[u8]) -> Importer { Importer { cut: Cut::by(program(bytes)), ..Importer::default() } }
+fn cutting(bytes: &[u8]) -> Importer { Importer { programs: Programs::cutting(program(bytes)), ..Importer::default() } }
 
 /// A file of these bytes imported: its root, and its blocks.
 fn imported(importer: &Importer, data: &[u8]) -> io::Result<(String, Blocks)> {
@@ -85,7 +85,7 @@ fn a_tar_cut_where_its_files_are_has_their_leaves() {
     assert_eq!(blocks.shared(&big), 3, "each of the big file's leaves");
     assert_eq!(blocks.shared(&alone(&mid)), 1, "the middling file, whole");
     assert_eq!(blocks.shared(&alone(&small)), 0, "one too small to be worth a block of its own");
-    assert_eq!(importer.cut.taken().iter().map(|(root, _)| root.to_string()).collect::<Vec<_>>(), [root]);
+    assert_eq!(importer.programs.said().iter().map(|(root, ..)| root.to_string()).collect::<Vec<_>>(), [root]);
     // By size alone, a tar has none of them
     assert_eq!(imported(&Importer::default(), &tarred).expect("import").1.shared(&big), 0);
 }
@@ -118,7 +118,7 @@ fn what_a_chunker_doesnt_cut_is_cut_by_size() {
     let data = noise(1_500_000, 7);
     let importer = cutting(TAR);
     assert_eq!(imported(&importer, &data).expect("import").0, imported(&Importer::default(), &data).expect("import").0);
-    assert!(importer.cut.taken().is_empty(), "it's not said to have cut what it didn't");
+    assert!(importer.programs.said().is_empty(), "it's not said to have cut what it didn't");
 }
 
 /// A chunker that says it cuts every file at these places, in turn.

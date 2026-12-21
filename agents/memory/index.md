@@ -51,6 +51,7 @@ become. Add a line to the right index for each new note.
 - [a-derive-is-signed-of-one-file-read](decisions/a-derive-is-signed-of-one-file-read.md): `hk derive run` watches a command through the mount, and signs only where what wrote a file read one
 - [ideas-are-versioned](decisions/ideas-are-versioned.md): `IDEAS.md` is committed since 2026-12-20, so stale ideas go with their history kept
 - [chunkers-first](decisions/chunkers-first.md): WASM importing began as chunkers, `hk add -s tar|zip|fastcdc`; extractors and outside sources wait
+- [extractors-at-import-and-by-hand](decisions/extractors-at-import-and-by-hand.md): extractors run by `extract=` rules at import and by `hk extract` over what `find` picks; `hk.<table>.<name>` attributes
 - [wasm-compiled-once](decisions/wasm-compiled-once.md): WASM from the soup compiled once, cached by CID, engine and CPU; only what this machine compiled is loaded (views do so since 0.18.1)
 - [views-start-with-unixfs](decisions/views-start-with-unixfs.md): the first view is UnixFS over dag-pb, since it spans blocks; then `View` blocks, the mount, a zip, WASM
 - [views-are-asked-for-by-name](decisions/views-are-asked-for-by-name.md): `name@zip/` opens, `name@/` only suggests; `hk view` links one

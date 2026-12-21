@@ -760,3 +760,10 @@ nought, and the spec says to read the big record only where the small one says "
 Rules naming chunkers. The neat part was where the name gets looked up: the importer can't hold the catalog
 (it's lent out as the sink), so it asks the sink. The sink *is* the catalog's hand, after all. Broke the overlay's
 line on purpose to see the test go red first; it did.
+
+Extractors. Twice today a test of mine failed for the hoard's own reason: two files with the same bytes are
+one block, so an `.mp3` I'd copied from a `.flac` already wore the flac's tags. Content addressing doesn't care
+what you named it, and the attributes ride on the contents, which is the point. Folding `Cut` into `Programs`
+felt right: one list of what was worked out, one `say` to write it. The table rule (every name under
+`[exif]` or the like) is a small ward: a program can't speak as hk does, not even by accident. lofty compiled
+to WASM on the first try, which I didn't expect; 864 KB for every tag format there is seems a fair price.

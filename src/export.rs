@@ -701,7 +701,7 @@ mod tests {
             hidden: true,
             rules: None,
             preserve: true,
-            cut: crate::import::Cut::default(),
+            programs: crate::import::Programs::default(),
         }
     }
 

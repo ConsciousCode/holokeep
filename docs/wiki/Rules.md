@@ -64,6 +64,7 @@ __pycache__/   copies=1
 | `skip` | Something with this name in a watched directory isn't imported. In the mount, something new with this name stays in the anchor's work directory and isn't committed. |
 | `include` | Something with this name is imported after all, even though an earlier rule said `skip`. |
 | `chunker=<name>` | A file with this name is cut into leaves by this chunker as it's committed or imported: a program in the soup's `chunkers/`, or one by its CID, as `hk add -s` names one (see [[Importing#Chunkers: cutting where a program says]]); `chunker=size` cuts it every 1 MiB, as it is otherwise, where an earlier rule named one. One that isn't there is said once, and what it would cut is cut by size (since 0.18.4). |
+| `extract=<name>[,<name>...]` | A file with this name is read by these extractors as it's committed or imported, each saying something of it as its attributes: programs in the soup's `extractors/`, or by their CIDs (see [[Importing#Extractors: what a file says of itself]]). `extract=none` runs none, where an earlier rule named some. One that isn't there is said once, and the file's imported without it (since 0.18.6). |
 | `app=<name>` | The rule applies only to things created by the application with this name, identified from the process making the request, via `/proc/<pid>/comm`. |
 
 ## Built-in rules
@@ -102,7 +103,7 @@ imports them once they've finished and been renamed to their final names.
 
 The built-in rules apply, then the rules file at the top of the root, then each
 `.souprules` file in the watched directory and below, from the top down, with each
-file's paths relative to its own directory. So far only `skip`, `include` and `chunker=`
+file's paths relative to its own directory. So far only `skip`, `include`, `chunker=` and `extract=`
 have any effect there. `app=` can't work, because a change on disk isn't known to come from any
 particular application.
 
@@ -122,6 +123,22 @@ whole soup and every watched directory go in `.souprules` at the top of the soup
 *.zip       chunker=zip
 *.img       chunker=fastcdc
 VMs/*.qcow2 chunker=fastcdc
+```
+
+### `extract=`
+
+Extractors named by a rule read each file saved through the mount, as its anchor's
+committed, and each a watched directory imports, and say what they find of it. A nearer
+rule says over a farther one, whole: `extract=exif` below `extract=exif,audio` runs only
+`exif`. As with chunkers, only what's read again is read: `hk extract` reads what's in the
+soup already.
+
+```
+*.jpg   extract=exif
+*.heic  extract=exif
+*.mp3   extract=audio
+*.flac  extract=audio
+Scans/* extract=none
 ```
 
 ### Other settings
