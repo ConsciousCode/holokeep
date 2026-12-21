@@ -546,6 +546,17 @@ impl Catalog {
         self.overlay_dropped(&mount.anchor)
     }
 
+    /// Start a new soup's rules file, at its top, as it's first committed,
+    /// if nothing's been written there: no rule's built in, so it's where
+    /// they're all seen, and changed.
+    fn first_rules(&self, mount: &Mount) -> Result<()> {
+        let file = mount.path.join(crate::rules::FILE);
+        if self.root_anchor()?.as_ref() == Some(&mount.anchor) && mount.path.is_dir() && fs::symlink_metadata(&file).is_err() {
+            fs::write(&file, crate::rules::FIRST)?;
+        }
+        Ok(())
+    }
+
     /// Import an overlay mount, setting its anchor to what it now is, if
     /// that's anything new, and saying what it is.
     pub fn import_overlay(&mut self, mount: &Mount) -> Result<Link> {
@@ -562,6 +573,9 @@ impl Catalog {
         // It's over what it was last in step with, whatever's been set
         // elsewhere since: what's changed is measured from there
         let base = self.overlay_base(&mount.anchor)?;
+        if now.is_none() && base.is_none() {
+            self.first_rules(mount)?;
+        }
         let root = base.as_ref().map(|(value, _)| value.clone());
         let importer = mount.importer();
         // What's new and the rules skip stays in the work directory alone
@@ -1043,6 +1057,7 @@ mod tests {
         let before = scratch.path().join("before");
         write(&before.join("had.part"), "committed before");
         write(&before.join(".souprules"), "*.log skip\nkeep.log include\n");
+        crate::store::tests::root_with_chunkers(&mut catalog, &scratch.path().join("top"), crate::rules::FIRST);
         let root = add(&mut catalog, &before);
         let anchor = catalog.new_anchor().expect("anchor");
         catalog.set_anchor(&anchor, &root).expect("set");
@@ -1116,6 +1131,26 @@ mod tests {
         assert!(catalog.cut_as(&mut Importer::default(), &path, &by_size).expect("cut"), "and so by size");
         fs::write(&path, "changed").expect("write");
         assert!(!catalog.cut_as(&mut Importer::default(), &path, &cut).expect("cut"));
+    }
+
+    #[test]
+    fn a_new_soup_s_first_commit_starts_its_rules_file_and_no_other_does() {
+        let scratch = Scratch::new("overlay-first-rules");
+        let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+        let root = catalog.root_anchor().expect("root").expect("a root");
+        let mount = |anchor: &Link, path: PathBuf| Mount { anchor: anchor.clone(), path, chunk_size: crate::import::CHUNK_SIZE, width: crate::dag::FILE_WIDTH, hidden: true, overlay: true };
+        let top = mount(&root, scratch.path().join("top"));
+        write(&top.path.join("note"), "a note");
+        let value = catalog.import_overlay(&top).expect("import");
+        let rules = export::list(&catalog, &value).expect("list").into_iter().find(|entry| entry.name == crate::rules::FILE.as_bytes()).expect("a rules file");
+        assert_eq!(export::read_at(&catalog, &rules.cid, 0, 1 << 16).expect("read"), crate::rules::FIRST.as_bytes());
+
+        // Nor does any other anchor have one
+        let other = catalog.new_anchor().expect("anchor");
+        let other = mount(&other, scratch.path().join("other"));
+        write(&other.path.join("note"), "a note");
+        let value = catalog.import_overlay(&other).expect("import");
+        assert_eq!(names(&catalog, &value), ["note"]);
     }
 
     #[test]

@@ -5049,7 +5049,7 @@ fn a_watched_directory_leaves_out_what_its_rules_say() {
     // The root's top has rules of its own
     let top = scratch.path().join("top");
     std::fs::create_dir_all(&top).expect("mkdir");
-    std::fs::write(top.join(".souprules"), "*.bak skip\n").expect("write");
+    std::fs::write(top.join(".souprules"), format!("{}*.bak skip\n", crate::rules::FIRST)).expect("write");
     let top: Link = Importer { hidden: true, ..Importer::default() }.add_path(&top, &mut Copying::new(&mut catalog), &mut |_, _| {}).expect("import").expect("top").cid.into();
     let root = catalog.root_anchor().expect("root").expect("a root");
     catalog.set_anchor(&root, &top).expect("set");

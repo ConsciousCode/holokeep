@@ -251,11 +251,11 @@ time the node starts, to catch changes made while nothing was watching.
 Only this machine knows where the watched path is. The location is never
 stored in the soup.
 
-Anything that the [[Rules]] say to `skip` isn't imported. The built-in rules
-skip downloads that are still in progress (`*.part`, `*.crdownload`,
-`*.download`, `*.partial`, `*.tmp`). So a download is imported once, when
-it's renamed to its final name. The root's `.souprules` file, and any
-`.souprules` files in the watched directory or below it, can add more rules.
+Anything that the [[Rules]] say to `skip` isn't imported: those of the root's
+`.souprules` file, then any `.souprules` files in the watched directory or below it.
+A new soup's root rules skip downloads that are still in progress (`*.part`,
+`*.crdownload`, `*.download`, `*.partial`, `*.tmp`), so a download is imported once,
+when it's renamed to its final name.
 Where rules disagree, the one in the nearer file wins.
 
 ```

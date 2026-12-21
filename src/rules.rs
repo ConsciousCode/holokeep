@@ -18,11 +18,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-/// What the built-in rules say, before any file's: what applications
-/// keep their state in, made anchors of their own; and downloads under
-/// way, which a watched directory doesn't import till they're done and
-/// renamed to what they'll be.
-const DEFAULTS: &str = "\
+/// What a new soup's own rules file, at its top, starts as.
+///
+/// What applications keep their state in is made anchors of their own,
+/// and downloads under way aren't imported by a watched directory till
+/// they're done and renamed to what they'll be. No rule is built in: these
+/// are only written there, to be changed as anyone likes.
+pub const FIRST: &str = "\
+# What hk does with what's made in the soup, and in watched folders:
+# see the wiki's Rules page. A .souprules lower down says over this one.
 .obsidian/ detach
 .git/ detach
 .vscode/ detach
@@ -121,11 +125,6 @@ impl Rules {
             }
         }
         (Self(rules), errors)
-    }
-
-    /// The built-in rules.
-    pub fn defaults() -> Self {
-        Self::parse(DEFAULTS).0
     }
 
     /// These, then `more`, which say over them.
@@ -235,11 +234,18 @@ mod tests {
         rules.apply(Settings::default(), Path::new(rel), dir, app)
     }
 
+    /// What a new soup's rules say.
+    fn said_first(settings: Settings, rel: &Path, dir: bool, app: Option<&str>) -> Settings {
+        let (rules, errors) = Rules::parse(FIRST);
+        assert!(errors.is_empty(), "{errors:?}");
+        rules.apply(settings, rel, dir, app)
+    }
+
     #[test]
     fn rules_say_what_matching_names_are() {
         let detach = Settings { detach: Some(true), ..Settings::default() };
-        assert_eq!(Rules::defaults().apply(Settings::default(), Path::new("notes/.obsidian"), true, None), detach);
-        assert_eq!(Rules::defaults().apply(Settings::default(), Path::new(".obsidian"), false, None), Settings::default(), "a directory's rule");
+        assert_eq!(said_first(Settings::default(), Path::new("notes/.obsidian"), true, None), detach);
+        assert_eq!(said_first(Settings::default(), Path::new(".obsidian"), false, None), Settings::default(), "a directory's rule");
         assert_eq!(said("*.db pace=30s", "app/state.db", false, None).pace, Some(Duration::from_secs(30)));
         assert_eq!(said("*.db pace=30s", "app/state.db-journal", false, None).pace, None);
         assert_eq!(said("cache/ detach # comment", "a/b/cache", true, None), detach, "a name anywhere below");
@@ -256,8 +262,8 @@ mod tests {
         assert_eq!(said("x pace=1h\nx detach", "x", true, None), Settings { detach: Some(true), pace: Some(Duration::from_hours(1)), ..Settings::default() }, "settings say over only what they say");
         assert_eq!(said("__pycache__/ copies=1", "src/__pycache__", true, None).copies, Some(1));
         // Downloads under way are skipped, unless a later rule says otherwise
-        assert!(Rules::defaults().apply(Settings::default(), Path::new("film.mkv.part"), false, None).skipped());
-        assert!(!Rules::defaults().apply(Settings::default(), Path::new("film.mkv"), false, None).skipped());
+        assert!(said_first(Settings::default(), Path::new("film.mkv.part"), false, None).skipped());
+        assert!(!said_first(Settings::default(), Path::new("film.mkv"), false, None).skipped());
         assert!(!said("*.part skip\nkeep.part include", "keep.part", false, None).skipped());
         assert!(said("*.part skip\nkeep.part include", "other.part", false, None).skipped());
     }

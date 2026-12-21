@@ -707,9 +707,9 @@ enum OverlayCommand {
 #[derive(Subcommand, Debug)]
 enum WatchCommand {
     /// Watch a directory or file: import it in place, mount it on an
-    /// anchor, keep that, and print it. What the built-in rules, the
-    /// root's `.souprules` and the directory's own say to skip, such as
-    /// downloads under way, isn't imported. Watching it again imports it
+    /// anchor, keep that, and print it. What the root's `.souprules` and
+    /// the directory's own say to skip, such as downloads under way, isn't
+    /// imported. Watching it again imports it
     /// again, onto the same anchor
     Add {
         path: PathBuf,

@@ -848,8 +848,8 @@ impl Soup {
     }
 
     /// What the rules say of what's made at a name in a directory, a
-    /// directory if `dir`, by `app` if it's known: the built-in rules,
-    /// then the root's top's rules file, then each directory's from the
+    /// directory if `dir`, by `app` if it's known: the root's top's rules
+    /// file, then each directory's from the
     /// top down, through mount points, a nearer one saying over a farther.
     fn settings_for(&self, catalog: &Catalog, parent: u64, name: &[u8], dir: bool, app: Option<&str>) -> Result<rules::Settings, Errno> {
         // Each directory up from the name, with the path to it from there
@@ -888,7 +888,7 @@ impl Soup {
                 None => break,
             }
         }
-        let mut settings = rules::Rules::defaults().apply(rules::Settings::default(), Path::new(OsStr::from_bytes(name)), dir, app);
+        let mut settings = rules::Settings::default();
         if !topped && let Some(root) = Self::root(catalog)? {
             settings = self.rules_at(catalog, &root, Path::new(""))?.apply(settings, &below, dir, app);
         }
@@ -2443,6 +2443,12 @@ mod tests {
     }
 
     /// A soup over an anchor of a small tree, writable, and the anchor.
+    /// Give the root the rules a new soup starts with.
+    fn first_rules(scratch: &Scratch, repo: &Path) {
+        let mut catalog = Catalog::open_repo(repo).expect("catalog");
+        crate::store::tests::root_with_chunkers(&mut catalog, &scratch.path().join("top"), crate::rules::FIRST);
+    }
+
     fn writable(scratch: &Scratch) -> (Soup, Link, PathBuf) {
         let t = scratch.path().join("t");
         std::fs::create_dir_all(t.join("dir/deep")).expect("mkdir");
@@ -3539,6 +3545,7 @@ mod tests {
     fn rules_detach_what_applications_keep_state_in() {
         let scratch = Scratch::new("mount-rules");
         let (soup, anchor, repo) = writable(&scratch);
+        first_rules(&scratch, &repo);
         let at = |path: &str| ino(&soup, path).unwrap_or_else(|e| panic!("{path}: {e:?}"));
         let detached = |parent: u64, name: &str| -> bool {
             let kept = soup.resolve_kept(parent, OsStr::new(name)).expect("kept");
@@ -3553,7 +3560,7 @@ mod tests {
             soup.release(fh);
         };
 
-        // By the built-in rules: an application's state is an anchor of its own
+        // By a new soup's rules: an application's state is an anchor of its own
         let made = soup.mkdir(top, OsStr::new(".obsidian")).expect("mkdir");
         assert_eq!(made.kind, FileType::Directory);
         assert!(detached(top, ".obsidian"));
@@ -3961,7 +3968,7 @@ mod tests {
         let made_link = soup.symlink(ROOT, OsStr::new("again"), Path::new(&format!("/mnt/soup/anchors/{anchor}"))).expect("symlink");
         assert_eq!(made_link.kind, FileType::Symlink, "a symlink, as symlink must make");
         soup.commit();
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", "again", "docs", "first", "host", "notes", "page"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", ".souprules", "again", "docs", "first", "host", "notes", "page"], "a new soup's first commit starts its rules");
         assert_eq!(read(&soup, "notes"), b"todo");
         let latest = names(&soup, ".@@").len();
         assert_eq!(read(&soup, &format!(".@@/{latest}/notes")), b"todo", "the top's versions, the root anchor's");
@@ -3980,7 +3987,7 @@ mod tests {
 
         // Removing a mount point unmounts it, the anchor as it was
         soup.rmdir(ROOT, OsStr::new("docs")).expect("rmdir");
-        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", "again", "first", "host", "notes", "page"]);
+        assert_eq!(names(&soup, ""), ["cid", "anchors", "tags", "machines", ".souprules", "again", "first", "host", "notes", "page"]);
         assert_eq!(read(&soup, &format!("anchors/{made}/page.md")), b"# Data soup");
     }
 
@@ -4018,7 +4025,7 @@ mod tests {
         let moved = elsewhere.resolve_kept(ino(&elsewhere, "projects").expect("projects").ino.0, OsStr::new("empty")).expect("link");
         assert_eq!(elsewhere.link(moved.ino.0).expect("readlink"), format!("/elsewhere/anchors/{made}").into_bytes(), "kept as a link to it");
         assert_eq!(read(&elsewhere, "projects/empty/page.md"), b"page");
-        assert_eq!(names(&elsewhere, ""), ["cid", "anchors", "tags", "machines", "projects"]);
+        assert_eq!(names(&elsewhere, ""), ["cid", "anchors", "tags", "machines", ".souprules", "projects"]);
     }
 
     #[test]
@@ -4209,6 +4216,7 @@ mod tests {
     fn whats_committed_leaves_the_work_directory_and_is_shown_as_it_was() {
         let scratch = Scratch::new("mount-fold");
         let (soup, anchor, repo) = writable(&scratch);
+        first_rules(&scratch, &repo);
         let write = |path: &str, offset: u64, data: &[u8]| {
             let fh = soup.open(ino(&soup, &format!("anchors/{anchor}/{path}")).expect("path").ino.0, true, offset == 0).expect("open");
             soup.write(fh, offset, data).expect("write");

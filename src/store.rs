@@ -4080,10 +4080,9 @@ impl Catalog {
     }
 
     /// The rules a watched directory's import heeds besides its own rules
-    /// files: the built-in rules, then the root's top's rules file, as the
-    /// mount heeds them.
+    /// files: the root's top's rules file, as the mount heeds it.
     pub fn watch_rules(&self) -> Result<crate::rules::Rules> {
-        let rules = crate::rules::Rules::defaults();
+        let rules = crate::rules::Rules::default();
         let Some(top) = self.root_anchor()?.map(|root| self.anchor_value(&root)).transpose()?.flatten() else {
             return Ok(rules);
         };
@@ -5560,4 +5559,4 @@ impl BlockSink for Copying<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

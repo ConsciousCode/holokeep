@@ -655,12 +655,12 @@ scenario_amino() {
     node_up two
 }
 
-# A directory watched from empty: a download under way isn't imported till
-# it's renamed, a new subdirectory's noticed, and once it's not watched,
-# nothing more is
+# A directory watched with only its rules: a download under way isn't
+# imported till it's renamed, a new subdirectory's noticed, and once it's not
+# watched, nothing more is. No rule's built in, so it says its own
 scenario_watch() {
     local anchor before
-    sh_on one 'mkdir -p /tmp/dl'
+    sh_on one 'mkdir -p /tmp/dl && echo "*.part skip" > /tmp/dl/.souprules'
     anchor=$(on one hk watch add /tmp/dl | tail -1 | awk '{ print $NF }')
     on one hk watch ls | grep -q "^/tmp/dl	$anchor	.*	0 files	" || fail "it isn't listed as watched"
     sh_on one 'echo "half a film" > /tmp/dl/film.mkv.part'

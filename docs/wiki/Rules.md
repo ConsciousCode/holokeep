@@ -18,9 +18,11 @@ applies everywhere, including to anchors reached through `anchors/`.
 
 Rules are applied in this order:
 
-1. the built-in rules;
-2. the rules file at the top of the root; and
-3. each directory's rules file, from the top down.
+1. the rules file at the top of the root; and
+2. each directory's rules file, from the top down.
+
+No rule is built in (since 0.18.7): what holds is what these files say, so all of it can
+be seen and changed.
 
 Later rules override earlier ones. So a nearer rules file overrides a farther one,
 and within one file, a later line overrides an earlier line. A rule only overrides
@@ -67,7 +69,11 @@ __pycache__/   copies=1
 | `extract=<name>[,<name>...]` | A file with this name is read by these extractors as it's committed or imported, each saying something of it as its attributes: programs in the soup's `extractors/`, or by their CIDs (see [[Importing#Extractors: what a file says of itself]]). `extract=none` runs none, where an earlier rule named some. One that isn't there is said once, and the file's imported without it (since 0.18.6). |
 | `app=<name>` | The rule applies only to things created by the application with this name, identified from the process making the request, via `/proc/<pid>/comm`. |
 
-## Built-in rules
+## A new soup's rules
+
+A new soup's first commit at its top writes `~/soup/.souprules` with these, if nothing's
+there yet; from then on it's a file like any other. (Before 0.18.7 they were built in,
+under every soup's own rules.)
 
 ```
 .obsidian/   detach
@@ -93,7 +99,7 @@ imports them once they've finished and been renamed to their final names.
   isn't committed until it's renamed to a name that isn't skipped.
 - Content that the anchor already had remains, even if a rule added later says
   otherwise, and so does anything renamed within the anchor.
-- The rules consulted are the built-in rules, those at the top of the root, and the
+- The rules consulted are those at the top of the root, and the
   anchor's own rules files, whether just written or already committed. Rules files of
   anchors that this anchor is mounted inside aren't consulted yet.
 - Skipped items stay in the work directory. So when the anchor is released, they're
@@ -101,7 +107,7 @@ imports them once they've finished and been renamed to their final names.
 
 ### In a watched directory
 
-The built-in rules apply, then the rules file at the top of the root, then each
+The rules file at the top of the root applies, then each
 `.souprules` file in the watched directory and below, from the top down, with each
 file's paths relative to its own directory. So far only `skip`, `include`, `chunker=` and `extract=`
 have any effect there. `app=` can't work, because a change on disk isn't known to come from any
