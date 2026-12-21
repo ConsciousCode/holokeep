@@ -5109,6 +5109,18 @@ fn a_watched_directory_is_cut_as_its_rules_say() {
     assert!(!catalog.attrs_of(by_size(&tarred).multihash()).expect("attrs").contains_key(crate::claim::Attr::CHUNKER), "what's cut by size says nothing");
 }
 
+/// A watched directory in a soup whose top's never been committed heeds
+/// the rules its file will start as; once the top's committed, only the file.
+#[test]
+fn a_new_soup_s_watched_directories_heed_its_first_rules_till_its_top_s_committed() {
+    let scratch = Scratch::new("watch-first-rules");
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let skipped = |catalog: &Catalog| catalog.watch_rules().expect("rules").apply(crate::rules::Settings::default(), Path::new("film.part"), false, None).skip == Some(true);
+    assert!(skipped(&catalog), "a download under way is left out before the rules file's there");
+    root_with_chunkers(&mut catalog, &scratch.path().join("top"), "*.tmp skip\n");
+    assert!(!skipped(&catalog), "once the top's committed, its file's what's heeded");
+}
+
 #[test]
 fn a_watched_directory_s_files_are_said_of_as_its_rules_say() {
     use crate::view::wasm::attrs_tests::{photo, song};

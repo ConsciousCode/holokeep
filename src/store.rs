@@ -4080,11 +4080,14 @@ impl Catalog {
     }
 
     /// The rules a watched directory's import heeds besides its own rules
-    /// files: the root's top's rules file, as the mount heeds it.
+    /// files: the root's top's rules file, as the mount heeds it, or
+    /// what it'll start as while the top's never been committed.
     pub fn watch_rules(&self) -> Result<crate::rules::Rules> {
         let rules = crate::rules::Rules::default();
+        // A soup whose top's never been committed has the rules its file
+        // will start as
         let Some(top) = self.root_anchor()?.map(|root| self.anchor_value(&root)).transpose()?.flatten() else {
-            return Ok(rules);
+            return Ok(crate::rules::Rules::parse(crate::rules::FIRST).0);
         };
         let Some(file) = crate::export::list(self, &top).ok().and_then(|listed| listed.into_iter().find(|entry| entry.name == crate::rules::FILE.as_bytes())) else {
             return Ok(rules);

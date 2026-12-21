@@ -905,9 +905,13 @@ impl Soup {
         let key = (anchor.to_bytes(), dir.to_path_buf());
         let file = dir.join(rules::FILE);
         let at = self.at(catalog, anchor, &file)?;
+        // A soup whose top's never been committed has the rules its file
+        // will start as, read as if it were there
+        let first = at.is_none() && dir.as_os_str().is_empty() && Self::root(catalog)?.as_ref() == Some(anchor) && catalog.anchor_shown(anchor).map_err(store_errno)?.is_none();
         let which = match &at {
             Some(At::Work(meta)) if meta.is_file() => [&meta.len().to_be_bytes()[..], &meta.mtime_nsec().to_be_bytes(), &meta.mtime().to_be_bytes(), &meta.ino().to_be_bytes()].concat(),
             Some(At::Base(cid, _)) => cid.to_bytes(),
+            _ if first => b"first".to_vec(),
             _ => Vec::new(),
         };
         if let Some(read) = self.rules.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key)
@@ -921,6 +925,7 @@ impl Soup {
                 read_file(&file, 0, rules::MOST)?
             },
             Some(At::Base(cid, _)) => export::read_at(catalog, &cid, 0, rules::MOST).unwrap_or_default(),
+            _ if first => rules::FIRST.as_bytes().to_vec(),
             _ => Vec::new(),
         };
         let (rules, errors) = rules::Rules::parse(&String::from_utf8_lossy(&text));
@@ -3539,6 +3544,31 @@ mod tests {
         assert_eq!(read_at(three, "note"), b"second");
         assert_eq!(read_at(three, "moved/inner"), b"inside");
         assert_eq!(read_at(four, "big").len(), 10);
+    }
+
+    /// A soup whose top's never been committed heeds the rules its file will
+    /// start as, before the file's there; once it's committed, the file.
+    #[test]
+    fn a_new_soup_heeds_its_first_rules_before_they_re_written() {
+        let scratch = Scratch::new("mount-first-rules");
+        let repo = scratch.path().join("repo");
+        drop(Catalog::open_repo(&repo).expect("catalog"));
+        let opened = repo.clone();
+        let soup = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None).writable(repo.join("work"));
+        // Every directory at the top is an anchor: what's below one says
+        let notes = soup.mkdir(ROOT, OsStr::new("notes")).expect("mkdir").ino.0;
+        let detached = |name: &str| {
+            soup.mkdir(notes, OsStr::new(name)).expect("mkdir");
+            soup.resolve_kept(notes, OsStr::new(name)).expect("kept").kind == FileType::Symlink
+        };
+        assert!(detached(".obsidian"), "an application's state is an anchor of its own before the rules file's there");
+        assert!(!detached("plain"));
+        soup.commit();
+        assert_eq!(read(&soup, crate::rules::FILE), crate::rules::FIRST.as_bytes());
+        let (_, fh) = soup.create(ROOT, OsStr::new(crate::rules::FILE)).expect("create");
+        soup.write(fh, 0, b"# none\n").expect("write");
+        soup.release(fh);
+        assert!(!detached(".git"), "once the top's committed, its file's what's heeded");
     }
 
     #[test]

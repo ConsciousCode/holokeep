@@ -72,8 +72,11 @@ __pycache__/   copies=1
 ## A new soup's rules
 
 A new soup's first commit at its top writes `~/soup/.souprules` with these, if nothing's
-there yet; from then on it's a file like any other. (Before 0.18.7 they were built in,
-under every soup's own rules.)
+there yet; from then on it's a file like any other. Till then, while the top has never
+been committed on any machine, the mount and watched directories heed these as if the
+file were already there (since 0.18.8). Once the top has a value, only the file counts,
+so a soup whose `.souprules` was removed has no rules. (Before 0.18.7 they were built
+in, under every soup's own rules.)
 
 ```
 .obsidian/   detach
