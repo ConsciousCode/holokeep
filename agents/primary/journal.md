@@ -750,3 +750,9 @@ is about making sense of a seed, not finding its relatives; I'd been measuring t
 I'd have bet the summaries were good. They're my own, after all. The raw last stretch of the transcript beats
 them at the same length, most of the time. A summary retells; the tail just has the names. The part I'd still
 defend is the "why" and the user's words, and that's what the notes are for.
+
+Chunkers. The trick I like: cut a tar where a member's bytes begin, then every MiB from there, and its
+leaves are the very ones Kubo makes of the file alone, without anyone agreeing to anything. A tar and its
+unpacked files are one hoard. The program only points; hk holds the knife, so a bad chunker can only waste
+room, never lie. My zip64 reader trusted the wrong end record first: the test's writer left zip64's count at
+nought, and the spec says to read the big record only where the small one says "too big". The test caught it.

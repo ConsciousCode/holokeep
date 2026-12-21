@@ -701,6 +701,7 @@ mod tests {
             hidden: true,
             rules: None,
             preserve: true,
+            cut: None,
         }
     }
 

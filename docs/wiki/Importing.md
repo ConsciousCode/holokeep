@@ -15,7 +15,7 @@ These settings determine the resulting CIDs.
 | CID version | 1                                                                                 |
 | Hash        | sha2-256                                                                          |
 | Leaves      | raw (`0x55`)                                                                      |
-| Chunker     | fixed size, 1 MiB (1048576 bytes)                                                 |
+| Chunker     | fixed size, 1 MiB (1048576 bytes), unless a chunker program is named (below)      |
 | File layout | balanced, 1024 links per node                                                     |
 | Directories | basic, switching to a HAMT once the directory would exceed 256 KiB (IPIP-499)     |
 | HAMT        | fanout 256, murmur3-x64-64 of the name, most significant bits first (boxo `hamt`) |
@@ -64,6 +64,53 @@ Links before Data.
 **Directories.** Directory entries are sorted by the bytes of their names. A
 link's `Tsize` is the child's block size plus the sum of the Tsizes of the
 child's own links.
+
+## Chunkers: cutting where a program says
+
+`hk add -s <chunker>` cuts files into leaves where a program says, and by size between
+(since 0.18.3). A *chunker* is a WASM program, as a view is (see [[Views#Programs: views in WASM]]),
+kept in the soup's `chunkers/` folder and named by its file's name, or given by its CID.
+Kubo's fixed 1 MiB stays the default, and what's cut otherwise has other CIDs than `ipfs add`
+gives, though Kubo reads them all the same: they're ordinary UnixFS, raw leaves of other sizes.
+
+```sh
+cp chunkers/*.wasm ~/soup/chunkers/    # from holokeep's repo: tar, zip and fastcdc
+hk add -s tar backup.tar
+hk add -s fastcdc disk.img
+```
+
+holokeep's repo has three:
+
+| Chunker | Cuts | So that |
+|---|---|---|
+| `tar` | where each file's bytes in a tar begin and end | they're the same leaves as the file imported alone: a tar and the files it holds are mostly the same blocks |
+| `zip` | where each file's bytes in a zip begin and end, packed or not | a file stored unpacked has the leaves it has alone, and one packed is shared by zips that pack it the same way, as two versions of a `.docx`, `.epub` or `.jar` mostly do |
+| `fastcdc` | by what's in a file (FastCDC, 2020), some 256 KiB apart, from 64 KiB to 1 MiB | a change moves only the cuts near it: a disk image or database changed in the middle keeps its other leaves. Cut by size, every leaf after the change is another |
+
+- **Small files in an archive aren't cut around**: those under 16 KiB stay in the leaves
+  around them, as a block of their own would cost more than sharing it saves.
+- **Packed bytes never match a file unpacked.** A `.tar.gz` is one stream packed, so
+  nothing in it lines up with anything; `tar` cuts a plain tar only.
+- **Between cuts the file's cut every 1 MiB, from each cut**, so a file in a tar has the
+  same leaves at any place in it, and no leaf is longer than any other import's.
+- **A chunker can't make a file wrong.** It only says where to cut, and hk takes the bytes
+  itself, so one that's wrong makes leaves that are shared less. Its cuts must each be
+  after the one before and before the file's end, or the import fails.
+- **A file it doesn't read is cut by size**, as `tar` does with what isn't a tar, with the
+  CID `ipfs add` gives.
+- **What a chunker cut says so**: the attribute `hk.chunker` on its root names the
+  program by CID (see [[Claims#Attributes]]).
+- It runs under the same limits as a view, interpreted at first and compiled in the
+  background. `fastcdc` reads every byte, so 256 MB took 0.8 s where cutting by size took
+  0.5 s; `tar` and `zip` read only their headers.
+- Only `hk add` in a repo of your own takes one, so far: not `hk watch add`, the mount, a
+  thin client or another user's repo.
+
+**Writing one.** It's built as a view is, with `gives = "cuts"` in its `hk-view` section.
+`open()` says 1 if it cuts the file, or 0 to have it cut by size; then each `next()` is the
+next place to cut, or -1 when there are no more. `chunkers/hk.rs` in holokeep's repo does
+that much for a program written in Rust, which says only `cuts(size)`, where to cut, in
+order. A chunker is no view, and a view no chunker: naming one as the other is refused.
 
 ## Hidden files
 
@@ -193,4 +240,4 @@ directory (the repo's directory of block files; see [[Storage]]). Its leaves
 are then recorded as ranges of that copy, so they stay contiguous on disk.
 Smaller files are stored block by block.
 
-Source: `src/import.rs`, `src/dag.rs`, `src/hamt.rs`, `src/chunker.rs`, `scripts/kubo-compare.sh`.
+Source: `src/import.rs`, `src/view/wasm/cuts.rs`, `chunkers/`, `src/dag.rs`, `src/hamt.rs`, `src/chunker.rs`, `scripts/kubo-compare.sh`.

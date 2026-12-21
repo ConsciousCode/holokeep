@@ -50,7 +50,13 @@ enum Command {
         /// Only print the root CID
         #[arg(short, long)]
         quiet: bool,
-        /// Chunking algorithm, only size-[bytes] is supported
+        /// Where files are cut into leaves: every so many bytes, as
+        /// size-[bytes]; or where a program says, and by size between, by
+        /// its name in the soup's chunkers/ or its CID. Those of hk's
+        /// chunkers/ are `tar` and `zip`, cutting where each file in them
+        /// begins and ends, so it's the same leaves as the file alone, and
+        /// `fastcdc`, cutting by what's in a file, so a change moves only the
+        /// cuts near it
         #[arg(short = 's', long, default_value = "size-1048576")]
         chunker: String,
         /// Maximum links per file node
@@ -701,7 +707,8 @@ enum WatchCommand {
         /// Include dotfiles
         #[arg(short = 'H', long)]
         hidden: bool,
-        /// Chunking algorithm, only size-[bytes] is supported
+        /// Where files are cut into leaves: every so many bytes, as
+        /// size-[bytes]
         #[arg(short = 's', long, default_value = "size-1048576")]
         chunker: String,
         /// Maximum links per file node
@@ -2048,10 +2055,18 @@ fn open_repo(repo: Option<PathBuf>) -> anyhow::Result<Catalog> {
     Catalog::open_repo(&dir).with_context(|| format!("opening repo {}", dir.display()))
 }
 
-/// What `hk add` imports with.
-fn importer(chunker: &str, max_file_links: usize, hidden: bool) -> anyhow::Result<Importer> {
-    let Some(ChunkerType::Size(chunk_size)) = ChunkerType::parse(chunker) else {
-        anyhow::bail!("unsupported chunker {chunker:?}, expected size-[bytes]");
+/// What `hk add` imports with. A chunker that's a program is had from
+/// `repo`, where there is one.
+fn importer(chunker: &str, max_file_links: usize, hidden: bool, repo: Option<&Catalog>) -> anyhow::Result<Importer> {
+    let (chunk_size, cut) = match ChunkerType::parse(chunker) {
+        Some(ChunkerType::Size(chunk_size)) => (chunk_size, None),
+        Some(ChunkerType::Rabin { .. }) => anyhow::bail!("unsupported chunker {chunker:?}: for cuts by what's in a file, there's `fastcdc`"),
+        None => {
+            let repo = repo.context("a chunker that's a program is used by `hk add` in a repo of your own, and nowhere else yet")?;
+            let program = holokeep::fs::chunker_named(repo, chunker)?
+                .with_context(|| format!("no chunker {chunker:?}: it's size-[bytes], or a program in the soup's chunkers/, or one by its CID"))?;
+            (holokeep::import::CHUNK_SIZE, Some(holokeep::import::Cut::new(program)))
+        },
     };
     if chunk_size == 0 || max_file_links < 2 {
         anyhow::bail!("chunk size must be positive and max-file-links at least 2");
@@ -2060,6 +2075,7 @@ fn importer(chunker: &str, max_file_links: usize, hidden: bool) -> anyhow::Resul
         chunk_size,
         layout: BalancedLayout { width: max_file_links },
         hidden,
+        cut,
         ..Importer::default()
     })
 }
@@ -2102,7 +2118,7 @@ fn thin(dir: &Path, command: Command) -> anyhow::Result<()> {
         },
         Command::Add { copies: Some(_), only_hash: false, .. } | Command::Keep(KeepCommand::Add { copies: Some(_), .. }) => anyhow::bail!("how many copies to keep is the member's to say"),
         Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy: false, no_keep, .. } => {
-            let importer = importer(&chunker, max_file_links, hidden)?;
+            let importer = importer(&chunker, max_file_links, hidden, None)?;
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
@@ -2184,7 +2200,7 @@ fn through_owner(dir: &Path, command: Command) -> anyhow::Result<()> {
         Command::Add { nocopy: true, .. } => anyhow::bail!("this repo is another user's: --nocopy would have its node read your files later, as its owner"),
         Command::Add { copies: Some(_), only_hash: false, .. } => anyhow::bail!("this repo is another user's: how many copies to keep is its owner's to say"),
         Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, no_keep, .. } => {
-            let importer = importer(&chunker, max_file_links, hidden)?;
+            let importer = importer(&chunker, max_file_links, hidden, None)?;
             if only_hash {
                 return add(&importer, &path, quiet, &mut NullSink).map(drop);
             }
@@ -2227,6 +2243,38 @@ const fn reads_or_adds(command: &Command) -> bool {
     matches!(command, Command::Add { .. } | Command::Cat { .. } | Command::Get { .. } | Command::Block(BlockCommand::Get { .. }))
 }
 
+/// `hk add` in a repo of this user's own, at `dir` if it's said.
+fn add_here(dir: Option<PathBuf>, command: Command) -> anyhow::Result<()> {
+    let Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy, no_keep, copies } = command else {
+        anyhow::bail!("not an add");
+    };
+    // A chunker that's a program is had from the soup
+    let had = ChunkerType::parse(&chunker).is_none().then(|| open_repo(dir.clone())).transpose()?;
+    let importer = importer(&chunker, max_file_links, hidden, had.as_ref())?;
+    if only_hash {
+        return add(&importer, &path, quiet, &mut NullSink).map(drop);
+    }
+    let mut repo = had.map_or_else(|| open_repo(dir.clone()), Ok)?;
+    repo.batch_breathing(|repo| {
+        let added = if nocopy {
+            add(&importer, &path, quiet, &mut InPlace::new(repo))?
+        } else {
+            add(&importer, &path, quiet, &mut Copying::new(repo))?
+        };
+        if let Some(cut) = &importer.cut {
+            for root in cut.taken() {
+                repo.set_attr(&root, Attr::CHUNKER, Some(Value::Link(cut.program.cid().clone())))?;
+            }
+        }
+        if !no_keep {
+            repo.keep_as(&added.root, copies)?;
+        }
+        added.mtimes.iter().try_for_each(|(cid, mtime)| repo.say_mtime(cid, *mtime))?;
+        anyhow::Ok(holokeep::tags::reading::note_new(repo, &added.files)?)
+    })?;
+    read_if_no_node(&mut repo, &repo_dir(dir)?)
+}
+
 fn run(args: Args) -> anyhow::Result<()> {
     let _ = BRIEF.set(!args.full && io::IsTerminal::is_terminal(&io::stdout()));
     #[cfg(feature = "net")]
@@ -2239,26 +2287,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         }
     }
     match args.command {
-        Command::Add { path, only_hash, hidden, quiet, chunker, max_file_links, nocopy, no_keep, copies } => {
-            let importer = importer(&chunker, max_file_links, hidden)?;
-            if only_hash {
-                return add(&importer, &path, quiet, &mut NullSink).map(drop);
-            }
-            let (mut repo, dir) = (open_repo(args.repo.clone())?, repo_dir(args.repo)?);
-            repo.batch_breathing(|repo| {
-                let added = if nocopy {
-                    add(&importer, &path, quiet, &mut InPlace::new(repo))?
-                } else {
-                    add(&importer, &path, quiet, &mut Copying::new(repo))?
-                };
-                if !no_keep {
-                    repo.keep_as(&added.root, copies)?;
-                }
-                added.mtimes.iter().try_for_each(|(cid, mtime)| repo.say_mtime(cid, *mtime))?;
-                anyhow::Ok(holokeep::tags::reading::note_new(repo, &added.files)?)
-            })?;
-            read_if_no_node(&mut repo, &dir)
-        },
+        command @ Command::Add { .. } => add_here(args.repo, command),
         Command::Cat { cid } => {
             let mut out = io::BufWriter::new(io::stdout().lock());
             match read_at(args.repo, cid)? {
@@ -6230,7 +6259,7 @@ fn watch(repo: Option<PathBuf>, command: WatchCommand) -> anyhow::Result<()> {
     let mut repo = open_repo(Some(dir.clone()))?;
     match command {
         WatchCommand::Add { path, quiet, hidden, chunker, max_file_links, no_keep } => {
-            let importer = importer(&chunker, max_file_links, hidden)?;
+            let importer = importer(&chunker, max_file_links, hidden, None)?;
             let canonical = std::fs::canonicalize(&path).with_context(|| format!("watching {}", path.display()))?;
             let base = canonical.parent().unwrap_or_else(|| Path::new("")).to_owned();
             let mut files = Vec::new();

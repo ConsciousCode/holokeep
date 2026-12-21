@@ -691,6 +691,10 @@ impl Attr {
     /// what Kubo gives it. Each time it was imported with is kept.
     pub const MTIME: &str = "hk.mtime";
 
+    /// The program that said where a file was cut into leaves as it was
+    /// imported, by its CID, where one did (`hk add -s tar`).
+    pub const CHUNKER: &str = "hk.chunker";
+
     /// What names what a machine worked out begin with.
     pub const WORKED_OUT: &str = "hk.";
 

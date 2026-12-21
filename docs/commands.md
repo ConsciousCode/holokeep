@@ -8,6 +8,7 @@ where the two differ. The repo is `~/.holokeep` unless `--repo` or
 hk add <path> [--no-keep]          # store it, printing CIDs like `ipfs add -r`, and keep it
 hk add -n <path>                   # only print CIDs, like `ipfs add --only-hash`
 hk add --nocopy <path>             # keep contents in place, like Kubo's filestore
+hk add -s tar|zip|fastcdc <path>   # cut where a chunker in the soup's chunkers/ says, and by size between
 hk watch add|ls|rm <path>          # import in place and again as it changes, on an anchor
 hk overlay ls|rm <anchor>          # the mount's work directories, and letting one go
 hk cat <cid>                       # a file's contents

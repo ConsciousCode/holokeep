@@ -23,6 +23,10 @@ use crate::view::{Inside, Lens, Node};
 /// that's `views/bz2.wasm` is `bz2`.
 pub const VIEWS: &str = "views";
 
+/// The folder at the soup's top whose programs say where files are cut as
+/// they're imported: `chunkers/tar.wasm` is `hk add -s tar`.
+pub const CHUNKERS: &str = "chunkers";
+
 /// How many programs are kept ready to run.
 const PROGRAMS_KEPT: usize = 32;
 
@@ -42,7 +46,28 @@ pub fn view_named(catalog: &Catalog, name: &[u8]) -> Result<Option<Inside>> {
         },
     };
     readable(catalog, &program)?;
-    Ok(Some(Inside::Wasm(loaded(catalog, program)?)))
+    let program = loaded(catalog, program)?;
+    if program.cuts() {
+        return Err(user(format!("{}: it says where files are cut as they're imported, and is no view", program.name())));
+    }
+    Ok(Some(Inside::Wasm(program)))
+}
+
+/// The chunker with a name: a program by its CID, or one in `chunkers/`.
+pub fn chunker_named(catalog: &Catalog, name: &str) -> Result<Option<Arc<Program>>> {
+    let program = match crate::view::program(name.as_bytes()) {
+        Some(program) => program,
+        None => match at(catalog, &[CHUNKERS.into(), format!("{name}.wasm").into_bytes()]) {
+            Some(program) => contents(catalog, program)?,
+            None => return Ok(None),
+        },
+    };
+    readable(catalog, &program)?;
+    let program = loaded(catalog, program)?;
+    if !program.cuts() {
+        return Err(user(format!("{}: a view, which says nothing of where files are cut", program.name())));
+    }
+    Ok(Some(program))
 }
 
 /// Every view there is, by name: those built in, and those of `views/`

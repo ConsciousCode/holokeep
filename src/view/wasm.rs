@@ -27,12 +27,14 @@
 //! - One that gives a tree has `list()`, the next of its entries (see
 //!   `entry`), each with a number by which `pick(id)` says which file's to
 //!   be read. What's made of the list, and of its names, is `Tree`'s to say.
+//!
+//! A program may say where a file's cut into leaves as it's imported,
+//! rather than what's in it: see `cuts`.
 
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use super::pieces::{InOrder, PIECE, Reading};
 use super::tree::{self, Member, Tree, path};
@@ -42,10 +44,12 @@ use crate::model::Link;
 use crate::unixfs::Meta;
 
 mod compiled;
+mod cuts;
 mod interpreted;
 
 use compiled::Compiled;
 pub use compiled::cache;
+pub use cuts::Cuts;
 
 /// The section saying what it is.
 const SECTION: &str = "hk-view";
@@ -159,6 +163,8 @@ enum Gives {
     File,
     /// Files and directories.
     Tree,
+    /// Where to cut a file into leaves, as it's imported: no view.
+    Cuts,
     #[serde(other)]
     Newer,
 }
@@ -229,6 +235,9 @@ impl Program {
 
     /// What it finds in some bytes, or none if they aren't what it reads.
     pub fn open(self: &Arc<Self>, src: &dyn Bytes) -> io::Result<Option<Opened>> {
+        if self.cuts() {
+            return Err(self.wrong("it says where files are cut, and shows nothing"));
+        }
         let mut running = Running::new(self, FUEL_TO_OPEN)?;
         let Some(way) = running.open(self, src)? else {
             return Ok(None);

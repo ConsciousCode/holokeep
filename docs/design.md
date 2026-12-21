@@ -105,6 +105,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   interpreted at first, as compiling would make small reads slower, while they're
   [compiled](../agents/memory/decisions/wasm-compiled-once.md) in the background, as
   they're loaded, for this time and the next.
+- **Importing may be cut where a [chunker](wiki/Importing.md) says**, a WASM program too,
+  as where a file's cut decides what it shares: a tar cut where its files are has their
+  leaves. A chunker only says where, and `hk` cuts, so one that's wrong costs sharing,
+  never a wrong file; and Kubo's layout stays the default, as it's what makes CIDs agree
+  with `ipfs add`. [Why it came first](../agents/memory/decisions/chunkers-first.md).
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than

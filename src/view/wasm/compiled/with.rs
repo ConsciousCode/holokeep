@@ -37,7 +37,8 @@ pub struct Compiled {
     bytes: Vec<u8>,
     /// Where it's kept.
     kept: Option<PathBuf>,
-    /// Whether it was loaded from where it's kept.
+    /// Whether it was loaded from where it's kept, which tests ask.
+    #[cfg(test)]
     loaded: bool,
     /// None if it can't be compiled.
     module: OnceLock<Option<Module>>,
@@ -54,7 +55,7 @@ impl Compiled {
         });
         let module = OnceLock::new();
         let loaded = kept.as_deref().and_then(load).is_some_and(|loaded| module.set(Some(loaded)).is_ok());
-        let this = Arc::new(Self { bytes: bytes.to_vec(), kept, loaded, module });
+        let this = Arc::new(Self { bytes: bytes.to_vec(), kept, #[cfg(test)] loaded, module });
         if !loaded && this.kept.is_some() {
             let compiling = Arc::clone(&this);
             // If there's no thread to be had, it's interpreted still

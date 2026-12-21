@@ -197,6 +197,9 @@ were run together, and checks the sums it has:
   64 MiB and `xz -9` are fine.
 - Zstd files that need a dictionary can't be opened, nor can `.lzma` or `.lz` files.
 
+A program may say where a file's cut into leaves as it's imported, rather than what's in it: a
+*chunker*, kept in `chunkers/` instead (see [[Importing#Chunkers: cutting where a program says]]).
+
 ### Writing a view
 
 `views/bz2/` in holokeep's repo is one to start from, and `scripts/build-views.sh` builds

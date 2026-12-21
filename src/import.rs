@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use bytes::Bytes;
+use crate::view::Bytes as _;
 
 use crate::block::Block;
 use crate::chunker::{Chunker, SizeChunker};
@@ -38,6 +39,51 @@ pub struct Importer<F = BalancedLayout, D = DynamicDirectory> {
     /// Record each file's mode and mtime, and each directory's mtime, on its root (`ipfs add
     /// --preserve-mode --preserve-mtime`), which gives it a CID of its own.
     pub preserve: bool,
+    /// A program saying where files are cut into leaves, if not by size
+    /// alone.
+    pub cut: Option<Cut>,
+}
+
+/// A program saying where files are cut, as `hk add -s tar` names one,
+/// and the files it's cut, by their roots.
+pub struct Cut {
+    pub program: std::sync::Arc<crate::view::wasm::Program>,
+    cut: std::sync::Mutex<Vec<crate::model::Link>>,
+}
+
+impl Cut {
+    pub fn new(program: std::sync::Arc<crate::view::wasm::Program>) -> Self {
+        Self { program, cut: std::sync::Mutex::default() }
+    }
+
+    /// The roots of the files it's cut since this was last asked, which
+    /// those it didn't cut aren't among.
+    pub fn taken(&self) -> Vec<crate::model::Link> {
+        std::mem::take(&mut *self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+/// A file being imported, read by place, as a program cutting it asks.
+struct Opened<'a>(&'a File, u64);
+
+impl crate::view::Bytes for Opened<'_> {
+    fn size(&self) -> io::Result<u64> { Ok(self.1) }
+
+    fn read_at(&self, offset: u64, size: usize) -> io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt as _;
+        let len = usize::try_from(self.1.saturating_sub(offset)).unwrap_or(usize::MAX).min(size);
+        let mut out = vec![0; len];
+        let mut had = 0;
+        while let Some(rest) = out.get_mut(had..).filter(|rest| !rest.is_empty()) {
+            match self.0.read_at(rest, offset.saturating_add(u64::try_from(had).unwrap_or(u64::MAX))) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file was made shorter while it was read")),
+                Ok(n) => had = had.saturating_add(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The rules heeded in a directory being imported: each with the
@@ -53,6 +99,7 @@ impl Default for Importer {
             hidden: false,
             rules: None,
             preserve: false,
+            cut: None,
         }
     }
 }
@@ -112,9 +159,41 @@ impl<F: FileLayoutStrategy, D: DirLayoutStrategy> Importer<F, D> {
         sink.begin_file(path)?;
         let file = File::open(path)?;
         let meta = if self.preserve { crate::unixfs::Meta::of_file(&file.metadata()?) } else { crate::unixfs::Meta::default() };
-        let root = self.read_file(file, Some(path), meta, sink)?;
+        let root = match self.cut_file(&file, path, meta, sink)? {
+            Some(root) => root,
+            None => self.read_file(file, Some(path), meta, sink)?,
+        };
         sink.end_file(path, &root)?;
         Ok(root)
+    }
+
+    /// Import a file where the program cutting files says, and by size
+    /// between: none if there's no such program, or it doesn't cut this.
+    fn cut_file(&self, file: &File, path: &Path, meta: crate::unixfs::Meta, sink: &mut impl BlockSink) -> io::Result<Option<DagLink>> {
+        let Some(cut) = &self.cut else {
+            return Ok(None);
+        };
+        let size = file.metadata()?.len();
+        let src = Opened(file, size);
+        let Some(mut cuts) = (if size == 0 { None } else { cut.program.cut(&src)? }) else {
+            return Ok(None);
+        };
+        let chunk = u64::try_from(self.chunk_size).unwrap_or(u64::MAX);
+        let mut layout = self.layout.builder();
+        let (mut from, mut next) = (0, cuts.next_cut()?);
+        while from < size {
+            let to = next.unwrap_or(size).min(from.saturating_add(chunk));
+            let bytes = src.read_at(from, usize::try_from(to.saturating_sub(from)).unwrap_or(usize::MAX))?;
+            layout.add_chunk(leaf(&bytes, Provenance::FileRange { path, offset: from }, sink)?, sink)?;
+            from = to;
+            if next == Some(from) {
+                next = cuts.next_cut()?;
+            }
+        }
+        layout.set_meta(meta);
+        let root = layout.finalize(sink)?;
+        cut.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(root.cid.clone().into());
+        Ok(Some(root))
     }
 
     /// Import a file's contents, noting which part of `origin` each leaf
