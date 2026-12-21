@@ -55,4 +55,4 @@ the transcripts are full of them. So this favours transcripts, and 9 starts is f
 "from memory" favours what was loaded, which memoria beat anyway.
 
 **How to apply:** decisions go into notes as they're made (they already do), so a
-compaction needs less retelling. At a start, recall from earlier transcripts by the first message looks worth trying live.
+compaction needs less retelling. At a start, recall from earlier transcripts by the first message looked worth trying live: the user said "Yes", and since 2026-12-20 `recall.py` does so, about 14,000 characters, logged as `remembered` in `recalled.jsonl`. Judge it with the notes it shows: were passages of it used in the turns after?

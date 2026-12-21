@@ -27,5 +27,5 @@ on holokeep itself goes in `docs/roadmap.md` and `state.md`, not here.
 
 - [x] At the first compaction, check that a summary landed in `agents/primary/private/summaries/` with a "For the episode" section
 - [ ] From about 2026-12-26, ask the user how `hk derive seen` has been, and look at what's listed with them
-- [ ] From about 2027-01-08, judge the recall hook by `agents/primary/private/recalled.jsonl`: how often was what it showed opened after?
+- [ ] From about 2027-01-08, judge the recall hook by `agents/primary/private/recalled.jsonl`: how often was what it showed opened after? And the passages of earlier sessions it brings up on a first message (`remembered`): were they used?
 - [ ] Update the 2026-12-01 episode with the agents/ restructure and the hooks, and update `state.md`

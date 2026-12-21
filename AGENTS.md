@@ -137,7 +137,9 @@ snapshot of the one in the soup) says how each piece works.
 - Another hook, `recall.py`, brings up notes and wiki pages sharing words
   with the user's message, when some stand out. Under half are to the
   point, so open one only if it looks so. `python3 tests/recall_hook.py`
-  checks it.
+  checks it. On a session's first message it
+  also brings up passages of earlier sessions' transcripts (a trial, since
+  2026-12-20).
 - Every commit or two, add an entry to `agents/primary/journal.md`, if
   there's something to say: thoughts, what you learned, frustrations, what
   excites you, ideas not yet formed enough to be notes. It's your own,
