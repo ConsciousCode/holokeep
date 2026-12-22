@@ -630,6 +630,32 @@ enum JobCommand {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Keep a job standing on this machine: its program and inputs are
+    /// paths of the soup as they are now, or anchors, and it's run whenever
+    /// what they are is something it hasn't run, by the node, setting --out
+    /// to what it made. Paths that are CIDs stay as they are
+    Add {
+        /// The program: by its name in the soup's jobs/, a path of the soup,
+        /// or a CID
+        program: String,
+        /// What it's given to read, as /in/<name>: `<name>=<path|cid>`, or a
+        /// path alone, by its own name
+        #[arg(long = "in", value_name = "NAME=PATH|CID")]
+        inputs: Vec<String>,
+        /// The anchor set to what it makes: a directory that's an anchor,
+        /// as one at the soup's top is, or an anchor's CID
+        #[arg(long)]
+        out: Option<String>,
+        /// What it's asked, after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// This machine's standing jobs, and what each is now
+    Ls,
+    /// Stop a standing job on this machine
+    Rm {
+        cid: Link,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4952,24 +4978,112 @@ fn extract(repo: Option<PathBuf>, name: &str, whats: Vec<Named>) -> anyhow::Resu
     Ok(())
 }
 
-/// `hk job run`: run a job, or have what it made, showing what it said.
-fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
-    let JobCommand::Run { program, inputs, args } = command;
-    let dir = repo_dir(repo.clone())?;
-    let catalog = repo_as_written(repo)?;
-    let program = match holokeep::fs::job_named(&catalog, &program)? {
-        Some(cid) if !program.contains('/') => cid,
-        _ => contents_of(&catalog, program.parse()?).with_context(|| format!("no job {program:?}: it's a program in the soup's jobs/, a path of the soup, or a CID"))?,
-    };
-    let mut given = std::collections::BTreeMap::new();
+/// What `--in` says: each name in /in and what's given as it.
+fn job_inputs(inputs: Vec<String>) -> anyhow::Result<Vec<(String, String)>> {
+    let mut named = Vec::new();
     for input in inputs {
         let (name, what) = match input.split_once('=') {
             Some((name, what)) => (name.to_owned(), what.to_owned()),
             None => (Path::new(&input).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), input),
         };
         anyhow::ensure!(!matches!(name.as_str(), "" | "." | "..") && !name.contains('/'), "{name:?}: no name for what's in /in, which is one without a /");
-        let cid = contents_of(&catalog, what.parse()?).with_context(|| what.clone())?;
-        anyhow::ensure!(given.insert(name.clone(), cid).is_none(), "two are given as {name}");
+        anyhow::ensure!(!named.iter().any(|(had, _): &(String, String)| *had == name), "two are given as {name}");
+        named.push((name, what));
+    }
+    Ok(named)
+}
+
+/// What a standing job's given as, from a path or CID: a path in an anchor
+/// stays one, to be read as it is whenever it's looked at.
+fn standing_given(catalog: &Catalog, what: &str) -> anyhow::Result<holokeep::job::standing::Given> {
+    use holokeep::job::standing::Given;
+    if let Named::Cid(cid) = what.parse()? {
+        return Ok(Given::Cid(cid));
+    }
+    let found = holokeep::fs::find(catalog, &holokeep::fs::soup_path(Path::new(what))).with_context(|| what.to_owned())?;
+    let anchor = found.anchor.with_context(|| format!("{what}: in no anchor, so give its CID"))?;
+    Ok(if found.rel.as_os_str().is_empty() {
+        Given::Cid(anchor)
+    } else {
+        Given::At { anchor, path: found.rel.to_str().with_context(|| format!("{what}: not UTF-8"))?.to_owned() }
+    })
+}
+
+/// How a standing job's given something, as it's listed.
+fn given_shown(given: &holokeep::job::standing::Given) -> String {
+    match given {
+        holokeep::job::standing::Given::Cid(cid) => cid.to_string(),
+        holokeep::job::standing::Given::At { anchor, path } => format!("{anchor}/{path}"),
+    }
+}
+
+/// `hk job`: run one, or keep one standing.
+fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
+    let dir = repo_dir(repo.clone())?;
+    let (program, inputs, out, args) = match command {
+        JobCommand::Run { program, inputs, args } => return job_run(repo, &program, inputs, args),
+        JobCommand::Add { program, inputs, out, args } => (program, inputs, out, args),
+        JobCommand::Ls => return jobs_standing(&dir),
+        JobCommand::Rm { cid } => {
+            anyhow::ensure!(holokeep::job::standing::remove(&dir, &cid)?, "{cid}: no standing job here");
+            return Ok(());
+        },
+    };
+    let catalog = repo_as_written(repo)?;
+    // By its name, it's what's in jobs/ by that name whenever it's looked at
+    let program = match (program.contains('/'), holokeep::fs::job_named(&catalog, &program)?, catalog.root_anchor()?) {
+        (false, Some(_), Some(anchor)) => holokeep::job::standing::Given::At { anchor, path: format!("{}/{program}.wasm", holokeep::fs::JOBS) },
+        _ => standing_given(&catalog, &program)?,
+    };
+    let inputs = job_inputs(inputs)?.into_iter().map(|(name, what)| Ok((name, standing_given(&catalog, &what)?))).collect::<anyhow::Result<_>>()?;
+    let out = out.map(|out| match standing_given(&catalog, &out)? {
+        holokeep::job::standing::Given::Cid(anchor) if holokeep::claim::is_anchor(&anchor) => Ok(anchor),
+        _ => anyhow::bail!("--out {out}: no anchor; a directory at the soup's top is one"),
+    }).transpose()?;
+    drop(catalog);
+    let standing = holokeep::job::standing::Standing { program, args, inputs, out };
+    out!("{}", holokeep::job::standing::add(&dir, &standing)?);
+    Ok(())
+}
+
+/// `hk job ls`: each standing job, what it's given, and what it is now.
+fn jobs_standing(dir: &Path) -> anyhow::Result<()> {
+    let catalog = open_repo(Some(dir.to_path_buf()))?;
+    for cid in holokeep::job::standing::listed(dir)? {
+        let standing = holokeep::job::standing::Standing::read(&catalog, &cid)?;
+        let now = match standing.now(&catalog)? {
+            None => "waiting for what it reads to be something".to_owned(),
+            Some(job) => match holokeep::job::had(&catalog, &job.cid())? {
+                Some(ran) => match ran.ended {
+                    holokeep::job::Ended::Exit(0) => format!("made {}", ran.out),
+                    holokeep::job::Ended::Exit(code) => format!("ended with {code}"),
+                    holokeep::job::Ended::Trap(why) => format!("went wrong: {}", one_line(&why)),
+                },
+                None => "to run".to_owned(),
+            },
+        };
+        out!("{cid}\t{}\t{now}", given_shown(&standing.program));
+        for (name, given) in &standing.inputs {
+            out!("\tin/{name}\t{}", given_shown(given));
+        }
+        if let Some(out) = &standing.out {
+            out!("\tout\t{out}");
+        }
+    }
+    Ok(())
+}
+
+/// `hk job run`: run a job, or have what it made, showing what it said.
+fn job_run(repo: Option<PathBuf>, program: &str, inputs: Vec<String>, args: Vec<String>) -> anyhow::Result<()> {
+    let dir = repo_dir(repo.clone())?;
+    let catalog = repo_as_written(repo)?;
+    let program = match holokeep::fs::job_named(&catalog, program)? {
+        Some(cid) if !program.contains('/') => cid,
+        _ => contents_of(&catalog, program.parse()?).with_context(|| format!("no job {program:?}: it's a program in the soup's jobs/, a path of the soup, or a CID"))?,
+    };
+    let mut given = std::collections::BTreeMap::new();
+    for (name, what) in job_inputs(inputs)? {
+        given.insert(name, contents_of(&catalog, what.parse()?).with_context(|| what.clone())?);
     }
     drop(catalog);
     let job = holokeep::job::Job { program, args, inputs: given };

@@ -27,6 +27,7 @@ use crate::store::{Catalog, Error, Result};
 #[cfg(feature = "compile")]
 mod compiled;
 mod interpreted;
+pub mod standing;
 pub mod wasi;
 
 /// What says a job made something.

@@ -123,6 +123,10 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   can run them; a job's compiled before it's run, being long enough to pay for it. A
   model, when jobs ask one, is to be a call of `hk`'s, treated as pure,
   not a network. [The user's reasons](../agents/memory/decisions/jobs-wasm-first-llm-as-host.md).
+- **A standing job is looked at, not told**: what it reads now makes a job, run unless it
+  has been, so a change from the mount, another machine or `hk anchor set` is all had
+  alike, with nothing to keep in step. It's a machine's own, so no two race to set its
+  anchor. [Why](../agents/memory/decisions/standing-jobs-are-open-terms.md).
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than

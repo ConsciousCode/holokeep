@@ -855,6 +855,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
         crate::tags::reading::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
+        crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting));
     }
     // What a client holds is a cache: what's lost is its member's to say
     let scanning = scanning && node.client_of().is_none();

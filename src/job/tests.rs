@@ -138,3 +138,43 @@ fn a_job_is_had_only_as_its_user_says_it_ran() {
     let said = forged(&catalog, &job, &device);
     assert_eq!(had(&catalog, &job.cid()).expect("had"), Some(said));
 }
+
+#[test]
+fn a_standing_job_runs_as_what_it_reads_changes_and_puts_what_it_made_where_it_says() {
+    use super::standing::{Failed, Given, Standing, add as stand, pass, remove};
+    let scratch = Scratch::new("job-standing");
+    let (repo, job) = walking(&scratch, "repo", &[]);
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let (notes, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
+    let inputs = BTreeMap::from([("all".to_owned(), Given::Cid(notes.clone())), ("sub".to_owned(), Given::At { anchor: notes.clone(), path: "sub".to_owned() })]);
+    let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs, out: Some(made.clone()) };
+    let cid = stand(&repo, &standing).expect("add");
+    let mut failed = Failed::new();
+    let counts = |catalog: &Catalog| text(catalog, &at(catalog, &catalog.anchor_value(&made).expect("value").expect("made"), "counts"));
+
+    // What it reads is nothing yet, so nor is it
+    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0);
+    assert_eq!(catalog.anchor_value(&made).expect("value"), None);
+    catalog.set_anchor(&notes, job.inputs.get("dir").expect("dir")).expect("set");
+    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 1);
+    assert_eq!(counts(&catalog), "all/a.txt 2\nall/sub/b.txt 3\nsub/b.txt 3\n");
+    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0, "had, not run again");
+
+    // What it reads changed, it's run again
+    let more = scratch.path().join("more");
+    fs::create_dir_all(more.join("sub")).expect("mkdir");
+    fs::write(more.join("sub/c.txt"), "c\n").expect("write");
+    let more = add(&mut catalog, &more);
+    catalog.set_anchor(&notes, &more).expect("set");
+    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 1);
+    assert_eq!(counts(&catalog), "all/sub/c.txt 1\nsub/c.txt 1\n");
+
+    // What it makes can't go where it reads, or it would run for ever
+    assert!(stand(&repo, &Standing { out: Some(notes.clone()), ..standing }).is_err());
+
+    // Stopped, it's run no more
+    assert!(remove(&repo, &cid).expect("remove"));
+    catalog.set_anchor(&notes, job.inputs.get("one").expect("one")).expect("set");
+    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0);
+    assert_eq!(counts(&catalog), "all/sub/c.txt 1\nsub/c.txt 1\n");
+}

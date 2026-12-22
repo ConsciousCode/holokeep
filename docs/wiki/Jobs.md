@@ -58,6 +58,51 @@ the same way, since running it again would end the same.
 A program that can't be run at all (not WASM, no `_start`, or wanting a call hk
 doesn't give) isn't kept: nothing's said, so a later hk that can run it will.
 
+## Standing jobs
+
+A *standing job* is run again whenever what it reads changes (since 0.18.11). Its
+program and inputs may be anchors, or paths in them, read as they are now, and it may
+name an anchor to put what it makes in:
+
+```
+hk job add <program> [--in <name>=<path|cid>]... [--out <anchor>] [-- <args>...]
+hk job ls                # this machine's standing jobs, and what each is now
+hk job rm <cid>          # stop one
+```
+
+A path of the soup is kept as the anchor it's in and the path within it, so it's
+whatever's there each time it's looked at; a CID stays that CID, unless it's an
+anchor's. A program named by its name alone is `jobs/<name>.wasm` at the soup's top,
+so putting a new one there runs its standing jobs again. `--out` must be an anchor (a
+directory at the soup's top is one) that the job doesn't read, or it would make
+itself run for ever.
+
+The node looks at each standing job every two seconds. What its program and inputs
+are now makes a [[#The blocks|job]]; if that's been run, it's had, and if not, it's
+run. If it ended well, the `--out` anchor is set to what it made, unless it's that
+already. Nothing's remembered from one look to the next: each works out what's so
+and makes it so. So a change from anywhere is had at the next look: saved through
+the mount, set by `hk anchor set`, or arriving from another machine. While an anchor
+it reads is nothing yet, or a path in one isn't there, it waits. What goes wrong is
+said in the node's log once, until it's something else.
+
+As in a functional language, a standing job is a term with variables in it,
+`+ a b`; what it is at a given moment is a job, `+ 1 2`, which is worked out once;
+and what that made is its value, `3`.
+
+A standing job is a block shaped as a job is, but whose `wasi` and `in` may be
+anchors, or `{anchor, path}`, and with an `out` anchor:
+
+```
+{wasi: <program>, args: [...], in: {<name>: <cid> | {anchor, path}}, out: <anchor>}
+```
+
+A machine's standing jobs are its own: each is a file in `<repo>/standing/`, named
+by the standing job's CID, so it's only run where it was added, and no two machines
+race to set the same anchor. The block is kept (see [[Replication and Retention]]),
+and with it what it names that's fixed. What a job made is kept while an anchor has
+it, as `--out` does.
+
 ## Compiled
 
 A job's program is compiled to the machine's own code before it's run (since
@@ -84,8 +129,8 @@ directory's listed in is by name, so neither varies from one run to the next.
 
 ## Still to come
 
-Jobs started by a trigger (a file changing, a timer); kept running, to be attached
-to from any machine; sent to a machine that holds their inputs; and given a model to
+Jobs started by other triggers (a file arriving in a watched folder, a timer); kept
+running, to be attached to from any machine; sent to a machine that holds their inputs; and given a model to
 ask, as a call of hk's treated as pure, rather than a network.
 
-Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
+Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
