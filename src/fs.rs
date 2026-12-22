@@ -68,11 +68,32 @@ fn unescape(field: &str) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(&out))
 }
 
-/// The soup's path for a path given: under a running mount, what's below
-/// it; otherwise, the path as given, of the soup itself.
+/// The soup's path for a path given.
+///
+/// One beginning with a CID, or with `/ipfs/` and a CID, as `ipfs` takes
+/// one, is what's under `cid/`; under a running mount, what's below it;
+/// otherwise, the path as given, of the soup itself.
 pub fn soup_path(given: &Path) -> PathBuf {
+    if let Some(under) = under_cid(given) {
+        return under;
+    }
     let absolute = std::path::absolute(given).unwrap_or_else(|_| given.to_path_buf());
     below(&mount_points(), &absolute).unwrap_or_else(|| given.to_path_buf())
+}
+
+/// A path beginning with a CID, or `/ipfs/` and a CID, as one under `cid/`.
+fn under_cid(given: &Path) -> Option<PathBuf> {
+    let mut names = given.components();
+    let first = match names.next()? {
+        Component::RootDir if names.next()? == Component::Normal(OsStr::new("ipfs")) => names.next()?,
+        Component::RootDir => return None,
+        first => first,
+    };
+    let Component::Normal(cid) = first else {
+        return None;
+    };
+    cid.to_str()?.split('@').next()?.parse::<Link>().ok()?;
+    Some(Path::new("cid").join(cid).join(names.as_path()))
 }
 
 /// What's below the deepest of these mounts an absolute path is in, once

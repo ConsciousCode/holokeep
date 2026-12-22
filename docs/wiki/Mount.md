@@ -23,6 +23,11 @@ whole CID beside it, so `readlink ~/soup/cid/q7xk2m4abcde` says the CID in full,
 than one CID, isn't there. Finding one reads every hash the repo knows, about half a
 second on a million; the kernel then keeps it for a second. (Since 0.12.10.)
 
+Commands that take a path of the soup take one beginning with a CID as one under
+`cid/`, as `ipfs` does: `hk cat <cid>/notes/a.md`, or `hk cat /ipfs/<cid>/notes/a.md`,
+is `hk cat cid/<cid>/notes/a.md`, and so is a view after the CID, `<cid>@zip/a.txt`.
+(Since 0.18.13.)
+
 UnixFS (the IPFS file format) directories appear as directories, files as files, and
 symlinks as symlinks, except for mount points (below). A block with any other codec
 reads as its raw bytes. Another account's blocks are treated as nonexistent. Anchors

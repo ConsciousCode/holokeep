@@ -74,6 +74,12 @@ fn a_path_under_cid_or_tags_is_found_too_in_no_anchor_until_a_mount_point() {
     let found = find(&catalog, &Path::new("cid").join(value.to_string())).expect("find");
     assert_eq!((found.anchor, found.at), (None, Some(value.clone())));
     assert!(locate(&catalog, &Path::new("cid").join(value.to_string()).join("School")).is_err(), "nothing to change");
+    // Given as `ipfs` takes it, a path beginning with a CID is one under cid/
+    for given in [format!("{value}/School"), format!("/ipfs/{value}/School")] {
+        assert_eq!(find(&catalog, &soup_path(Path::new(&given))).expect("find").at, school, "{given}");
+    }
+    assert_eq!(soup_path(Path::new(&format!("{value}@zip/a"))), Path::new("cid").join(format!("{value}@zip/a")));
+    assert_eq!(soup_path(Path::new("/ipfs")), Path::new("/ipfs"), "no CID");
     // Through a mount point it's in that anchor
     let found = find(&catalog, &Path::new("cid").join(root.to_string()).join("vault/School")).expect("find");
     assert_eq!((found.anchor, found.rel.as_path(), found.at), (Some(vault.clone()), Path::new("School"), school.clone()));
