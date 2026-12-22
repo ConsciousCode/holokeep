@@ -633,7 +633,8 @@ enum JobCommand {
     /// Keep a job standing on this machine: its program and inputs are
     /// paths of the soup as they are now, or anchors, and it's run whenever
     /// what they are is something it hasn't run, by the node, setting --out
-    /// to what it made. Paths that are CIDs stay as they are
+    /// to what it made. Paths that are CIDs stay as they are. With --every,
+    /// it's run each while too; with --each, on each file of a folder
     Add {
         /// The program: by its name in the soup's jobs/, a path of the soup,
         /// or a CID
@@ -642,6 +643,16 @@ enum JobCommand {
         /// path alone, by its own name
         #[arg(long = "in", value_name = "NAME=PATH|CID")]
         inputs: Vec<String>,
+        /// Run it each while (`1h`, `1d`), from 1970 on in whiles of it,
+        /// given /in/time: when the while it's in began, in seconds since
+        /// 1970
+        #[arg(long, value_name = "WHILE")]
+        every: Option<String>,
+        /// Run it on each file of a folder, as /in/<name>, with the file's
+        /// path in the folder after what it's asked; what each made goes in
+        /// --out under that path. A file it's run on once isn't run again
+        #[arg(long, value_name = "NAME=PATH|CID")]
+        each: Option<String>,
         /// The anchor set to what it makes: a directory that's an anchor,
         /// as one at the soup's top is, or an anchor's CID
         #[arg(long)]
@@ -5014,15 +5025,16 @@ fn given_shown(given: &holokeep::job::standing::Given) -> String {
     match given {
         holokeep::job::standing::Given::Cid(cid) => cid.to_string(),
         holokeep::job::standing::Given::At { anchor, path } => format!("{anchor}/{path}"),
+        holokeep::job::standing::Given::Every(seconds) => format!("every {}", holokeep::config::duration_text(std::time::Duration::from_secs(*seconds))),
     }
 }
 
 /// `hk job`: run one, or keep one standing.
 fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo.clone())?;
-    let (program, inputs, out, args) = match command {
+    let (program, inputs, every, each, out, args) = match command {
         JobCommand::Run { program, inputs, args } => return job_run(repo, &program, inputs, args),
-        JobCommand::Add { program, inputs, out, args } => (program, inputs, out, args),
+        JobCommand::Add { program, inputs, every, each, out, args } => (program, inputs, every, each, out, args),
         JobCommand::Ls => return jobs_standing(&dir),
         JobCommand::Rm { cid } => {
             anyhow::ensure!(holokeep::job::standing::remove(&dir, &cid)?, "{cid}: no standing job here");
@@ -5035,13 +5047,24 @@ fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
         (false, Some(_), Some(anchor)) => holokeep::job::standing::Given::At { anchor, path: format!("{}/{program}.wasm", holokeep::fs::JOBS) },
         _ => standing_given(&catalog, &program)?,
     };
-    let inputs = job_inputs(inputs)?.into_iter().map(|(name, what)| Ok((name, standing_given(&catalog, &what)?))).collect::<anyhow::Result<_>>()?;
+    let mut inputs: std::collections::BTreeMap<_, _> = job_inputs(inputs)?.into_iter().map(|(name, what)| Ok((name, standing_given(&catalog, &what)?))).collect::<anyhow::Result<_>>()?;
+    if let Some(every) = every {
+        let every = holokeep::config::parse_duration(&every).map_err(anyhow::Error::msg)?.as_secs();
+        anyhow::ensure!(every > 0, "--every: a second at least");
+        let time = holokeep::job::standing::TIME.to_owned();
+        anyhow::ensure!(!inputs.contains_key(&time), "--every gives it /in/{time}, so nothing else can be");
+        inputs.insert(time, holokeep::job::standing::Given::Every(every));
+    }
+    let each = each.map(|each| {
+        let (name, what) = job_inputs(vec![each])?.pop().context("--each: what folder?")?;
+        Ok::<_, anyhow::Error>((name, standing_given(&catalog, &what)?))
+    }).transpose()?;
     let out = out.map(|out| match standing_given(&catalog, &out)? {
         holokeep::job::standing::Given::Cid(anchor) if holokeep::claim::is_anchor(&anchor) => Ok(anchor),
         _ => anyhow::bail!("--out {out}: no anchor; a directory at the soup's top is one"),
     }).transpose()?;
     drop(catalog);
-    let standing = holokeep::job::standing::Standing { program, args, inputs, out };
+    let standing = holokeep::job::standing::Standing { program, args, inputs, each, out };
     out!("{}", holokeep::job::standing::add(&dir, &standing)?);
     Ok(())
 }
@@ -5053,6 +5076,8 @@ fn jobs_standing(dir: &Path) -> anyhow::Result<()> {
         let standing = holokeep::job::standing::Standing::read(&catalog, &cid)?;
         let now = match standing.now(&catalog)? {
             None => "waiting for what it reads to be something".to_owned(),
+            Some(_) if standing.each.is_some() => standing.out.as_ref().map(|out| catalog.anchor_value(out)).transpose()?.flatten()
+                .map_or_else(|| "run on each file".to_owned(), |made| format!("made {made} so far")),
             Some(job) => match holokeep::job::had(&catalog, &job.cid())? {
                 Some(ran) => match ran.ended {
                     holokeep::job::Ended::Exit(0) => format!("made {}", ran.out),
@@ -5065,6 +5090,9 @@ fn jobs_standing(dir: &Path) -> anyhow::Result<()> {
         out!("{cid}\t{}\t{now}", given_shown(&standing.program));
         for (name, given) in &standing.inputs {
             out!("\tin/{name}\t{}", given_shown(given));
+        }
+        if let Some((name, folder)) = &standing.each {
+            out!("\teach in/{name}\t{}", given_shown(folder));
         }
         if let Some(out) = &standing.out {
             out!("\tout\t{out}");

@@ -1,6 +1,6 @@
 ---
 name: standing-jobs-are-open-terms
-description: "Standing jobs (0.18.11): the first trigger, an anchor read changing; open term, job and result as `+ a b`, `+ 1 2` and `3`; looked at every 2 s, stateless; a machine's own in `<repo>/standing/`; results kept only through anchors, the policy left open"
+description: "Standing jobs (0.18.11): the first trigger, an anchor read changing, then time and arriving files (0.18.12) as inputs; open term, job and result as `+ a b`, `+ 1 2` and `3`; looked at every 2 s, stateless; a machine's own in `<repo>/standing/`; results kept only through anchors, the policy left open"
 kind: decision
 date: 2026-12-21
 status: accepted
@@ -40,3 +40,15 @@ So:
 - Compiling programs ahead, as they land in the soup's folders, waits: the user
   thought the gap small (0.55 s against 0.29 s), and it matters most for
   triggered jobs on small files.
+
+**Time and files (0.18.12).** Offered "a file arriving in a watched folder"
+and timers next, the user said: "Files arriving and timers both seem like good
+candidates for the next triggers, then we can talk about `hk.ask`". Both were
+made inputs, so a job stays a function of what it's given (my choice):
+- `--every <while>` gives `/in/time`, when the while began (UTC, from 1970);
+  the clock stays 0. Missed whiles aren't made up for.
+- `--each <name>=<folder>` is a job per file, its path the last argument;
+  `out` a folder like it. Chosen over a `.souprules` `job=` rule, which I had
+  offered: a rule leaves who runs it, and where its results go, unsaid. A rule
+  could still name a standing job later. 30 s of running a look; folders
+  whose files were all run are remembered (in memory, to save work alone).

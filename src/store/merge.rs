@@ -207,7 +207,7 @@ impl Sets<'_> {
 }
 
 /// A sink putting blocks into a catalog through a shared reference.
-struct Putting<'a>(&'a Catalog);
+pub struct Putting<'a>(pub &'a Catalog);
 
 impl BlockSink for Putting<'_> {
     fn put(&mut self, block: crate::block::Block) -> io::Result<()> {

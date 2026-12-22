@@ -65,7 +65,7 @@ program and inputs may be anchors, or paths in them, read as they are now, and i
 name an anchor to put what it makes in:
 
 ```
-hk job add <program> [--in <name>=<path|cid>]... [--out <anchor>] [-- <args>...]
+hk job add <program> [--in <name>=<path|cid>]... [--every <while>] [--each <name>=<path|cid>] [--out <anchor>] [-- <args>...]
 hk job ls                # this machine's standing jobs, and what each is now
 hk job rm <cid>          # stop one
 ```
@@ -80,11 +80,40 @@ itself run for ever.
 The node looks at each standing job every two seconds. What its program and inputs
 are now makes a [[#The blocks|job]]; if that's been run, it's had, and if not, it's
 run. If it ended well, the `--out` anchor is set to what it made, unless it's that
-already. Nothing's remembered from one look to the next: each works out what's so
-and makes it so. So a change from anywhere is had at the next look: saved through
+already. Nothing's remembered from one look to the next but to save work: each works
+out what's so and makes it so. So a change from anywhere is had at the next look: saved through
 the mount, set by `hk anchor set`, or arriving from another machine. While an anchor
 it reads is nothing yet, or a path in one isn't there, it waits. What goes wrong is
 said in the node's log once, until it's something else.
+
+### Every while
+
+`--every 1h` (or `30m`, `1d`: a number and `s`, `m`, `h` or `d`) runs it each hour too
+(since 0.18.12). It's given `/in/time`, a file holding when the hour it's in began, in
+seconds since 1970: so each hour's is a new job, and run, while within the hour it's
+the same, and had. The whiles are counted from 1970 in UTC, so `--every 1d` is run
+just after midnight UTC. A while missed, as the node was off, isn't made up for: it's
+run for the while it is when it's next looked at. The job's clock is still 0, so what
+it makes still depends on what it's given alone.
+
+### On each file
+
+`--each <name>=<folder>` runs it on each file in a folder, and in folders in that
+(since 0.18.12): one job a file, given the file as `/in/<name>`, and its path in the
+folder after whatever else it's asked (`sub/b.txt`). Each file's job is had once it's
+been run, so it's the files that arrive or change that are run, wherever they came
+from: saved through the mount, imported by `hk watch`, or arriving from another
+machine. `--out` is set to a folder like the one read, holding for each file a
+directory by its name of what its job made (`sub/b.txt/counts`). A file whose job
+failed, or made nothing, is left out, and so is a folder left empty.
+
+A look spends at most 30 seconds running one standing job's files, then sets `--out`
+to what's been made so far and lets the others have their turn: a folder of thousands
+is worked through a while at a time, with what's done showing as it goes. A folder
+the same as at the last look, and all of whose files' jobs have been run, isn't
+walked again, but that's remembered only while the node runs.
+
+### As terms
 
 As in a functional language, a standing job is a term with variables in it,
 `+ a b`; what it is at a given moment is a job, `+ 1 2`, which is worked out once;
@@ -94,7 +123,8 @@ A standing job is a block shaped as a job is, but whose `wasi` and `in` may be
 anchors, or `{anchor, path}`, and with an `out` anchor:
 
 ```
-{wasi: <program>, args: [...], in: {<name>: <cid> | {anchor, path}}, out: <anchor>}
+{wasi: <program>, args: [...], in: {<name>: <cid> | {anchor, path} | {every: <seconds>}},
+ each: {<name>: <cid> | {anchor, path}}, out: <anchor>}
 ```
 
 A machine's standing jobs are its own: each is a file in `<repo>/standing/`, named

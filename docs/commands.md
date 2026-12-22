@@ -26,7 +26,7 @@ hk derive add <made> <from>... [--by <how>]  # say what it was made from
 hk derive run [--by <how>] <command>...      # run it, and say what each file it wrote was made from
 hk derive ls [<path>] [--stale]   # what's made from what, or only what's out of date
 hk job run <program> [--in <name>=<path|cid>]... [-- <args>...]  # run a WASI program over what it's given, once; had again after
-hk job add <program> [--in <name>=<path|cid>]... [--out <anchor>] [-- <args>...]  # a job run again by the node whenever what it reads changes
+hk job add <program> [--in <name>=<path|cid>]... [--every <while>] [--each <name>=<path|cid>] [--out <anchor>] [-- <args>...]  # a job run again by the node whenever what it reads changes, each while, or on each file of a folder
 hk job ls | rm <cid>               # this machine's standing jobs, or stop one
 hk find <word>...                  # what's in the soup, by names, notes, tags and text
 hk keep add|rm <cid>...            # keep blocks and what they link to, or stop

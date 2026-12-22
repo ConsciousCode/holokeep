@@ -127,6 +127,9 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   has been, so a change from the mount, another machine or `hk anchor set` is all had
   alike, with nothing to keep in step. It's a machine's own, so no two race to set its
   anchor. [Why](../agents/memory/decisions/standing-jobs-are-open-terms.md).
+  Time and arriving files set one off the same way: the time's given, as `/in/time`,
+  when the while it's in began, and each file of a folder is a job of its own, so a
+  job stays a function of what it's given, and a file run on once is had after.
 - **A program is stopped to be given bytes**, rather than asking for them itself. So it
   needn't know that blocks exist, and nothing of `hk`'s is lent to it.
 - **A program lists all it has at once, by path**, and `hk` makes the tree, rather than

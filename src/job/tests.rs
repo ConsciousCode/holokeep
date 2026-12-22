@@ -141,15 +141,15 @@ fn a_job_is_had_only_as_its_user_says_it_ran() {
 
 #[test]
 fn a_standing_job_runs_as_what_it_reads_changes_and_puts_what_it_made_where_it_says() {
-    use super::standing::{Failed, Given, Standing, add as stand, pass, remove};
+    use super::standing::{Given, Looks, Standing, add as stand, pass, remove};
     let scratch = Scratch::new("job-standing");
     let (repo, job) = walking(&scratch, "repo", &[]);
     let mut catalog = Catalog::open_repo(&repo).expect("catalog");
     let (notes, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
     let inputs = BTreeMap::from([("all".to_owned(), Given::Cid(notes.clone())), ("sub".to_owned(), Given::At { anchor: notes.clone(), path: "sub".to_owned() })]);
-    let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs, out: Some(made.clone()) };
+    let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs, each: None, out: Some(made.clone()) };
     let cid = stand(&repo, &standing).expect("add");
-    let mut failed = Failed::new();
+    let mut failed = Looks::default();
     let counts = |catalog: &Catalog| text(catalog, &at(catalog, &catalog.anchor_value(&made).expect("value").expect("made"), "counts"));
 
     // What it reads is nothing yet, so nor is it
@@ -177,4 +177,68 @@ fn a_standing_job_runs_as_what_it_reads_changes_and_puts_what_it_made_where_it_s
     catalog.set_anchor(&notes, job.inputs.get("one").expect("one")).expect("set");
     assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0);
     assert_eq!(counts(&catalog), "all/sub/c.txt 1\nsub/c.txt 1\n");
+}
+
+#[test]
+fn a_standing_job_on_each_file_runs_on_those_that_arrive_and_puts_what_each_made_by_its_path() {
+    use super::standing::{Given, Looks, Standing, add as stand, pass};
+    let scratch = Scratch::new("job-each");
+    let (repo, job) = walking(&scratch, "repo", &[]);
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let (folder, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
+    let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs: BTreeMap::new(), each: Some(("file".to_owned(), Given::Cid(folder.clone()))), out: Some(made.clone()) };
+    stand(&repo, &standing).expect("add");
+    assert!(stand(&repo, &Standing { inputs: BTreeMap::from([("file".to_owned(), Given::Cid(folder.clone()))]), ..standing.clone() }).is_err(), "given twice");
+    assert!(stand(&repo, &Standing { out: Some(folder.clone()), ..standing }).is_err(), "made where it reads");
+    let mut looks = Looks::default();
+    let counts = |catalog: &Catalog, path: &str| text(catalog, &at(catalog, &catalog.anchor_value(&made).expect("value").expect("made"), &format!("{path}/counts")));
+
+    // Each file's run on, by its path; one whose job fails is left out
+    let given = scratch.path().join("each");
+    fs::create_dir_all(given.join("sub")).expect("mkdir");
+    fs::write(given.join("a.txt"), "one\ntwo\n").expect("write");
+    fs::write(given.join("sub/b.txt"), "x\ny\nz\n").expect("write");
+    fs::write(given.join("fail"), "no\n").expect("write");
+    let first = add(&mut catalog, &given);
+    catalog.set_anchor(&folder, &first).expect("set");
+    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 3);
+    assert_eq!(counts(&catalog, "a.txt"), "file 2\n");
+    assert_eq!(counts(&catalog, "sub/b.txt"), "file 3\n");
+    let top: Vec<_> = export::list(&catalog, &catalog.anchor_value(&made).expect("value").expect("made")).expect("list").into_iter().map(|entry| entry.name).collect();
+    assert_eq!(top, [b"a.txt".to_vec(), b"sub".to_vec()], "what failed is left out");
+    let b = at(&catalog, &first, "sub/b.txt");
+    assert!(had(&catalog, &Job { program: job.program, args: vec!["sub/b.txt".to_owned()], inputs: BTreeMap::from([("file".to_owned(), b)]) }.cid()).expect("had").is_some(), "asked with its path");
+    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 0, "had, not run again");
+
+    // A file arrives: it alone is run
+    fs::write(given.join("sub/c.txt"), "c\n").expect("write");
+    let second = add(&mut catalog, &given);
+    catalog.set_anchor(&folder, &second).expect("set");
+    assert_eq!(pass(&repo, &catalog, &mut Looks::default()).expect("pass"), 1, "only what's new, though nothing's remembered");
+    assert_eq!(counts(&catalog, "sub/c.txt"), "file 1\n");
+    assert_eq!(counts(&catalog, "a.txt"), "file 2\n");
+}
+
+#[test]
+fn a_standing_job_every_while_is_given_when_the_while_began_and_run_again_in_the_next() {
+    use super::standing::{Given, Looks, Standing, TIME, add as stand, pass};
+    let scratch = Scratch::new("job-every");
+    let (repo, job) = walking(&scratch, "repo", &[]);
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    let made = catalog.new_anchor().expect("anchor");
+    let since = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("since").as_secs();
+    let daily = Standing { program: Given::Cid(job.program), args: Vec::new(), inputs: BTreeMap::from([(TIME.to_owned(), Given::Every(86_400))]), each: None, out: None };
+    let (before, now, after) = (since(), daily.now(&catalog).expect("now").expect("job"), since());
+    let began: u64 = text(&catalog, now.inputs.get(TIME).expect("time")).parse().expect("seconds");
+    assert!(began.is_multiple_of(86_400) && began <= after && before.saturating_sub(began) < 86_400, "{began}");
+
+    let secondly = Standing { inputs: BTreeMap::from([(TIME.to_owned(), Given::Every(1))]), out: Some(made.clone()), ..daily };
+    stand(&repo, &secondly).expect("add");
+    let mut looks = Looks::default();
+    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 1);
+    let first = catalog.anchor_value(&made).expect("value");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 1, "a new while");
+    assert_eq!(text(&catalog, &at(&catalog, &catalog.anchor_value(&made).expect("value").expect("made"), "counts")), "time 1\n");
+    assert!(first.is_some());
 }

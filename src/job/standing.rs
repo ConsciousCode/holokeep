@@ -9,6 +9,14 @@
 //! whatever it is now; what it is now is a [`Job`], fixed, which is run
 //! once; and what that made, a [`Ran`], is the value.
 //!
+//! Two more things set one off. One given `every` a while is given the
+//! time too, as `/in/time`: when the while it's in began, in seconds since
+//! 1970, so it's a new job each while. And one given `each` of a folder is
+//! run on each file in it, one at a time, as `/in/<name>` and with its path
+//! in the folder as its last argument; what it makes goes to a folder like
+//! it, each file's in a directory by the file's name. Each file's job is
+//! had once run, so it's the files that arrive or change that run.
+//!
 //! A machine's are in `<repo>/standing/`, a file each, named by the standing
 //! job's CID, so only the machines it's added on run it, and no two race to
 //! set what it makes. Nothing's remembered from one look to the next: each
@@ -24,12 +32,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Ended, Job, Ran, block_of, cid_of, had, run};
-use crate::cid::{CidRef as _, CidVersion};
+use crate::block::Block;
+use crate::cid::{CidRef as _, Cidv1Spec, CidVersion, RAW_CODEC};
 use crate::claim::is_anchor;
 use crate::dagcbor;
 use crate::export;
 use crate::model::{Ipld, Link};
+use crate::multihash::MultihashFunc;
 use crate::store::{Catalog, Error, Result};
+
+mod each;
 
 /// Where a machine's standing jobs are, in its repo.
 pub const DIR: &str = "standing";
@@ -44,21 +56,29 @@ pub enum Given {
     Cid(Link),
     /// What's at a path in an anchor, as it is now.
     At { anchor: Link, path: String },
+    /// When the while it's in now began, every so many seconds since 1970,
+    /// as text.
+    Every(u64),
 }
+
+/// What `every` gives a job, as `/in/time`.
+pub const TIME: &str = "time";
 
 impl Given {
     fn ipld(&self) -> Ipld {
         match self {
             Self::Cid(cid) => Ipld::Link(cid.clone()),
             Self::At { anchor, path } => Ipld::Map(BTreeMap::from([("anchor".to_owned(), Ipld::Link(anchor.clone())), ("path".to_owned(), Ipld::String(path.clone()))])),
+            Self::Every(seconds) => Ipld::Map(BTreeMap::from([("every".to_owned(), Ipld::Integer((*seconds).into()))])),
         }
     }
 
     fn from_ipld(ipld: &Ipld) -> Option<Self> {
         match ipld {
             Ipld::Link(cid) => Some(Self::Cid(cid.clone())),
-            Ipld::Map(map) => match (map.get("anchor"), map.get("path")) {
-                (Some(Ipld::Link(anchor)), Some(Ipld::String(path))) => Some(Self::At { anchor: anchor.clone(), path: path.clone() }),
+            Ipld::Map(map) => match (map.get("anchor"), map.get("path"), map.get("every")) {
+                (Some(Ipld::Link(anchor)), Some(Ipld::String(path)), None) => Some(Self::At { anchor: anchor.clone(), path: path.clone() }),
+                (None, None, Some(Ipld::Integer(seconds))) => u64::try_from(*seconds).ok().filter(|&seconds| seconds > 0).map(Self::Every),
                 _ => None,
             },
             _ => None,
@@ -71,6 +91,7 @@ impl Given {
             Self::Cid(cid) if !is_anchor(cid) => return Ok(Some(cid.clone())),
             Self::Cid(anchor) => (anchor, ""),
             Self::At { anchor, path } => (anchor, path.as_str()),
+            &Self::Every(seconds) => return Ok(Some(Self::time(catalog, seconds)?)),
         };
         let Some(mut at) = catalog.anchor_value(anchor)? else {
             return Ok(None);
@@ -86,6 +107,24 @@ impl Given {
         }
         Ok(Some(at))
     }
+
+    /// When the while it's in now began, every `seconds`, put as a block.
+    fn time(catalog: &Catalog, seconds: u64) -> Result<Link> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let began = now.checked_div(seconds).unwrap_or_default().saturating_mul(seconds);
+        let block = Block::hash(Cidv1Spec::new(RAW_CODEC, MultihashFunc::Sha2_256), began.to_string().into_bytes().into());
+        catalog.put_block(&block, CidVersion::V1)?;
+        Ok(cid_of(&block))
+    }
+
+    /// The anchor it reads, if it reads one.
+    fn anchor(&self) -> Option<&Link> {
+        match self {
+            Self::Cid(cid) => Some(cid).filter(|cid| is_anchor(cid)),
+            Self::At { anchor, .. } => Some(anchor),
+            Self::Every(_) => None,
+        }
+    }
 }
 
 /// A job whose program and inputs may be anchors, and where what it makes goes.
@@ -94,6 +133,8 @@ pub struct Standing {
     pub program: Given,
     pub args: Vec<String>,
     pub inputs: BTreeMap<String, Given>,
+    /// A folder whose every file it's run on, by the name it's given it as.
+    pub each: Option<(String, Given)>,
     /// The anchor set to what it makes, once it's run well.
     pub out: Option<Link>,
 }
@@ -105,6 +146,9 @@ impl Standing {
             ("args".to_owned(), Ipld::List(self.args.iter().cloned().map(Ipld::String).collect())),
             ("in".to_owned(), Ipld::Map(self.inputs.iter().map(|(name, given)| (name.clone(), given.ipld())).collect())),
         ]);
+        if let Some((name, folder)) = &self.each {
+            map.insert("each".to_owned(), Ipld::Map(BTreeMap::from([(name.clone(), folder.ipld())])));
+        }
         if let Some(out) = &self.out {
             map.insert("out".to_owned(), Ipld::Link(out.clone()));
         }
@@ -131,12 +175,21 @@ impl Standing {
             None => None,
             Some(_) => return None,
         };
-        Some(Self { program: Given::from_ipld(map.get("wasi")?)?, args, inputs, out })
+        let each = match map.get("each") {
+            Some(Ipld::Map(each)) if each.len() == 1 => {
+                let (name, folder) = each.iter().next()?;
+                Some((name.clone(), Given::from_ipld(folder)?))
+            },
+            None => None,
+            Some(_) => return None,
+        };
+        Some(Self { program: Given::from_ipld(map.get("wasi")?)?, args, inputs, each, out })
     }
 
     pub fn cid(&self) -> Link { cid_of(&block_of(&self.ipld())) }
 
-    /// What it is now, a job, if all it stands for is something.
+    /// What it is now, a job, if all it stands for is something: run on
+    /// each file of a folder, the job each is but for the file.
     pub fn now(&self, catalog: &Catalog) -> Result<Option<Job>> {
         let Some(program) = self.program.now(catalog)? else {
             return Ok(None);
@@ -161,10 +214,12 @@ impl Standing {
 /// Add a standing job to this machine's: its CID. Its block's kept, so
 /// what it names that's fixed is too.
 pub fn add(repo: &Path, standing: &Standing) -> Result<Link> {
+    let each = standing.each.as_ref();
+    if let Some(name) = each.map(|(name, _)| name).filter(|name| standing.inputs.contains_key(*name)) {
+        return Err(Error::User(format!("{name} is given twice")));
+    }
     if let Some(out) = &standing.out {
-        let read = standing.inputs.values().chain([&standing.program]).any(|given| match given {
-            Given::Cid(cid) | Given::At { anchor: cid, .. } => cid == out,
-        });
+        let read = standing.inputs.values().chain(each.map(|(_, folder)| folder)).chain([&standing.program]).any(|given| given.anchor() == Some(out));
         if read || !is_anchor(out) {
             return Err(Error::User(format!("{out}: what a standing job makes goes to an anchor it doesn't read, or it would run for ever")));
         }
@@ -205,21 +260,29 @@ pub fn remove(repo: &Path, cid: &Link) -> Result<bool> {
 /// that far. So it's said once, not at every look.
 pub type Failed = HashMap<Vec<u8>, Option<Link>>;
 
+/// What's remembered from one look to the next, to save work alone: what
+/// went wrong, and what's been made of folders.
+#[derive(Debug, Default)]
+pub struct Looks {
+    pub failed: Failed,
+    made: each::Made,
+}
+
 /// Look once at what each standing job is now, running what hasn't been
-/// run and setting where it goes: how many were run.
-pub fn pass(repo: &Path, catalog: &Catalog, failed: &mut Failed) -> Result<usize> {
+/// run and setting where it goes: how many jobs were run.
+pub fn pass(repo: &Path, catalog: &Catalog, looks: &mut Looks) -> Result<usize> {
     let mut ran = 0usize;
     for cid in listed(repo)? {
-        match once(repo, catalog, &cid) {
+        match once(repo, catalog, &cid, &mut looks.made) {
             Ok(done) => {
-                ran = ran.saturating_add(usize::from(done));
-                failed.remove(&cid.to_bytes());
+                ran = ran.saturating_add(done);
+                looks.failed.remove(&cid.to_bytes());
             },
             Err((job, e)) => {
-                if failed.get(&cid.to_bytes()) != Some(&job) {
+                if looks.failed.get(&cid.to_bytes()) != Some(&job) {
                     eprintln!("standing job {cid}: {e}");
                 }
-                failed.insert(cid.to_bytes(), job);
+                looks.failed.insert(cid.to_bytes(), job);
             },
         }
     }
@@ -227,31 +290,52 @@ pub fn pass(repo: &Path, catalog: &Catalog, failed: &mut Failed) -> Result<usize
 }
 
 /// What a standing job is now, run if it hasn't been, and where it goes
-/// set: whether it was run; or, if it went wrong, the job it was, if it
+/// set: how many jobs were run; or, if it went wrong, the job it was, if it
 /// got that far.
-fn once(repo: &Path, catalog: &Catalog, cid: &Link) -> std::result::Result<bool, (Option<Link>, Error)> {
+fn once(repo: &Path, catalog: &Catalog, cid: &Link, made: &mut each::Made) -> std::result::Result<usize, (Option<Link>, Error)> {
     let standing = Standing::read(catalog, cid).map_err(|e| (None, e))?;
     let Some(job) = standing.now(catalog).map_err(|e| (None, e))? else {
-        return Ok(false);
+        return Ok(0);
     };
-    let id = job.cid();
-    let (ran, done): (Ran, bool) = if let Some(ran) = had(catalog, &id).map_err(|e| (Some(id.clone()), e))? {
-        (ran, false)
-    } else {
-        let (ran, _) = run(repo, &job, false).map_err(|e| (Some(id.clone()), e))?;
-        eprintln!("standing job {cid} ran {id}, which made {}", ran.out);
-        (ran, true)
-    };
-    if let (Some(out), Ended::Exit(0)) = (&standing.out, &ran.ended)
-        && catalog.anchor_value(out).map_err(|e| (Some(id.clone()), e))?.as_ref() != Some(&ran.out)
-    {
-        catalog.set_anchor(out, &ran.out).map_err(|e| (Some(id.clone()), e))?;
-        eprintln!("standing job {cid}: {out} is {} now", ran.out);
+    if let Some((name, folder)) = &standing.each {
+        let Some(folder) = folder.now(catalog).map_err(|e| (None, e))? else {
+            return Ok(0);
+        };
+        let (mirror, ran) = each::Each::new(repo, catalog, cid, &job, name, made).folder(&folder).map_err(|e| (Some(folder.clone()), e))?;
+        if let Some(out) = &standing.out {
+            put(catalog, cid, out, &mirror).map_err(|e| (Some(folder), e))?;
+        }
+        return Ok(ran);
     }
-    if done && let Ended::Exit(code) = ran.ended && code != 0 {
+    let id = job.cid();
+    let (ran, done) = ran(repo, catalog, cid, &job).map_err(|e| (Some(id.clone()), e))?;
+    if let (Some(out), Ended::Exit(0)) = (&standing.out, &ran.ended) {
+        put(catalog, cid, out, &ran.out).map_err(|e| (Some(id), e))?;
+    }
+    Ok(usize::from(done))
+}
+
+/// What a job made: had, or run now, saying so; and whether it was run.
+fn ran(repo: &Path, catalog: &Catalog, cid: &Link, job: &Job) -> Result<(Ran, bool)> {
+    let id = job.cid();
+    if let Some(ran) = had(catalog, &id)? {
+        return Ok((ran, false));
+    }
+    let (ran, _) = run(repo, job, false)?;
+    eprintln!("standing job {cid} ran {id}, which made {}", ran.out);
+    if let Ended::Exit(code) = ran.ended && code != 0 {
         eprintln!("standing job {cid}: {id} ended with {code}");
     }
-    Ok(done)
+    Ok((ran, true))
+}
+
+/// Set an anchor to what a standing job made, if it isn't that.
+fn put(catalog: &Catalog, cid: &Link, out: &Link, made: &Link) -> Result<()> {
+    if catalog.anchor_value(out)?.as_ref() != Some(made) {
+        catalog.set_anchor(out, made)?;
+        eprintln!("standing job {cid}: {out} is {made} now");
+    }
+    Ok(())
 }
 
 /// Look at what standing jobs are, now and then, on a thread of its own,
@@ -260,7 +344,7 @@ pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("standing jobs".into())
         .spawn(move || {
-            let mut failed = Failed::new();
+            let mut looks = Looks::default();
             let mut catalog = None;
             while !stop.load(Ordering::Relaxed) {
                 let started = Instant::now();
@@ -269,7 +353,7 @@ pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>) {
                         catalog = Catalog::open_repo(&repo).map_err(|e| eprintln!("standing jobs aren't looked at for now: {e}")).ok();
                     }
                     if let Some(catalog) = &catalog
-                        && let Err(e) = pass(&repo, catalog, &mut failed)
+                        && let Err(e) = pass(&repo, catalog, &mut looks)
                     {
                         eprintln!("standing jobs weren't all looked at: {e}");
                     }
