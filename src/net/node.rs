@@ -86,6 +86,10 @@ const IDLE: Duration = Duration::from_hours(1);
 /// dialled again wherever it is now.
 const PING: Duration = Duration::from_secs(10);
 
+/// How often this machine's pins are looked at, to hold what fits and
+/// fetch what's lacking.
+const PINS_EVERY: Duration = Duration::from_secs(10);
+
 /// What's tunable of a node's connections (`ping` and `idle` in
 /// `config.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +356,15 @@ impl Default for Weighing {
     }
 }
 
+/// This machine's pins, as the node tends them (see `fetch_pinned`).
+#[derive(Debug, Default)]
+struct Pins {
+    looked: Option<Instant>,
+    /// Those it's said it won't hold, by CID.
+    refused: HashSet<Vec<u8>>,
+    fetch: Option<FetchId>,
+}
+
 /// A scan for what's lost, asking a batch at a time (see
 /// `Node::scan_lost`): each a check of its own, settled as it's answered,
 /// so a member answering slowly costs only the batch it didn't answer in
@@ -429,6 +442,9 @@ pub struct Node {
     /// Fetching what writers wrote at a friend's door, as a vault's node
     /// does (see `fetch_written`).
     written_fetch: Option<FetchId>,
+    /// This machine's pins: when they were last looked at, which it's said
+    /// it refuses, and the fetch of what they lack, while it's under way.
+    pins: Pins,
     /// How far through lost claims this has looked for what's here.
     lost_cursor: i64,
     /// The trickle's audit under way, and whether more arrived than it
@@ -786,7 +802,7 @@ impl Node {
             trickle_trim: TrickleTrim::default(),
             next_trim: 0,
             weighing: Weighing::default(),
-            lost_scan: None, written_fetch: None,
+            lost_scan: None, written_fetch: None, pins: Pins::default(),
             lost_cursor: 0,
             trickling: None,
             cursors,
@@ -3031,7 +3047,27 @@ impl Node {
     pub fn tend(&mut self, repo: &std::path::Path) -> Result<()> {
         self.expire()?;
         self.fetch_written(repo)?;
+        self.fetch_pinned()?;
         self.keep_published(repo).map(drop)
+    }
+
+    /// Look at this machine's pins now and then (see `crate::pin`), saying
+    /// once each it refuses, and fetch what those it holds lack, a batch
+    /// at a time.
+    fn fetch_pinned(&mut self) -> Result<()> {
+        if self.pins.looked.is_some_and(|looked| looked.elapsed() < PINS_EVERY) || self.pins.fetch.is_some_and(|id| self.fetches.contains_key(&id)) {
+            return Ok(());
+        }
+        self.pins.looked = Some(Instant::now());
+        let looked = crate::pin::look(&self.catalog)?;
+        let refused: HashSet<Vec<u8>> = looked.refused.iter().map(|(pin, _, _)| pin.to_bytes()).collect();
+        for (pin, size, taken) in looked.refused.iter().filter(|(pin, _, _)| !self.pins.refused.contains(&pin.to_bytes())) {
+            let capacity = looked.capacity.unwrap_or_default();
+            eprintln!("pin {pin} isn't held here: it takes about {size} bytes, and pins before it {taken} of this machine's {capacity}");
+        }
+        self.pins.refused = refused;
+        self.pins.fetch = if looked.lacking.is_empty() { None } else { Some(self.fetch_blocks(looked.lacking)?) };
+        Ok(())
     }
 
     /// As a vault's node, on the owner's machine, fetch what writers wrote

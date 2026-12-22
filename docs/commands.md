@@ -30,6 +30,7 @@ hk job add <program> [--in <name>=<path|cid>]... [--every <while>] [--each <name
 hk job ls | rm <cid>               # this machine's standing jobs, or stop one
 hk find <word>...                  # what's in the soup, by names, notes, tags and text
 hk keep add|rm <cid>...            # keep blocks and what they link to, or stop
+hk keep add --on <machine> <cid>...  # pin: that machine holds a copy, within its capacity
 hk anchor new                      # an empty identity to hang claims on
 hk anchor set <anchor> <cid>       # say what an anchor is now
 hk anchor rm <anchor>              # let go of it: tomb its sets, and what only it holds goes
@@ -43,7 +44,7 @@ hk derive seen [<path>] [--sign|--forget]   # what they were seen to make, to sa
 hk shell <machine> [command]       # a shell on a machine (or a shell's anchor or soup path), as you there
 hk tunnel <machine> <port> [--here <port>]  # a port of a machine's own, reached from 127.0.0.1 here
 hk anchor root                     # this account's root anchor, the top of hk mount
-hk keep ls                         # what's kept
+hk keep ls                         # what's kept, and what's pinned where
 hk tag rm <name> <cid>...          # untag blocks, with tombs
 hk dag get [--as unixfs] <cid> [path]   # what a block says, or what's at a path from it, as dag-json
 hk dag export <cid> -o <file.car>  # a DAG as a CARv1, like `ipfs dag export`

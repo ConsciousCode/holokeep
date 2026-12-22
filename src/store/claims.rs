@@ -575,6 +575,20 @@ const SCHEMA: &str =
              claim INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE,
              copies INTEGER NOT NULL
          );
+         -- The devices a keep's pinned on, by key: each holds a copy of
+         -- what it keeps, within its capacity.
+         CREATE TABLE IF NOT EXISTS keep_on (
+             claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
+             device INTEGER NOT NULL REFERENCES multihashes (id),
+             prefix BLOB NOT NULL,
+             PRIMARY KEY (claim, device)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS keep_on_device ON keep_on (device);
+         -- This machine's pins it won't hold, as its capacity hasn't room
+         -- for them beside those that came before.
+         CREATE TABLE IF NOT EXISTS pin_refused (
+             claim INTEGER PRIMARY KEY REFERENCES claims (id) ON DELETE CASCADE
+         );
          -- A grant, as its canonical bytes: they're read only to work out
          -- who holds what in a mesh, all at once.
          -- A user's root events, whole: their first, a user claim, and
@@ -711,6 +725,16 @@ pub struct Signed {
     pub at: u64,
     /// How many claims it signs: none, once it's collected.
     pub claims: usize,
+}
+
+/// A keep pinning something, as `ClaimStore::pins` finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub targets: Vec<Link>,
+    /// The devices it's pinned on, by key.
+    pub on: Vec<Link>,
+    /// Whether this machine refuses it, for want of room.
+    pub refused: bool,
 }
 
 /// Admits canonical claims, keeping them as rows.
@@ -1622,6 +1646,57 @@ impl ClaimStore {
         Ok(n.and_then(|n| u64::try_from(n).ok()).unwrap_or_default())
     }
 
+    /// The keeps that count pinning something on a device, by its key,
+    /// in the order they came here: each one's row, CID and targets.
+    pub fn pins_on(&self, device: &Link) -> Result<Vec<(Id, Link, Vec<Link>)>> {
+        let (_, multihash) = split(device)?;
+        let ids: Vec<Id> = self.db.conn()
+            .prepare_cached(&format!(
+                "SELECT c.id FROM keep_on o JOIN claims c ON c.id = o.claim
+                 WHERE o.device = (SELECT id FROM multihashes WHERE multihash = ?1) AND c.kind = 'keep' AND {LIVE} ORDER BY c.id"
+            ))?
+            .query_map([multihash.to_bytes()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids.into_iter().map(|id| {
+            let claim = self.claim(id, "keep")?;
+            Ok((id, claim.cid(), claim.target().to_vec()))
+        }).collect()
+    }
+
+    /// Every keep that counts pinning something anywhere.
+    pub fn pins(&self) -> Result<Vec<Pin>> {
+        let rows: Vec<(Id, bool)> = self.db.conn()
+            .prepare_cached(&format!(
+                "SELECT c.id, c.id IN (SELECT claim FROM pin_refused) FROM claims c
+                 WHERE c.kind = 'keep' AND c.id IN (SELECT claim FROM keep_on) AND {LIVE} ORDER BY c.id"
+            ))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter().map(|(id, refused)| Ok(Pin { targets: self.targets(id)?, on: self.keep_on(id)?, refused })).collect()
+    }
+
+    /// Say which of this machine's pins it won't hold, by their rows: none
+    /// but these.
+    pub fn refuse_pins(&self, ids: &[Id]) -> Result<()> {
+        let conn = self.db.conn();
+        let had: Vec<Id> = conn.prepare_cached("SELECT claim FROM pin_refused ORDER BY claim")?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        if had == ids {
+            return Ok(());
+        }
+        conn.execute("DELETE FROM pin_refused", [])?;
+        for id in ids {
+            conn.prepare_cached("INSERT OR IGNORE INTO pin_refused (claim) VALUES (?1)")?.execute([id])?;
+        }
+        Ok(())
+    }
+
+    fn keep_on(&self, id: Id) -> Result<Vec<Link>> {
+        let mut stmt = self.db.conn().prepare_cached(
+            "SELECT o.prefix, m.multihash FROM keep_on o JOIN multihashes m ON m.id = o.device WHERE o.claim = ?1",
+        )?;
+        links(stmt.query_map([id], pair)?)
+    }
+
     fn keep_copies(&self, id: Id) -> Result<Option<u64>> {
         let copies: Option<i64> = self.db.conn()
             .prepare_cached("SELECT copies FROM keep_copies WHERE claim = ?1")?
@@ -1640,7 +1715,7 @@ impl ClaimStore {
         match kind {
             "group" => self.group(id).map(Claim::Group),
             "keep" => Keep::new(self.targets(id)?)
-                .map(|keep| Claim::Keep(keep.again(self.keep_n(id).unwrap_or_default()).with_copies(self.keep_copies(id).unwrap_or_default())))
+                .map(|keep| Claim::Keep(keep.again(self.keep_n(id).unwrap_or_default()).with_copies(self.keep_copies(id).unwrap_or_default()).on(self.keep_on(id).unwrap_or_default())))
                 .ok_or_else(|| Error::Invalid { store: NAME, reason: "a keep with no targets".into() }),
             "set" => self.set(id).map(Claim::Set),
             "tomb" => self.tomb(id).map(Claim::Tomb),
@@ -2330,17 +2405,27 @@ impl ClaimStore {
             let (prefix, multihash) = split(target)?;
             stmt.execute(params![row, self.db.intern(multihash.as_ref())?, prefix])?;
         }
-        if let Claim::Keep(keep) = claim
-            && keep.n() > 0
-        {
+        if let Claim::Keep(keep) = claim {
+            self.insert_keep(row, keep)?;
+        }
+        Ok(())
+    }
+
+    /// What a keep says besides its targets, in its row's tables.
+    fn insert_keep(&self, row: Id, keep: &Keep) -> Result<()> {
+        let conn = self.db.conn();
+        if keep.n() > 0 {
             conn.prepare_cached("INSERT INTO keep_n (claim, n) VALUES (?1, ?2)")?
                 .execute(params![row, i64::try_from(keep.n()).unwrap_or(i64::MAX)])?;
         }
-        if let Claim::Keep(keep) = claim
-            && let Some(copies) = keep.copies()
-        {
+        if let Some(copies) = keep.copies() {
             conn.prepare_cached("INSERT INTO keep_copies (claim, copies) VALUES (?1, ?2)")?
                 .execute(params![row, i64::try_from(copies).unwrap_or(i64::MAX)])?;
+        }
+        for device in keep.pinned_on() {
+            let (prefix, multihash) = split(device)?;
+            conn.prepare_cached("INSERT OR IGNORE INTO keep_on (claim, device, prefix) VALUES (?1, ?2, ?3)")?
+                .execute(params![row, self.db.intern(multihash.as_ref())?, prefix])?;
         }
         Ok(())
     }

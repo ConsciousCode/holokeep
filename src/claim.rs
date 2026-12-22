@@ -76,6 +76,10 @@ pub struct Keep {
     /// this keep is the nearest of along a path: left out for whatever the
     /// mesh runs with.
     copies: Option<u64>,
+    /// The devices, by key, that hold a copy of what's kept whatever space
+    /// costs them, as long as it's within their capacity: a pin. Sorted by
+    /// CID bytes and distinct; left out when none.
+    on: Vec<Link>,
 }
 
 /// "The targets, anchors, are `value` as of `at`", in seconds since the
@@ -388,7 +392,7 @@ impl Keep {
     /// A keep of the targets, if there are any.
     pub fn new(target: impl IntoIterator<Item = Link>) -> Option<Self> {
         let target = set(target);
-        (!target.is_empty()).then_some(Self { target, n: 0, copies: None })
+        (!target.is_empty()).then_some(Self { target, n: 0, copies: None, on: Vec::new() })
     }
 
     /// The same keep, but the `n`th time.
@@ -409,6 +413,48 @@ impl Keep {
     }
 
     pub const fn copies(&self) -> Option<u64> { self.copies }
+
+    /// The same keep, pinned on these devices, by key.
+    #[must_use]
+    pub fn on(mut self, devices: impl IntoIterator<Item = Link>) -> Self {
+        self.on = set(devices);
+        self
+    }
+
+    /// The devices it's pinned on.
+    pub fn pinned_on(&self) -> &[Link] { &self.on }
+
+    /// What it says besides its targets, as `Claim::encode` puts it.
+    fn fields(&self) -> BTreeMap<String, Ipld> {
+        let mut map = BTreeMap::new();
+        if self.n > 0 {
+            map.insert("n".to_owned(), Ipld::Integer(self.n.into()));
+        }
+        if let Some(copies) = self.copies {
+            map.insert("copies".to_owned(), Ipld::Integer(copies.into()));
+        }
+        if !self.on.is_empty() {
+            map.insert("on".to_owned(), links(&self.on));
+        }
+        map
+    }
+
+    /// A keep of these targets, by what else a claim's map says, taken out
+    /// of it.
+    fn parse(target: Vec<Link>, map: &mut BTreeMap<String, Ipld>) -> Option<Self> {
+        let n = parse_n(map)?;
+        let copies = match map.remove("copies") {
+            Some(Ipld::Integer(copies)) => Some(u64::try_from(copies).ok().filter(|&copies| copies > 0)?),
+            Some(_) => return None,
+            None => None,
+        };
+        let on = match map.remove("on") {
+            Some(Ipld::List(on)) if !on.is_empty() => link_list(on)?,
+            Some(_) => return None,
+            None => Vec::new(),
+        };
+        Some(Self::new(target)?.again(n).with_copies(copies).on(on))
+    }
 
     pub fn target(&self) -> &[Link] { &self.target }
 }
@@ -1041,16 +1087,7 @@ impl Claim {
                 }
                 ("group", map)
             },
-            Self::Keep(keep) => {
-                let mut map = BTreeMap::new();
-                if keep.n > 0 {
-                    map.insert("n".to_owned(), Ipld::Integer(keep.n.into()));
-                }
-                if let Some(copies) = keep.copies {
-                    map.insert("copies".to_owned(), Ipld::Integer(copies.into()));
-                }
-                ("keep", map)
-            },
+            Self::Keep(keep) => ("keep", keep.fields()),
             Self::Set(set) => {
                 let mut map = BTreeMap::from([
                     ("value".to_owned(), Ipld::Link(set.value.clone())),
@@ -1140,7 +1177,8 @@ impl Claim {
     /// Whether the claim is dissolved: one target, and small enough to be
     /// its own CID.
     pub fn dissolves(&self) -> bool {
-        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_) | Self::User(_) | Self::Rotate(_)) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
+        // A pin's devices aren't looked for among dissolved claims
+        !matches!(self, Self::Sign(_) | Self::Grant(_) | Self::Serve(_) | Self::User(_) | Self::Rotate(_)) && !matches!(self, Self::Keep(keep) if !keep.on.is_empty()) && self.target().len() == 1 && self.encode().len() <= IDENTITY_MAX
     }
 
     /// The claim as a dag-cbor block: an identity block if it dissolves,
@@ -1180,15 +1218,7 @@ impl Claim {
                 };
                 Self::Group(Group::new(target.clone(), into)?.again(parse_n(&mut map)?))
             },
-            "keep" => {
-                let n = parse_n(&mut map)?;
-                let copies = match map.remove("copies") {
-                    Some(Ipld::Integer(copies)) => Some(u64::try_from(copies).ok().filter(|&copies| copies > 0)?),
-                    Some(_) => return None,
-                    None => None,
-                };
-                Self::Keep(Keep::new(target.clone())?.again(n).with_copies(copies))
-            },
+            "keep" => Self::Keep(Keep::parse(target.clone(), &mut map)?),
             "set" => {
                 let (Ipld::Link(value), Ipld::Integer(at)) = (map.remove("value")?, map.remove("at")?) else {
                     return None;
@@ -1790,6 +1820,18 @@ mod tests {
         let Claim::Set(set) = Claim::parse(wrote.block().data()).expect("parses") else { panic!("a set") };
         assert_eq!(set.written(), [b"a".to_vec(), b"b/page".to_vec()], "sorted and distinct");
         assert_eq!(dissolved(&wrote.cid()).or_else(|| Claim::parse(wrote.block().data())), Some(wrote));
+    }
+
+    #[test]
+    fn a_pin_is_a_keep_naming_devices_and_never_dissolves() {
+        let plain = Claim::Keep(Keep::new([cid(b"a")]).expect("keep"));
+        let device = crate::keys::Key::generate().expect("key").id();
+        let pin = Claim::Keep(Keep::new([cid(b"a")]).expect("keep").on([device.clone(), device.clone()]));
+        assert_ne!(pin.cid(), plain.cid());
+        assert!(plain.dissolves() && !pin.dissolves(), "a dissolved claim's looked for without its devices");
+        let Some(Claim::Keep(parsed)) = Claim::parse(pin.block().data()) else { panic!("a keep") };
+        assert_eq!(parsed.pinned_on(), [device], "sorted and distinct");
+        assert_eq!(Claim::Keep(Keep::new([cid(b"a")]).expect("keep").on([])).cid(), plain.cid(), "left out when none");
     }
 
     #[test]

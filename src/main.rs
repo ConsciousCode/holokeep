@@ -906,6 +906,14 @@ enum KeepCommand {
         /// for what's easily made again, more for what matters most
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         copies: Option<u64>,
+        /// Pin it on a machine, by its name in the soup's machines/: that
+        /// machine holds a copy, fetching it, whatever space costs there,
+        /// as long as it fits within its capacity beside what was pinned on
+        /// it before. Pinned on this machine, one that wouldn't fit is
+        /// refused now; on another, it's refused there, as `hk keep ls` and
+        /// its log say
+        #[arg(long, value_name = "MACHINE")]
+        on: Vec<String>,
     },
     /// Stop keeping blocks, printing the tombs which retract their keeps
     Rm {
@@ -1889,8 +1897,9 @@ fn tag_here_or_there(repo: Option<PathBuf>, command: TagCommand) -> anyhow::Resu
 fn keep_here_or_there(repo: Option<PathBuf>, command: KeepCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo)?;
     if foreign(&dir) {
-        if let KeepCommand::Add { copies, .. } = &command {
+        if let KeepCommand::Add { copies, on, .. } = &command {
             anyhow::ensure!(copies.is_none(), "this repo is another user's: how many copies to keep is its owner's to say");
+            anyhow::ensure!(on.is_empty(), "this repo is another user's: where to pin what it keeps is its owner's to say");
         }
         let fetching = matches!(command, KeepCommand::Add { .. });
         let words = keep_words(command, &|named, anchors| named_blocks(named, Some(&dir), anchors))?;
@@ -2113,7 +2122,7 @@ fn tag_words(command: TagCommand, resolve: Resolve) -> anyhow::Result<Vec<String
 fn keep_words(command: KeepCommand, resolve: Resolve) -> anyhow::Result<Vec<String>> {
     let cids = |cids: Vec<Named>| -> anyhow::Result<Vec<String>> { Ok(resolve(cids, false)?.into_iter().map(|cid| cid.to_string()).collect()) };
     Ok(match command {
-        KeepCommand::Add { cids: list, copies } => ["keep", "add"]
+        KeepCommand::Add { cids: list, copies, on: _ } => ["keep", "add"]
             .into_iter()
             .map(str::to_owned)
             .chain(copies.map(|copies| format!("--copies={copies}")))
@@ -6681,12 +6690,23 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
 fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
-        KeepCommand::Add { cids, copies } => {
+        KeepCommand::Add { cids, copies, on } => {
             let cids = names_in(cids, &repo, false)?;
+            let on = on.iter().map(|name| holokeep::machine::named(&repo, name)?.with_context(|| format!("no machine {name:?}: it's one in the soup's machines/"))).collect::<anyhow::Result<Vec<_>>>()?;
             hold_all(dir, &repo, &cids)?;
+            let me = repo.signer().map(holokeep::keys::Key::id);
+            let looked = if on.iter().any(|device| Some(device) == me.as_ref()) { Some(holokeep::pin::look(&repo)?) } else { None };
             repo.batch(|repo| {
                 for cid in &cids {
-                    writeln!(out, "{}", repo.keep_as(cid, copies)?)?;
+                    let keep = repo.keep_on(cid, copies, &on)?;
+                    // What won't fit here is refused before it's signed
+                    if let Some(looked) = &looked
+                        && let Some(capacity) = looked.capacity
+                    {
+                        let size = holokeep::pin::size(repo, std::slice::from_ref(cid))?;
+                        anyhow::ensure!(looked.taken.saturating_add(size) <= capacity, "{cid} isn't pinned: it takes about {size} bytes, and what's pinned on this machine already {} of its {capacity}", looked.taken);
+                    }
+                    writeln!(out, "{keep}")?;
                 }
                 anyhow::Ok(())
             })?;
@@ -6703,8 +6723,18 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
             })?;
         },
         KeepCommand::Ls => {
-            for cid in repo.claims().context("this repo keeps no claims")?.keeps()? {
+            let claims = repo.claims().context("this repo keeps no claims")?;
+            for cid in claims.keeps()? {
                 writeln!(out, "{}", brief(&cid))?;
+            }
+            let machines = holokeep::machine::known(&repo)?;
+            let named = |device: &Link| machines.iter().find(|(_, key)| key == device).map_or_else(|| holokeep::keys::peer_id(device), |(name, _)| name.clone());
+            for pin in claims.pins()? {
+                let on: Vec<String> = pin.on.iter().map(named).collect();
+                let refused = if pin.refused { ", refused here: no room" } else { "" };
+                for target in pin.targets {
+                    writeln!(out, "{}\tpinned on {}{refused}", brief(&target), on.join(", "))?;
+                }
             }
         },
     }

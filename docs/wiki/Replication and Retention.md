@@ -314,6 +314,38 @@ So a laptop doesn't have to fill its disk for the mesh's sake. With
 makes worthwhile, keeping what's used most. With `capacity = 0`, a node holds
 only what no other member can take.
 
+### Pins
+
+A *pin* says which machine holds a copy, whatever space costs it there (since
+0.19.0): `hk keep add --on bubby <path>` keeps the path, as any keep does, and
+names the machine, by its name in the soup's `machines/` (or its peer ID). The keep
+says the machine's device key, so a machine renamed holds what it held.
+
+- The machine named fetches everything the pin keeps that it hasn't got, a batch
+  of 512 blocks at a time, looking every 10 seconds, and never trims a copy of
+  it. What a pin keeps is everything a keep would: an anchor's whole history, and
+  anchors inside it.
+- Elsewhere, copies settle by the balance as before, the pinned copy counted
+  among them. So a pin says "at least here", never "only here", and with
+  `--copies 1` the pinned copy may be the only one.
+- A machine holds its pins in the order they came to it, while they fit within
+  its capacity, every volume's together. One that won't fit beside those before
+  it is refused: it holds nothing there, its copies are trimmed as anything else,
+  its log says so once, and `hk keep ls` says `refused here`. So the pins a
+  machine already holds come first, even as what they keep grows. Pinning on this
+  machine, `hk keep add --on` refuses before signing anything; a pin on another
+  machine is refused there.
+- A pin's size is what's here of what it keeps, plus what isn't as directories'
+  links to it say, with everything below it; a block nothing says the size of is
+  guessed by what's here of the pin, or at 256 KiB while nothing is. So a pin of
+  what's all elsewhere may be refused until enough of it is known to say it fits.
+  Two pins keeping the same blocks each count them.
+- With no capacity stated, nothing's refused. Only the account a node runs as
+  holds its pins; other accounts it serves don't yet.
+
+Tomb the keep (`hk keep rm`) to unpin. Builds before 0.19.0 don't read a keep with
+`on` at all, so on those machines what only a pin keeps isn't kept.
+
 ## Handing off
 
 Before a trim drops a copy, a member to which the copy is worth more can take it

@@ -91,6 +91,8 @@ h serve add --persist "$anchor" fixture >/dev/null
 # This device named, and another of the user's, by its peer ID
 h node name fixture-device >/dev/null
 named=$(h node name --peer "$(peer third)" fixture-third)
+# Pinned on this device, by its name
+pinned=$(h keep add --on fixture-device "$hello")
 # The user's named by a first event, which the first invite made, the
 # root committed to the key to succeed it under a recovery code; then the
 # root rotated to that key, committing to another
@@ -119,6 +121,7 @@ public $tree
 published $published
 shared $shared
 named $named
+pinned $pinned
 EXPECT
 echo "made $out"
 du -sh "$out"

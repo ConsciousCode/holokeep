@@ -54,6 +54,9 @@
 //! it kept it, so there are as many copies as before: blocks move to
 //! emptier members whole, and a last copy moves rather than going.
 //!
+//! A copy of what's pinned on this machine, by a pin it holds, is never a
+//! candidate: it's held whatever space costs (see `pin`).
+//!
 //! What's let go of is told to every member, which forget their sightings
 //! of it, and audit it soon if they hold it: while who's connected doesn't
 //! change, a node's sightings of the others needn't expire, since anything
@@ -373,6 +376,7 @@ impl Trim {
     pub fn start(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], scales: Scales, public: f64, hand_off: bool, keys: impl IntoIterator<Item = Multihash>) -> Result<(Self, Vec<Intent>)> {
         let own = catalog.own_labels()?;
         let droppable = catalog.droppable_volumes()?;
+        let me = catalog.signer().map(crate::keys::Key::id);
         // What can't be handed off or spared may still move here
         let moving = catalog.filesystems()?.len() > 1;
         let mut trim = Self {
@@ -390,6 +394,10 @@ impl Trim {
             // Spare to this mesh is only spare here if no other account has
             // it
             if trim.candidates.contains_key(&bytes) || catalog.visible_to_others(key.as_ref())? {
+                continue;
+            }
+            // What's pinned here is held whatever space costs (see `pin`)
+            if let Some(me) = &me && catalog.pinned_on(key.as_ref(), me)? {
                 continue;
             }
             if !catalog.can_drop(key.as_ref(), &droppable)? {
@@ -722,6 +730,36 @@ mod tests {
         drop(catalog);
         let catalog = Catalog::open_repo(scratch.path()).expect("reopen");
         assert!(!catalog.has(large.cid().multihash()).expect("has"));
+    }
+
+    #[test]
+    fn a_copy_pinned_here_is_never_let_go_of_while_its_pin_is_held() {
+        use crate::block::Block;
+        use crate::cid::{AnyCid, CidRef as _, CidVersion, Cidv1Spec};
+        let scratch = crate::testutil::Scratch::new("trim-pinned");
+        let mut catalog = Catalog::open_repo(scratch.path()).expect("open");
+        // Large enough for the shards, so it's a copy that can go
+        let leaf = Block::hash(Cidv1Spec::default(), vec![7u8; 128 << 10].into());
+        catalog.put_block(&leaf, CidVersion::V1).expect("put");
+        let cid = AnyCid::V1(leaf.cid().clone());
+        catalog.keep(&cid).expect("keep");
+        let sightings = Sightings::open(catalog.db().clone()).expect("sightings");
+        let considered = |catalog: &Catalog| {
+            let scales = Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 };
+            Trim::start(catalog, &sightings, &[], scales, 0.0, true, [Multihash::decode(&leaf.cid().multihash().to_bytes()).expect("key")]).expect("start").0.report().considered
+        };
+        // Nearly full, space costs more than the copy's worth
+        let full = |catalog: &mut Catalog, bytes| catalog.load_volumes(&crate::store::Capacities { own: Some(crate::config::Capacity::Bytes(bytes)), volumes: BTreeMap::new() });
+        full(&mut catalog, 135_000);
+        assert_eq!(considered(&catalog), 1);
+        let me = catalog.signer().map(crate::keys::Key::id).expect("a key");
+        catalog.keep_on(&cid, None, &[me]).expect("pin");
+        assert_eq!(crate::pin::look(&catalog).expect("look").held, 1);
+        assert_eq!(considered(&catalog), 0, "pinned here");
+        // A pin refused, for want of room, holds nothing
+        full(&mut catalog, 100_000);
+        assert_eq!(crate::pin::look(&catalog).expect("look").held, 0);
+        assert_eq!(considered(&catalog), 1);
     }
 
     #[test]

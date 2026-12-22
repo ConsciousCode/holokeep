@@ -123,6 +123,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   can run them; a job's compiled before it's run, being long enough to pay for it. A
   model, when jobs ask one, is to be a call of `hk`'s, treated as pure,
   not a network. [The user's reasons](../agents/memory/decisions/jobs-wasm-first-llm-as-host.md).
+- **A pin is a keep that names machines**, rather than a kind of its own: the machine
+  holds a copy whatever space costs, so it's never weighed by the balance there, while
+  every other copy still is. A machine's capacity is its own to keep, so it, not the
+  machine pinning, decides what fits, oldest pins first, and refuses the rest.
+  [The user's say](../agents/memory/decisions/pins-are-keeps-on-machines.md).
 - **A standing job is looked at, not told**: what it reads now makes a job, run unless it
   has been, so a change from the mount, another machine or `hk anchor set` is all had
   alike, with nothing to keep in step. It's a machine's own, so no two race to set its

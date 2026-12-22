@@ -3972,6 +3972,19 @@ fn fixture_says(repo: &Catalog, name: &str, expect: &std::collections::HashMap<S
 
 /// Every repo an earlier build made (`scripts/make-repo-fixture.sh`)
 /// still opens, upgraded in place, with all it had.
+/// A fixture's anchor made public, if it has one, is public, and its pin
+/// pins what it says on its device.
+fn published_and_pinned(repo: &Catalog, expect: &std::collections::HashMap<String, crate::model::Link>, name: &str) {
+    if let (Some(published), Some(shared)) = (expect.get("published"), expect.get("shared")) {
+        assert!(repo.public_roots().expect("roots").contains(&(crate::claim::Public::ANNOUNCE.to_owned(), published.clone())), "{name}");
+        assert!(repo.is_public(shared).expect("public"), "{name}: what the anchor is");
+    }
+    if let Some(pinned) = expect.get("pinned") {
+        let pins = repo.claims().expect("claims").pins().expect("pins");
+        assert!(pins.iter().any(|pin| pin.targets == std::slice::from_ref(&expect["hello"]) && pin.on.len() == 1), "{name}: {pinned} pins what it says on its device");
+    }
+}
+
 #[test]
 fn repos_earlier_builds_made_still_open() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repos");
@@ -4052,10 +4065,7 @@ fn repos_earlier_builds_made_still_open() {
             assert!(repo.public_roots().expect("roots").contains(&(crate::claim::Public::SERVE.to_owned(), public.clone())), "{name}");
             assert!(repo.is_public(&expect["hello"]).expect("public"), "{name}: what it links to");
         }
-        if let (Some(published), Some(shared)) = (expect.get("published"), expect.get("shared")) {
-            assert!(repo.public_roots().expect("roots").contains(&(crate::claim::Public::ANNOUNCE.to_owned(), published.clone())), "{name}");
-            assert!(repo.is_public(shared).expect("public"), "{name}: what the anchor is");
-        }
+        published_and_pinned(&repo, &expect, &name);
         if let Some(named) = expect.get("named") {
             let block = repo.get_block(named).expect("get").unwrap_or_else(|| panic!("{name}: the name"));
             let Some(crate::claim::Claim::Name(claim)) = crate::claim::Claim::parse(block.data()) else { panic!("{name}: a name claim") };

@@ -44,6 +44,7 @@ pub mod mount;
 pub mod mounts;
 pub mod private;
 pub mod machine;
+pub mod pin;
 pub mod model;
 pub mod ninep;
 pub mod runas;

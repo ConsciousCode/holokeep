@@ -1088,6 +1088,29 @@ scenario_client() {
 
 # Each device names itself by its hostname, and any may name another,
 # which every member then shows it by
+# What one keeps once, pinned on two by its name, two fetches and holds,
+# though space there costs more than a spare copy is worth: two's restarted
+# with room for little more than the pin, a megabyte of its own in it
+scenario_pinned() {
+    local args cid leaves
+    args=$(node_args two)
+    node_down two
+    node_up two ${args/--capacity 100G/} --capacity 4M
+    sh_on two 'head -c 1000000 /dev/urandom > /tmp/own && hk add -q /tmp/own >/dev/null'
+    sh_on one 'head -c 2000000 /dev/urandom > /tmp/pinned'
+    cid=$(sh_on one 'hk add -q --copies 1 /tmp/pinned | tail -1')
+    leaves=$(sh_on one "hk dag get $cid Links" | grep -o '"/":"bafk[a-z2-7]*' | grep -o 'bafk.*' | tr '\n' ' ')
+    [ "$(wc -w <<<"$leaves")" = 2 ] || fail "it isn't two leaves: $leaves"
+    # Unpinned, two takes no copy
+    sleep 15
+    ! sh_on two "for l in $leaves; do hk block get \$l >/dev/null 2>&1 && exit 0; done; exit 1" || fail "two took a copy unpinned, so the pin's shown nothing"
+    on one hk keep add --copies 1 --on two "$cid" >/dev/null || fail "one couldn't pin it on two"
+    sh_on one "hk keep ls" | grep -q "	pinned on two$" || fail "one doesn't list the pin"
+    wait_for "two to hold what's pinned on it" sh_on two "for l in $cid $leaves; do hk block get \$l >/dev/null 2>&1 || exit 1; done"
+    node_down two
+    node_up two $args
+}
+
 scenario_names() {
     local one_peer two_peer
     one_peer=$(on one hk node id)
@@ -1554,7 +1577,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

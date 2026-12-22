@@ -55,7 +55,7 @@ pub mod uses;
 mod volume;
 pub mod words;
 
-pub use claims::{Account, ClaimStore, Signed};
+pub use claims::{Account, ClaimStore, Pin, Signed};
 pub use delta::DeltaStore;
 pub use ipld::IpldStore;
 pub use offset::{ExternalFile, OffsetStore};
@@ -263,7 +263,28 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 28;
+pub const SCHEMA: i64 = 29;
+
+/// What a holder reaches, and so on down, in bytes and blocks (see
+/// `Catalog::reach_size`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReachSize {
+    /// The bytes of what's here.
+    pub here: u64,
+    /// The bytes of what isn't, and what's below it, as links say.
+    pub linked: u64,
+    /// How many blocks are here.
+    pub blocks: u64,
+    /// How many aren't, that no link says the size of.
+    pub unknown: u64,
+}
+
+/// The holders below one, `?1` by its multihash, itself among them, as
+/// `down (h)`.
+const DOWN: &str = "RECURSIVE down (h) AS (
+     SELECT id FROM multihashes WHERE multihash = ?1
+     UNION SELECT e.child FROM kept_edges e JOIN down ON e.holder = down.h
+ )";
 
 /// How long a write waits for another writer, by default, before failing
 /// as busy.
@@ -3711,8 +3732,15 @@ impl Catalog {
     /// lose what this is the nearest keep of, if it says. Returns the
     /// keep's CID.
     pub fn keep_as(&self, target: &Link, copies: Option<u64>) -> Result<Link> {
+        self.keep_on(target, copies, &[])
+    }
+
+    /// Keep a block and what it links to, as `keep_as` does, pinned on
+    /// these devices, by key: each holds a copy, within its capacity.
+    /// Returns the keep's CID.
+    pub fn keep_on(&self, target: &Link, copies: Option<u64>, on: &[Link]) -> Result<Link> {
         let claims = self.claims.as_ref().ok_or(Error::NoClaims)?;
-        let keep = crate::claim::Keep::new([target.clone()]).ok_or(Error::NoClaims)?.with_copies(copies);
+        let keep = crate::claim::Keep::new([target.clone()]).ok_or(Error::NoClaims)?.with_copies(copies).on(on.iter().cloned());
         // A tomb is forever, so keeping again once a keep's been tombed takes
         // the next time that hasn't been
         let mut n = 0u64;
@@ -3739,6 +3767,82 @@ impl Catalog {
     /// block: whether its mesh keeps it, as far as this node can say.
     pub fn kept_for_acting(&self, key: Key<'_>) -> Result<bool> {
         self.kept_under_by(key, claims::LIVE)
+    }
+
+    /// Whether a block's pinned on a device, by its key, by a pin it
+    /// holds: in the reach of what a keep that counts pins there, or of a
+    /// holder that reaches, and so on up, anchors and all. Nothing's
+    /// walked while no keep's pinned anywhere.
+    pub fn pinned_on(&self, key: Key<'_>, device: &Link) -> Result<bool> {
+        if self.claims.is_none() || !self.db.conn().prepare_cached("SELECT 1 FROM keep_on LIMIT 1")?.exists([])? {
+            return Ok(false);
+        }
+        let live = claims::LIVE;
+        Ok(self.db.conn()
+            .prepare_cached(&format!(
+                "WITH RECURSIVE up (h) AS (
+                     SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
+                     UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h
+                 )
+                 SELECT 1 FROM up JOIN claim_targets t ON t.target = up.h JOIN claims c ON c.id = t.claim JOIN keep_on o ON o.claim = c.id
+                 WHERE o.device = (SELECT id FROM multihashes WHERE multihash = ?2) AND c.kind = 'keep'
+                     AND c.id NOT IN (SELECT claim FROM pin_refused) AND {live}"
+            ))?
+            .exists(params![key.to_bytes(), device.multihash().to_bytes()])?)
+    }
+
+    /// What a holder reaches, and the holders it reaches, and so on down,
+    /// in bytes: what's here; what isn't, as directories' links to it say
+    /// it is, with what's below it; and how many blocks are here, and how
+    /// many aren't that no link says the size of.
+    pub fn reach_size(&self, holder: &Link) -> Result<ReachSize> {
+        let (here, linked, blocks, unknown): (Option<i64>, Option<i64>, i64, i64) = self.db.conn()
+            .prepare_cached(&format!(
+                "WITH {DOWN}, reached (block, here) AS (
+                     SELECT DISTINCT r.block, r.block IN (SELECT block FROM blocks) FROM down JOIN kept_reach r ON r.holder = down.h
+                 ),
+                 sized (here, size) AS (
+                     SELECT here, CASE WHEN here THEN (SELECT max(size) FROM holdings h WHERE h.block = reached.block)
+                         ELSE (SELECT max(tsize) FROM unixfs_links l WHERE l.target = reached.block) END
+                     FROM reached
+                 )
+                 SELECT (SELECT sum(size) FROM sized WHERE here), (SELECT sum(size) FROM sized WHERE NOT here),
+                     (SELECT count(*) FROM sized WHERE here), (SELECT count(*) FROM sized WHERE NOT here AND size IS NULL)"
+            ))?
+            .query_row([holder.multihash().to_bytes()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        let count = |n: i64| u64::try_from(n).unwrap_or_default();
+        Ok(ReachSize { here: here.map_or(0, count), linked: linked.map_or(0, count), blocks: count(blocks), unknown: count(unknown) })
+    }
+
+    /// Of what these holders reach, and the holders they reach, and so on
+    /// down, so many at most of the blocks that aren't here, by the CIDs
+    /// directories link to them by, or claims name them by. One neither
+    /// names isn't found.
+    pub fn reach_lacking(&self, holders: &[Link], most: usize) -> Result<Vec<Link>> {
+        let mut lacking = Vec::new();
+        let mut stmt = self.db.conn().prepare_cached(&format!(
+            "WITH {DOWN}
+             SELECT prefix, multihash FROM (
+                 SELECT coalesce((SELECT prefix FROM unixfs_links l WHERE l.target = x.block LIMIT 1), (SELECT prefix FROM claim_targets t WHERE t.target = x.block LIMIT 1)) AS prefix, m.multihash
+                 FROM (SELECT DISTINCT r.block FROM down JOIN kept_reach r ON r.holder = down.h WHERE r.block NOT IN (SELECT block FROM blocks)) x
+                 JOIN multihashes m ON m.id = x.block
+             ) WHERE prefix IS NOT NULL
+             LIMIT ?2"
+        ))?;
+        for holder in holders {
+            let left = most.saturating_sub(lacking.len());
+            if left == 0 {
+                break;
+            }
+            let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt.query_map(params![holder.multihash().to_bytes(), i64::try_from(left).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            for (mut cid, multihash) in rows {
+                cid.extend(multihash);
+                if let Ok(cid) = Link::decode(&cid) {
+                    lacking.push(cid);
+                }
+            }
+        }
+        Ok(lacking)
     }
 
     /// How many failures it should take to lose a block, as trim and
