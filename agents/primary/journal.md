@@ -776,3 +776,11 @@ CIDs read only as they're asked for, so a job over the whole hoard copies nothin
 little a cache needed: a job is its own block, so "have I run this?" is "is there a derive from this CID?",
 and the answer travels the mesh with every other claim. The same job on another machine is had, not run.
 
+
+2026-12-21, pins. The mesh scenario passing with the feature switched off
+was the best thing that happened today. The balance is generous on an empty
+node, so "two holds it" said nothing about the pin. A test has to set up a
+world where the thing under test is the only cause, and the red run is the
+only way I find out whether I did. Second time today a setup answered the
+question for me (the top-level anchors last time). Also pleased that the
+pin's root CID came from the claim itself: the claim already knew.
