@@ -54,6 +54,7 @@ become. Add a line to the right index for each new note.
 - [extractors-at-import-and-by-hand](decisions/extractors-at-import-and-by-hand.md): extractors run by `extract=` rules at import and by `hk extract` over what `find` picks; `hk.<table>.<name>` attributes
 - [no-rules-built-in](decisions/no-rules-built-in.md): no rule is built in since 0.18.7; a new soup's first commit writes them into its root `.souprules`, heeded as if there till then
 - [jobs-wasm-first-llm-as-host](decisions/jobs-wasm-first-llm-as-host.md): jobs run WASM first, shaped by ACTs (triggered, long-lived, pure, calling a model); a model is a host function treated as pure
+- [hk-ask-answers-are-kept](decisions/hk-ask-answers-are-kept.md): hk.ask keeps the first answer at any temperature, keyed by the whole request, with a nonce to ask again; the endpoint is in the node config
 - [standing-jobs-are-open-terms](decisions/standing-jobs-are-open-terms.md): standing jobs, the first trigger: anchors read now make a job, had or run, `out` set; a machine's own; results kept only through anchors
 - [standing-jobs-stand-in-the-soup](decisions/standing-jobs-stand-in-the-soup.md): standing jobs as `jobs/<name>.job` files, run by the pinned machine online, else the holder of the file ranking first by rendezvous
 - [pins-are-keeps-on-machines](decisions/pins-are-keeps-on-machines.md): pins, keeps naming devices by machine name; the device fetches and never trims them, refusing newer pins over its capacity; before jobs are placed by them
