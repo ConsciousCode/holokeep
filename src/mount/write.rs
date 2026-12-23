@@ -2031,12 +2031,8 @@ impl Soup {
     /// rest by its blocks, then goes from where it was, kept in its
     /// anchor's history. A mount point, there or under it, moves as the
     /// link it is, the anchor it names untouched. What's open to write
-    /// there is `EXDEV`, which `mv` copies, as it would be moved from under
-    /// what's writing it.
+    /// there goes with what's writing it (see `carry`).
     fn rename_between(&self, (parent, name, anchor, from): (u64, &OsStr, &Link, &Path), (new_parent, new_name, other, to): (u64, &OsStr, &Link, &Path), no_replace: bool) -> Result<(), Errno> {
-        if self.handles().values().any(|handle| handle.writable && handle.anchor.as_ref() == Some(anchor) && handle.rel.starts_with(from)) {
-            return Err(Errno::EXDEV);
-        }
         let catalog = self.catalog()?;
         let source = self.kind_kept(&catalog, &Inode::Path(anchor.clone(), from.to_path_buf(), None))?;
         // Into the anchor it names, it would be all that reached it
@@ -2065,6 +2061,7 @@ impl Soup {
         self.keep_committed(&catalog, other, to, true)?;
         catalog.clear_overlay_marks(other, to).map_err(store_errno)?;
         self.graft(&catalog, (anchor, from), (other, to), true)?;
+        self.carry((anchor, from), (other, to));
         self.stirred(&catalog, other, to)?;
         self.prepare(&catalog, anchor)?;
         self.keep_committed(&catalog, anchor, from, true)?;
@@ -2084,6 +2081,33 @@ impl Soup {
         self.committer.touched(anchor);
         self.committer.touched(other);
         Ok(())
+    }
+
+    /// Files open to write under a path go with it to another anchor, as
+    /// their files in the work directory have, by `rename(2)`: so what's
+    /// writing goes on writing the same file, now the other anchor's, and
+    /// that anchor, not this one, waits for it to be closed and synced
+    /// before it's committed. As an app saves a file and then trashes it,
+    /// its close may not yet have reached the mount.
+    fn carry(&self, (anchor, from): (&Link, &Path), (other, to): (&Link, &Path)) {
+        let (mut opened, mut unsynced) = (0usize, 0usize);
+        for handle in self.handles().values_mut().filter(|handle| handle.writable && handle.anchor.as_ref() == Some(anchor)) {
+            let Ok(rest) = handle.rel.strip_prefix(from) else {
+                continue;
+            };
+            handle.rel = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            handle.anchor = Some(other.clone());
+            opened = opened.saturating_add(1);
+            unsynced = unsynced.saturating_add(usize::from(handle.unsynced));
+        }
+        for _ in 0..opened {
+            self.committer.opened(anchor, false);
+            self.committer.opened(other, true);
+        }
+        for _ in 0..unsynced {
+            self.committer.unsynced(anchor, false);
+            self.committer.unsynced(other, true);
+        }
     }
 
     /// Where a path of an anchor is now, if it, or a directory above it,

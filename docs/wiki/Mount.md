@@ -398,8 +398,12 @@ the soup).
     directory. It still backs the blocks it was committed as, so if it's written to
     before its new anchor commits, what it was is kept first.
   - A directory goes entry by entry.
-  - Something that's open for writing fails with `EXDEV`, and `mv` copies it instead,
-    since the file would otherwise move out from under whatever is writing it.
+  - Something that's open for writing moves too, and whatever's writing it goes on
+    writing the same file, now in the other anchor (since 0.20.1). It's that anchor
+    that waits for it to be closed before committing it. Until then this failed with
+    `EXDEV`, which `mv` copies around but trash doesn't: an app that saves a note
+    and trashes it at once, as Obsidian does, may still be counted as writing it,
+    since a file's close reaches the mount a moment after the app's done.
 - **Hard links** give a file or symlink a second name, in the same anchor or another,
   so `mv` and `cp -a` can move or copy trees that contain them. The new name is what
   the file is now: a mark naming its block if the anchor had it, or if it's a file in

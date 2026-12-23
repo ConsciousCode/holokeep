@@ -4022,6 +4022,38 @@ mod tests {
     }
 
     #[test]
+    fn a_file_open_to_write_moves_to_another_anchor_with_what_s_writing_it() {
+        let scratch = Scratch::new("mount-move-open");
+        let (soup, _, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        let personal = soup.mkdir(ROOT, OsStr::new("personal")).expect("mkdir").ino.0;
+        let trash = soup.mkdir(ROOT, OsStr::new("trash")).expect("mkdir").ino.0;
+        let anchor = |name: &str| -> Link {
+            String::from_utf8(soup.link(soup.resolve_kept(ROOT, OsStr::new(name)).expect("link").ino.0).expect("readlink")).expect("utf-8")
+                .strip_prefix("/mnt/soup/anchors/").expect("to an anchor").parse().expect("anchor")
+        };
+        let (personal_anchor, trash_anchor) = (anchor("personal"), anchor("trash"));
+
+        // Saved, and trashed before it's closed, as an app trashes a note
+        let (_, fh) = soup.create(personal, OsStr::new("Untitled.md")).expect("create");
+        soup.write(fh, 0, b"half").expect("write");
+        soup.rename(personal, OsStr::new("Untitled.md"), trash, OsStr::new("Untitled.md"), false).expect("moved, open as it is");
+        assert_eq!(ino(&soup, "personal/Untitled.md").err(), Some(Errno::ENOENT));
+        // The writer's the other anchor's now: it waits, and this needn't
+        assert!(!soup.committer.is_settled(&trash_anchor), "trash waits for what's writing");
+        soup.commit();
+        assert!(soup.committer.is_settled(&personal_anchor), "personal waits for nothing");
+
+        // What's written after is the file where it's gone
+        soup.write(fh, 4, b" more").expect("write");
+        soup.release(fh);
+        soup.commit();
+        assert_eq!(read(&soup, "trash/Untitled.md"), b"half more");
+        assert_eq!(content(&repo, &trash_anchor), expect_tree(&scratch, &[("Untitled.md", b"half more")]));
+        assert_eq!(content(&repo, &personal_anchor), expect_tree(&scratch, &[]), "gone from where it was");
+    }
+
+    #[test]
     fn a_mount_point_moved_to_another_anchor_is_its_link_moving() {
         let scratch = Scratch::new("mount-move");
         let (soup, _, repo) = writable(&scratch);
@@ -4104,10 +4136,6 @@ mod tests {
         // A directory with a mount point in it, the mount point a link still
         soup.rename(wiki, OsStr::new("sub"), projects, OsStr::new("sub"), false).expect("rename");
         assert_eq!(read(&soup, "projects/sub/m/a"), b"first");
-        // What's open to write isn't moved from under what's writing it
-        let fh = soup.open(ino(&soup, "old/a").expect("a").ino.0, true, false).expect("open");
-        assert_eq!(soup.rename(old, OsStr::new("a"), projects, OsStr::new("a"), false).err(), Some(Errno::EXDEV));
-        soup.release(fh);
         // A hard link to another anchor names what the file is now
         soup.hard_link(ino(&soup, "old/a").expect("a").ino.0, projects, OsStr::new("a")).expect("link");
         soup.commit();
