@@ -29,10 +29,12 @@ arguments and printing, as any other would. What it can reach is only this:
 | The clock | Always the epoch (1970-01-01), and a sleep is over at once. |
 | Randomness | The same bytes each time the same job is run, worked out from the job. |
 | Network | None. |
+| A model | Asked through `hk.ask`, where the machine says one may be (since 0.21.0; see [[#Asking a model]]). |
 
 So a job's output depends on nothing but the job: the same program, arguments and
 inputs make the same files, on any machine, every time. That's what lets one be run
-once and had after.
+once and had after. A model's answers fit this too: each is kept the first time it's
+given, and is the answer from then on.
 
 ## The blocks
 
@@ -165,6 +167,93 @@ job made is kept while an anchor has it, as `--out` does.
 Until 0.20.0, a machine's standing jobs were its own, in `<repo>/standing/`, and ran
 only there; those aren't read any more. A pin does that now.
 
+## Asking a model
+
+A job asks a model through two calls hk gives it, imported from the module `hk`,
+without any network of its own (since 0.21.0). The machine running the job holds
+the network and any key; the program sees neither.
+
+| Call | What it does |
+|---|---|
+| `ask(request, len, len_at) -> errno` | Asks the request, JSON of `len` bytes at `request`, and puts the reply's length at `len_at`. |
+| `answer(buf, len) -> errno` | Copies the reply, JSON, into `buf`, which must hold all of it. |
+
+In Rust:
+
+```rust
+#[link(wasm_import_module = "hk")]
+unsafe extern "C" {
+    fn ask(request: *const u8, len: usize, len_at: *mut usize) -> u32;
+    fn answer(buf: *mut u8, len: usize) -> u32;
+}
+```
+
+The request is the stateless part of an [Open Responses](https://openresponses.org)
+request (OpenAI's Responses API, made a neutral spec), plus a nonce:
+
+```json
+{"model": "fast", "instructions": "Be brief.",
+ "input": [{"role": "user", "content": "Hello"}],
+ "temperature": 0.7, "top_p": 1, "max_output_tokens": 200, "seed": 7,
+ "nonce": "2"}
+```
+
+- `model` is a role, not a model: each machine's config says which model plays it
+  there (see [[Configuration#Asking a model]]).
+- `input` is words, taken as a user's message, or a list of messages, each a `role`
+  (`system`, `developer`, `user` or `assistant`) and its `content`, as words or a
+  list of parts that are each `text`. `instructions` come first, as a system message.
+- `nonce` is never sent to the model. A different one makes a different question, so
+  it's how a job asks again.
+- Anything else, such as tools, `store` or `previous_response_id`, is refused. A
+  request that can't be read returns `INVAL` (28), with why on standard error.
+
+The reply is `{"text": ..., "model": ..., "answer": <cid>}`: what the model said, the
+model that answered, and the answer's block.
+
+The machine sends it as OpenAI's chat completions, which nearly every server and
+provider speaks: Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, a LiteLLM proxy.
+The whole conversation is sent each time.
+
+### What's kept
+
+Each message is a dag-cbor block, `{role, content, prev: <message before>}`, so a
+conversation up to a message is that message's CID, and what two conversations
+begin with is kept once. The question is a block linking to its last message:
+
+```
+{model: <role>, last: <message>, temperature, top_p, max_output_tokens, seed, nonce}
+```
+
+with only what was said. Its CID covers the whole conversation through the links.
+The answer is another block:
+
+```
+{asked: <question>, text, model, fingerprint, finish, node, at}
+```
+
+`model`, `fingerprint` (the reply's `system_fingerprint`) and `finish` are what the
+reply said of itself, `node` is the machine that asked, and `at` is when, in seconds
+since the epoch. None of them is part of the question.
+
+The first answer to a question is the answer from then on, at any temperature:
+asked again, by this job or any other, on any machine, it's given back without asking
+the model. Temperature 0 isn't enough to give the same answer twice, as servers
+batch requests together and the batch changes the arithmetic, so an answer is the
+same because it's kept. A `derive` claim (`by: "ask"`) says the answer is the
+question's, and a `keep` holds it. Unlike what a job makes, which could be worked
+out again, an answer can't, so it's kept as an added file is, not left for
+collection.
+
+Should two machines answer the same question before hearing of each other, the
+answer with the lowest CID is the one, on every machine; the other stays as what was
+said.
+
+A model that can't be asked when a job asks (no `[ask]`, no model for the role, the
+server unreachable or refusing) stops the program, and nothing it made is kept, so
+the job runs again later. A standing job is tried again at each look, and every
+answer it was given before is kept, so only the ask that failed is asked again.
+
 ## Compiled
 
 A job's program is compiled to the machine's own code before it's run (since
@@ -191,7 +280,10 @@ directory's listed in is by name, so neither varies from one run to the next.
 
 ## Still to come
 
-Jobs kept running, to be attached to from any machine; and given a model to ask, as
-a call of hk's treated as pure, rather than a network.
+Jobs kept running, to be attached to from any machine. A standing job that asks a
+model is still placed with no regard for which machines can ask one; machines saying
+which roles they can play would fix that. The request may grow past words (images,
+tool calls, reasoning) as Open Responses has them, and a node might keep the
+server's response IDs to chain requests rather than send the whole conversation.
 
-Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
+Source: `src/job.rs`, `src/job/ask.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.

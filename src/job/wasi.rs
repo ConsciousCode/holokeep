@@ -237,14 +237,53 @@ pub struct Wasi {
     echo: bool,
     /// What's next given as random.
     random: u64,
+    /// Where it asks a model, through `hk.ask`.
+    asker: super::ask::Asker,
+    /// What `hk.ask` last answered, for `hk.answer` to hand over.
+    reply: Vec<u8>,
+    /// Why a model couldn't be asked, if it couldn't: what the program
+    /// made then is let go of, not kept as what it makes.
+    unasked: Option<String>,
 }
 
 impl Wasi {
     /// A program, by its name and with these arguments, given these inputs
-    /// in `/in` and `out` as `/out`; what it's given as random is from `seed`.
-    pub fn new(catalog: Catalog, args: Vec<Vec<u8>>, inputs: BTreeMap<Vec<u8>, Link>, out: PathBuf, echo: bool, seed: u64) -> Self {
+    /// in `/in` and `out` as `/out`; what it's given as random is from
+    /// `seed`, and it asks models through `asker`.
+    pub fn new(catalog: Catalog, args: Vec<Vec<u8>>, inputs: BTreeMap<Vec<u8>, Link>, out: PathBuf, echo: bool, seed: u64, asker: super::ask::Asker) -> Self {
         let fds = vec![Some(Fd::Stdin), Some(Fd::Stdout), Some(Fd::Stderr), Some(Fd::InDir(Vec::new())), Some(Fd::OutDir(Vec::new()))];
-        Self { catalog, args, inputs, out, fds, stdout: Vec::new(), stderr: Vec::new(), echo, random: seed }
+        Self { catalog, args, inputs, out, fds, stdout: Vec::new(), stderr: Vec::new(), echo, random: seed, asker, reply: Vec::new(), unasked: None }
+    }
+
+    /// Why a model it asked couldn't be, if one couldn't.
+    pub fn unasked(&self) -> Option<&str> { self.unasked.as_deref() }
+
+    /// `hk.ask`: ask a model the request at `request` (see `ask`), putting
+    /// the reply's length at `len_at`, for `answer` to hand over. A request
+    /// that isn't one is `INVAL`; a model that can't be asked here is why
+    /// the program's stopped, as nothing it makes then would be what it
+    /// makes.
+    pub fn ask(&mut self, mem: &mut [u8], request: u32, len: u32, len_at: u32) -> Result<Done, String> {
+        let request = match slice(mem, request, len).map(super::ask::Request::parse) {
+            Ok(Ok(request)) => request,
+            Ok(Err(why)) => {
+                self.complain(&format!("hk.ask: {why}\n"));
+                return Ok(Err(INVAL));
+            },
+            Err(errno) => return Ok(Err(errno)),
+        };
+        let (cid, answer) = super::ask::ask(&self.catalog, &self.asker, &request).inspect_err(|why| self.unasked = Some(why.clone()))?;
+        self.reply = super::ask::reply(&cid, &answer);
+        Ok(len32(self.reply.len()).and_then(|len| put_u32(mem, len_at, len)))
+    }
+
+    /// `hk.answer`: hand over what `ask` last answered, into `len` bytes
+    /// at `buf`, as many as it said it is.
+    pub fn answer(&mut self, mem: &mut [u8], buf: u32, len: u32) -> Done {
+        if usize::try_from(len).map_err(|_| FAULT)? < self.reply.len() {
+            return Err(INVAL);
+        }
+        put(mem, buf, &self.reply)
     }
 
     /// What it wrote out, and of errors, and the catalog it read from.

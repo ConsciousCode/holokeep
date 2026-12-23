@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use super::{Answer, Asker, BY, Request, ask, kept};
+use crate::cid::{AnyCid, CidRef as _, CidVersion};
+use crate::config;
+use crate::job::{By, Job, cid_of, had, run_by};
+use crate::model::Link;
+use crate::store::Catalog;
+use crate::testutil::Scratch;
+
+/// A job asking the model playing its first argument's role each of the
+/// rest, as one conversation (`tests/jobs/ask`).
+const ASK: &[u8] = include_bytes!("../../../tests/jobs/ask.wasm");
+
+/// What a model server's been sent: each request's body, and its
+/// `Authorization`, if any.
+type Heard = Arc<Mutex<Vec<(serde_json::Value, Option<String>)>>>;
+
+/// A model server speaking chat completions, answering each request "answer
+/// <n> to <what was last said>": its base URL, and what it's heard.
+fn server() -> (String, Heard) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", listener.local_addr().expect("addr"));
+    let heard: Heard = Arc::default();
+    let hearing = Arc::clone(&heard);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let (mut len, mut authorization) = (0usize, None);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).expect("read") == 0 || line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap_or_default();
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => len = value.trim().parse().expect("length"),
+                    "authorization" => authorization = Some(value.trim().to_owned()),
+                    _ => {},
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).expect("body");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+            let last = body["messages"].as_array().and_then(|messages| messages.last()).and_then(|message| message["content"].as_str()).unwrap_or_default().to_owned();
+            let n = {
+                let mut heard = hearing.lock().expect("lock");
+                heard.push((body, authorization));
+                heard.len()
+            };
+            let reply = serde_json::json!({
+                "model": "fake-1",
+                "system_fingerprint": "fp_test",
+                "choices": [{"message": {"role": "assistant", "content": format!("answer {n} to {last}")}, "finish_reason": "stop"}],
+            }).to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    (url, heard)
+}
+
+fn asks(heard: &Heard) -> usize { heard.lock().expect("lock").len() }
+
+fn asker(url: &str) -> Asker {
+    Asker { config: Some(config::Ask { url: url.to_owned(), key_file: None, models: BTreeMap::from([("fast".to_owned(), "small-model".to_owned())]) }), node: None }
+}
+
+fn request(json: &str) -> Request { Request::parse(json.as_bytes()).expect("a request") }
+
+#[test]
+fn a_conversation_is_kept_as_messages_each_linking_to_the_one_before() {
+    let first = request(r#"{"model": "fast", "instructions": "Be brief.", "input": "Hello"}"#);
+    let longer = request(r#"{"model": "fast", "instructions": "Be brief.", "input": [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": [{"type": "output_text", "text": "Hi"}]}, {"role": "user", "content": "Again"}]}"#);
+    let (said, asked) = first.blocks();
+    let (more, longer_asked) = longer.blocks();
+    assert_eq!(said.len(), 2, "the instructions and the input");
+    assert_eq!(more.len(), 4);
+    let cids = |blocks: &[crate::block::Block]| blocks.iter().map(cid_of).collect::<Vec<_>>();
+    assert_eq!(cids(&said), cids(more.get(..2).expect("two")), "what they begin with is the same blocks");
+    assert_ne!(cid_of(&asked), cid_of(&longer_asked));
+    let nonced = request(r#"{"model": "fast", "instructions": "Be brief.", "input": "Hello", "nonce": "again"}"#);
+    assert_eq!(cids(&nonced.blocks().0), cids(&said), "a nonce is of the question, not the conversation");
+    assert_ne!(cid_of(&nonced.blocks().1), cid_of(&asked));
+    for wrong in [r#"{"input": "Hello"}"#, r#"{"model": "fast"}"#, r#"{"model": "fast", "input": "Hello", "tools": []}"#, r#"{"model": "fast", "input": [{"role": "robot", "content": "Hi"}]}"#] {
+        assert!(Request::parse(wrong.as_bytes()).is_err(), "{wrong} is no request");
+    }
+}
+
+#[test]
+fn the_first_answer_is_kept_at_any_temperature_and_a_nonce_asks_again() {
+    let scratch = Scratch::new("ask-kept");
+    let catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let (url, heard) = server();
+    let warm = request(r#"{"model": "fast", "input": "Hello", "temperature": 1.2, "max_output_tokens": 50, "seed": 7}"#);
+    let (cid, answer) = ask(&catalog, &asker(&url), &warm).expect("asked");
+    assert_eq!(answer.text, "answer 1 to Hello");
+    assert_eq!((answer.model.as_str(), answer.fingerprint.as_deref(), answer.finish.as_deref()), ("fake-1", Some("fp_test"), Some("stop")), "what answered is kept with it");
+    let sent = heard.lock().expect("lock").first().expect("heard").0.clone();
+    assert_eq!(sent["model"], "small-model", "the role's model here is asked");
+    assert_eq!((sent["temperature"].as_f64(), sent["max_tokens"].as_u64(), sent["seed"].as_i64()), (Some(1.2), Some(50), Some(7)));
+    assert!(sent.get("nonce").is_none());
+    assert_eq!(ask(&catalog, &asker(&url), &warm).expect("asked"), (cid.clone(), answer), "asked again, it's what was answered");
+    assert_eq!(ask(&catalog, &Asker::default(), &warm).expect("asked").0, cid, "even where no model's asked");
+    assert_eq!(asks(&heard), 1);
+    assert!(catalog.referenced(cid.multihash()).expect("referenced"), "an answer is kept, as an original is");
+    let again = request(r#"{"model": "fast", "input": "Hello", "temperature": 1.2, "max_output_tokens": 50, "seed": 7, "nonce": "once more"}"#);
+    let (other, answer) = ask(&catalog, &asker(&url), &again).expect("asked");
+    assert_ne!(other, cid);
+    assert_eq!(answer.text, "answer 2 to Hello");
+    assert_eq!(asks(&heard), 2);
+    let err = ask(&catalog, &Asker::default(), &request(r#"{"model": "fast", "input": "Unasked"}"#)).expect_err("no model here");
+    assert!(err.contains("no [ask]"), "{err}");
+    let err = ask(&catalog, &asker(&url), &request(r#"{"model": "smart", "input": "Hello"}"#)).expect_err("no such role");
+    assert!(err.contains("\"smart\""), "{err}");
+}
+
+#[test]
+fn of_two_answers_to_one_question_the_lowest_cid_is_the_answer() {
+    let scratch = Scratch::new("ask-lowest");
+    let catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let question = request(r#"{"model": "fast", "input": "Which?"}"#);
+    let (said, block) = question.blocks();
+    for block in said.iter().chain([&block]) {
+        catalog.put_block(block, CidVersion::V1).expect("put");
+    }
+    let asked = cid_of(&block);
+    let mut answered = Vec::new();
+    for text in ["this one", "that one", "the other"] {
+        let answer = Answer { asked: asked.clone(), text: text.to_owned(), model: "m".to_owned(), fingerprint: None, finish: None, node: None, at: 1 };
+        let block = answer.block();
+        catalog.put_block(&block, CidVersion::V1).expect("put");
+        catalog.say_made(&cid_of(&block), std::slice::from_ref(&asked), Some(BY)).expect("say");
+        answered.push((cid_of(&block), answer));
+    }
+    answered.sort_by_key(|(cid, _)| cid.to_bytes());
+    let lowest = answered.into_iter().next().expect("one");
+    assert_eq!(kept(&catalog, &asked).expect("kept"), Some(lowest.clone()));
+    assert_eq!(ask(&catalog, &Asker::default(), &question).expect("asked"), lowest, "nothing's asked of what's answered");
+}
+
+/// A repo holding `ask`, saying where it asks, if anywhere: the job, of
+/// these arguments.
+fn asking(repo: &Path, url: Option<&str>, key: Option<PathBuf>, args: &[&str]) -> Job {
+    let catalog = Catalog::open_repo(repo).expect("catalog");
+    let text = url.map_or_else(String::new, |url| {
+        let key = key.map_or_else(String::new, |key| format!("key-file = \"{}\"\n", key.display()));
+        format!("[ask]\nurl = \"{url}\"\n{key}models = {{ fast = \"small-model\" }}\n")
+    });
+    std::fs::write(repo.join(config::FILE), text).expect("config");
+    let block = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), ASK.into());
+    catalog.put_block(&block, CidVersion::V1).expect("put");
+    Job { program: AnyCid::V1(block.cid().clone()), args: args.iter().map(|&arg| arg.to_owned()).collect(), inputs: BTreeMap::new() }
+}
+
+fn replies(repo: &Path, out: &Link) -> Vec<String> {
+    let catalog = Catalog::open_repo(repo).expect("catalog");
+    let file = crate::export::list(&catalog, out).expect("list").into_iter().find(|entry| entry.name == b"replies").expect("replies").cid;
+    let text = String::from_utf8(crate::export::read_at(&catalog, &file, 0, 1 << 20).expect("read")).expect("text");
+    text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json")["text"].as_str().expect("text").to_owned()).collect()
+}
+
+#[test]
+fn a_job_asks_through_hk_ask_and_what_it_s_answered_is_kept_for_the_next() {
+    let scratch = Scratch::new("ask-job");
+    let (url, heard) = server();
+    let key = scratch.path().join("ask.key");
+    std::fs::write(&key, "sk-secret\n").expect("key");
+    for (n, by) in [By::Interpreted, By::Compiled(None)].into_iter().enumerate() {
+        let repo = scratch.path().join(format!("repo{n}"));
+        let before = asks(&heard);
+        let job = asking(&repo, Some(&url), Some(key.clone()), &["fast", "Hello", "And then?"]);
+        let (ran, had_it) = run_by(&repo, &job, false, by, None).expect("ran");
+        assert!(!had_it);
+        assert_eq!(ran.ended, crate::job::Ended::Exit(0));
+        let first = format!("answer {} to Hello", before.saturating_add(1));
+        assert_eq!(replies(&repo, &ran.out), [first.clone(), format!("answer {} to And then?", before.saturating_add(2))]);
+        assert_eq!(asks(&heard), before.saturating_add(2));
+        let last = heard.lock().expect("lock").last().expect("heard").clone();
+        assert_eq!(last.1.as_deref(), Some("Bearer sk-secret"), "the key file's token is sent");
+        let said: Vec<&str> = last.0["messages"].as_array().expect("messages").iter().map(|message| message["content"].as_str().expect("content")).collect();
+        assert_eq!(said, ["Be brief.", "Hello", first.as_str(), "And then?"], "the whole conversation is sent");
+        // Another job beginning the same way has the same first answer
+        let longer = asking(&repo, Some(&url), None, &["fast", "Hello", "And then?", "Last?"]);
+        let (ran, _) = run_by(&repo, &longer, false, by, None).expect("ran");
+        assert_eq!(replies(&repo, &ran.out).first(), Some(&first));
+        assert_eq!(asks(&heard), before.saturating_add(3), "only what's new is asked");
+        let nonced = asking(&repo, Some(&url), None, &["fast", "nonce=1", "Hello"]);
+        let (ran, _) = run_by(&repo, &nonced, false, by, None).expect("ran");
+        assert_eq!(replies(&repo, &ran.out), [format!("answer {} to Hello", before.saturating_add(4))], "a nonce asks again");
+    }
+}
+
+#[test]
+fn a_job_that_can_t_ask_makes_nothing_kept_till_it_can() {
+    let scratch = Scratch::new("ask-unasked");
+    let repo = scratch.path().join("repo");
+    let job = asking(&repo, None, None, &["fast", "Hello"]);
+    let err = run_by(&repo, &job, false, By::Interpreted, None).expect_err("no model here");
+    assert!(err.to_string().contains("no [ask]"), "{err}");
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    assert_eq!(had(&catalog, &job.cid()).expect("had"), None, "what it made then isn't what it makes");
+    let (url, heard) = server();
+    let job = asking(&repo, Some(&url), None, &["fast", "Hello"]);
+    let (ran, _) = run_by(&repo, &job, false, By::Interpreted, None).expect("ran");
+    assert_eq!(replies(&repo, &ran.out), ["answer 1 to Hello"]);
+    assert_eq!(asks(&heard), 1);
+}

@@ -120,9 +120,19 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   makes depends on the job alone, and is had again rather than run again, found by a
   `derive` from the job's block. WASI's calls are written in `hk`, over its own files,
   rather than taken from a WASI library, so nothing else is reachable, and both engines
-  can run them; a job's compiled before it's run, being long enough to pay for it. A
-  model, when jobs ask one, is to be a call of `hk`'s, treated as pure,
-  not a network. [The user's reasons](../agents/memory/decisions/jobs-wasm-first-llm-as-host.md).
+  can run them; a job's compiled before it's run, being long enough to pay for it.
+  [The user's reasons](../agents/memory/decisions/jobs-wasm-first-llm-as-host.md).
+- **A model is asked through `hk.ask`, a call of `hk`'s, not a network**, and its
+  first answer is kept: pure because it's kept, not because sampling was greedy, as
+  temperature 0 still varies with how a server batches. An answer can't be worked out
+  again, so it's an original, kept as an added file is, with what answered beside it
+  rather than in the question, since no model's name pins its weights. A conversation
+  is blocks each linking to the message before, so the question is one CID and what
+  conversations share is kept once; a nonce asks again. Where a machine asks, and what
+  model plays each role there, is in its own config, as two machines naming one URL
+  needn't reach one server. Requests are Open Responses', the stateless part, sent as
+  chat completions, which nearly everything speaks. Of two answers, the lowest CID's
+  the one. [The user's say](../agents/memory/decisions/hk-ask-answers-are-kept.md).
 - **A pin is a keep that names machines**, rather than a kind of its own: the machine
   holds a copy whatever space costs, so it's never weighed by the balance there, while
   every other copy still is. A machine's capacity is its own to keep, so it, not the

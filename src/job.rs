@@ -27,6 +27,7 @@ use crate::store::{Catalog, Error, Fetcher, Result};
 #[cfg(feature = "compile")]
 mod compiled;
 mod interpreted;
+pub mod ask;
 pub mod standing;
 pub mod wasi;
 
@@ -209,8 +210,12 @@ pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>, through: Option<&F
     let mut args = vec![NAME.to_vec()];
     args.extend(job.args.iter().map(|arg| arg.as_bytes().to_vec()));
     let inputs = job.inputs.iter().map(|(name, cid)| (name.as_bytes().to_vec(), cid.clone())).collect();
-    let wasi = wasi::Wasi::new(open()?, args, inputs, out.path().to_path_buf(), echo, job.seed());
+    let asker = ask::Asker { config: crate::config::Config::load(repo).map_err(|e| Error::User(e.to_string()))?.ask, node: catalog.mine().into_iter().next() };
+    let wasi = wasi::Wasi::new(open()?, args, inputs, out.path().to_path_buf(), echo, job.seed(), asker);
     let (wasi, ended) = ran_by(by, &job.program.to_string(), &program, wasi).map_err(|why| Error::User(format!("{} can't be run: {why}", job.program)))?;
+    if let Some(why) = wasi.unasked() {
+        return Err(Error::User(format!("{} asked a model that couldn't be asked, so what it made isn't kept: {why}", job.program)));
+    }
     let (_, stdout, stderr) = wasi.said();
     let importer = Importer { hidden: true, ..Importer::default() };
     let made = importer.add_path(out.path(), &mut catalog, &mut |_, _| {})?.ok_or_else(|| Error::User("what the job made was nothing".into()))?;

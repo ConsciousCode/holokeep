@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use wasmi::{Caller, Config, Engine, Error, Extern, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 use super::Ended;
+use super::ask;
 use super::wasi::{self, Done, MODULE, Wasi};
 
 /// The most memory a job's program may have.
@@ -18,18 +19,22 @@ struct Hosted {
     limits: StoreLimits,
 }
 
+/// Call one of the host's calls with the program's memory: none without.
+fn hosted<T>(caller: &mut Caller<'_, Hosted>, call: impl FnOnce(&mut [u8], &mut Wasi) -> T) -> Option<T> {
+    let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
+    let (mem, hosted) = memory.data_and_store_mut(caller);
+    Some(call(mem, &mut hosted.wasi))
+}
+
 /// Call one of WASI's calls with the program's memory.
 fn with(caller: &mut Caller<'_, Hosted>, call: impl FnOnce(&mut [u8], &mut Wasi) -> Done) -> u32 {
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else {
-        return wasi::FAULT.code();
-    };
-    let (mem, hosted) = memory.data_and_store_mut(caller);
-    call(mem, &mut hosted.wasi).err().map_or(0, wasi::Errno::code)
+    hosted(caller, call).map_or_else(|| wasi::FAULT.code(), |done| done.err().map_or(0, wasi::Errno::code))
 }
 
 macro_rules! wrap {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {
-        /// Each of WASI's calls, and `proc_exit`, which ends it.
+        /// Each of WASI's calls, `proc_exit`, which ends it, and `hk.ask`
+        /// and `hk.answer` (see `ask`).
         fn linker() -> Result<Linker<Hosted>, Error> {
             let mut linker = Linker::new(&ENGINE);
             $(
@@ -38,6 +43,12 @@ macro_rules! wrap {
                 })?;
             )*
             linker.func_wrap(MODULE, "proc_exit", |code: u32| -> Result<(), Error> { Err(Error::i32_exit(code.cast_signed())) })?;
+            linker.func_wrap(ask::MODULE, "ask", |mut caller: Caller<'_, Hosted>, request: u32, len: u32, len_at: u32| -> Result<u32, Error> {
+                hosted(&mut caller, |mem, wasi| wasi.ask(mem, request, len, len_at)).unwrap_or(Ok(Err(wasi::FAULT))).map(|done| done.err().map_or(0, wasi::Errno::code)).map_err(Error::new)
+            })?;
+            linker.func_wrap(ask::MODULE, "answer", |mut caller: Caller<'_, Hosted>, buf: u32, len: u32| -> u32 {
+                with(&mut caller, |mem, wasi| wasi.answer(mem, buf, len))
+            })?;
             Ok(linker)
         }
     };

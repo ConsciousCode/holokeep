@@ -162,6 +162,31 @@ a repo that root owns, in the same way as `/root/.ssh/authorized_keys`; anywhere
 user is nobody. An entry naming no user of the host also makes the user nobody, rather than
 falling back to its account.
 
+## Asking a model
+
+The `[ask]` section says where jobs on this machine ask a model through `hk.ask`
+(see [[Jobs#Asking a model]]), and which model plays each role a job may ask for.
+It's this machine's alone. Two machines saying the same URL needn't be reaching the
+same server, so it isn't kept in the soup.
+
+```toml
+[ask]
+url = "http://127.0.0.1:11434/v1"           # an API speaking OpenAI's chat completions
+key-file = "~/.config/holokeep/ask.key"     # its bearer token, if it wants one
+models = { fast = "qwen3:8b", smart = "anthropic/claude-sonnet-4" }
+```
+
+| Key        | Type   | Meaning                                                              |
+| ---------- | ------ | -------------------------------------------------------------------- |
+| `url`      | string | The API's base, before `/chat/completions`: usually ending in `/v1`. |
+| `key-file` | path   | A file holding its bearer token, read at each ask; `~/` is the home directory. |
+| `models`   | table  | The model playing each role, by the role's name.                     |
+
+The token goes in a file of its own rather than this one, since a volume's superblock
+carries a copy of this file. A machine with no `[ask]`, or none playing the role
+asked for, gives only answers already kept. A gateway with virtual keys, such as a
+LiteLLM proxy, can stand in front, as any other server can.
+
 ## As a service
 
 `hk node run` stops cleanly on `SIGINT` or `SIGTERM`. `hk node service` prints a systemd

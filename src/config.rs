@@ -36,6 +36,11 @@
 //! [[user]]            # who a mesh user acts as on this machine
 //! key = "12D3KooW…"   # its root key, by peer ID
 //! as = "alice"        # one of the host's users, by name or uid
+//!
+//! [ask]               # the models jobs ask through `hk.ask`, here
+//! url = "http://127.0.0.1:11434/v1"  # an OpenAI-compatible API
+//! key-file = "~/.config/holokeep/ask.key"  # its bearer token, if any
+//! models = { fast = "qwen3:8b" }     # what model each role is here
 //! ```
 
 use std::collections::BTreeMap;
@@ -100,6 +105,43 @@ pub struct Config {
     /// (see `runas`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user: Vec<User>,
+    /// The models jobs ask on this machine (see `job::ask`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+}
+
+/// Where jobs' asks of a model go from this machine, and which model
+/// plays each role a job may ask for.
+///
+/// The API speaks `OpenAI`'s chat completions. It's this machine's alone,
+/// never the soup's: two machines saying the same URL needn't mean the
+/// same server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Ask {
+    /// The API's base, before `/chat/completions`: `…/v1`.
+    pub url: String,
+    /// A file holding the API's bearer token, if it wants one, with `~/`
+    /// the home directory: kept out of this file, which a volume's
+    /// superblock carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<PathBuf>,
+    /// The model playing each role, by the role's name: a job asks for a
+    /// role, and what answers is whatever plays it here.
+    #[serde(default)]
+    pub models: BTreeMap<String, String>,
+}
+
+impl Ask {
+    /// The API's bearer token, if it's said, read afresh.
+    pub fn key(&self) -> Result<Option<String>, Error> {
+        let Some(file) = &self.key_file else {
+            return Ok(None);
+        };
+        let path = home(file);
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::Io(path, e))?;
+        Ok(Some(text.trim().to_owned()))
+    }
 }
 
 /// Who a mesh user acts as on this machine: one of the host's users.
@@ -498,6 +540,7 @@ impl Config {
             (self.mount.is_empty(), "# [[mount]]            # mounted by `hk node run` while it runs\n# dir = \"~/soup\"\n# read-only = false\n"),
             (self.serve.is_empty(), "# [[serve]]            # a service anchors may be served from\n# name = \"notes\"\n# socket = \"/run/user/1000/notes.9p\"\n# or, for this machine's shell: shell = true\n# or, for tunnels to its own ports: tunnel = true\n"),
             (self.user.is_empty(), "# [[user]]             # who a mesh user acts as here, over what accounts say; anyone else is nobody\n# key = \"12D3KooW...\" # its root key, by peer ID\n# as = \"alice\"        # one of this machine's users, by name or uid; root only in a repo root owns\n"),
+            (self.ask.is_none(), "# [ask]                # the models jobs ask through `hk.ask` on this machine\n# url = \"http://127.0.0.1:11434/v1\" # an API speaking OpenAI's chat completions\n# key-file = \"~/.config/holokeep/ask.key\" # its bearer token, if it wants one\n# models = { fast = \"qwen3:8b\" } # the model playing each role a job asks for\n"),
         ];
         for (_, example) in examples.into_iter().filter(|(unsaid, _)| *unsaid) {
             out.push('\n');
@@ -702,6 +745,18 @@ mod tests {
         assert!(shown.contains("# [[serve]]") && !shown.contains("# [[mount]]"), "{shown}");
         assert_eq!(Config::parse(&shown), Ok(config));
         assert_eq!(Config::parse(&Config::default().show(&unsaid).expect("show")), Ok(Config::default()));
+    }
+
+    #[test]
+    fn where_jobs_ask_a_model_is_said_and_its_example_is_one() {
+        let shown = Config::default().show(&[]).expect("show");
+        let example = shown.lines().skip_while(|line| !line.starts_with("# [ask]")).take_while(|line| line.starts_with("# ")).map(|line| line.trim_start_matches("# ")).collect::<Vec<_>>().join("\n");
+        let config = Config::parse(&example).expect("the example parses");
+        let ask = config.ask.clone().expect("an [ask]");
+        assert_eq!((ask.url.as_str(), ask.models.get("fast").map(String::as_str)), ("http://127.0.0.1:11434/v1", Some("qwen3:8b")));
+        assert_eq!(Config::parse(&config.show(&[]).expect("show")), Ok(config.clone()), "it's shown as it was");
+        assert!(!config.show(&[]).expect("show").contains("# [ask]"));
+        assert!(Config::parse("[ask]\nurl = \"http://x/v1\"\nkey = \"sk-1\"\n").is_err(), "a key is kept in a file of its own, not this");
     }
 
     #[test]

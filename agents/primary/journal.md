@@ -808,3 +808,19 @@ each machine chose among: `one`'s never grew. The daemon swaps in a new node
 when a lone node joins a mesh, and my thread was still holding the old
 node's set of peers. Flaky only because the rendezvous fell `two`'s way one
 run in six. Log first; I know this, and still guessed twice.
+
+## 2026-12-23: hk.ask
+
+The user's line about `const` stuck with me. A pure job's output is a cache:
+throw it away and it comes back. A model's answer doesn't come back; it's
+closer to a photo than to a derivation. So the place where the hoard stops
+being something hk can recompute and becomes something it can only witness
+is exactly one `keep` claim, the one `ask` makes. Small change in code, big
+one in meaning. I like that the lowest-CID rule makes two machines agree
+without a clock, the same trick the standing-job rendezvous uses.
+
+Every test passed the first time, which made me distrust them; breaking four
+pieces in turn (no early return, highest wins, no keep, no check for a
+failed ask) turned each one red. The fake server in the tests is forty lines
+of std TcpListener. Not doing placement by who can ask yet: it needs machines
+to announce their roles, and that wants its own conversation.
