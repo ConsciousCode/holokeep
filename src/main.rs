@@ -630,12 +630,17 @@ enum JobCommand {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Keep a job standing on this machine: its program and inputs are
-    /// paths of the soup as they are now, or anchors, and it's run whenever
-    /// what they are is something it hasn't run, by the node, setting --out
-    /// to what it made. Paths that are CIDs stay as they are. With --every,
-    /// it's run each while too; with --each, on each file of a folder
+    /// Write a standing job, to stand in the soup's jobs/ as <name>.job:
+    /// its program and inputs are paths of the soup as they are now, or
+    /// anchors, and it's run whenever what they are is something it hasn't
+    /// run, setting --out to what it made. Paths that are CIDs stay as they
+    /// are. With --every, it's run each while too; with --each, on each
+    /// file of a folder. It's run by the machine it's pinned on (`hk keep
+    /// add --on`), or by one of those holding it; it's stopped by removing
+    /// the file
     Add {
+        /// Its file, as the mount shows it: `<soup>/jobs/<name>.job`
+        file: PathBuf,
         /// The program: by its name in the soup's jobs/, a path of the soup,
         /// or a CID
         program: String,
@@ -661,12 +666,9 @@ enum JobCommand {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// This machine's standing jobs, and what each is now
+    /// The standing jobs in the soup's jobs/, which machine runs each,
+    /// and what each is now
     Ls,
-    /// Stop a standing job on this machine
-    Rm {
-        cid: Link,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1794,16 +1796,24 @@ fn may_ask_amino(repo: &Catalog, cid: &Link) -> bool {
 }
 
 /// Have a repo fetch blocks it wants through its running node, if there is one.
-#[cfg(feature = "net")]
 fn fetch_through_node(repo: &mut Catalog, dir: &Path) {
+    if let Some(through) = node_fetcher(dir) {
+        repo.fetch_through(through);
+    }
+}
+
+/// What fetches blocks through the running node, if there is one.
+#[cfg(feature = "net")]
+#[allow(clippy::unnecessary_wraps, reason = "none without the feature")]
+fn node_fetcher(dir: &Path) -> Option<holokeep::store::Fetcher> {
     use holokeep::net::{daemon, mesh::Place};
     let place = Place::main(dir);
-    repo.fetch_through(std::sync::Arc::new(move |cids: &[Link]| daemon::fetch_blocks(&place, cids).is_ok_and(|fetched| fetched.is_some())));
+    Some(std::sync::Arc::new(move |cids: &[Link]| daemon::fetch_blocks(&place, cids).is_ok_and(|fetched| fetched.is_some())))
 }
 
 #[cfg(not(feature = "net"))]
 #[allow(clippy::missing_const_for_fn)]
-fn fetch_through_node(_: &mut Catalog, _: &Path) {}
+fn node_fetcher(_: &Path) -> Option<holokeep::store::Fetcher> { None }
 
 /// The repo, having fetched what's under a CID through its running node,
 /// if there is one, and made sure it's this account's to read. A whole
@@ -5021,6 +5031,10 @@ fn standing_given(catalog: &Catalog, what: &str) -> anyhow::Result<holokeep::job
         return Ok(Given::Cid(cid));
     }
     let found = holokeep::fs::find(catalog, &holokeep::fs::soup_path(Path::new(what))).with_context(|| what.to_owned())?;
+    // A mount point is its anchor, which `find` doesn't follow last
+    if let Some(mounted) = found.at.as_ref().map(|at| holokeep::fs::mount_point(catalog, at)).transpose()?.flatten() {
+        return Ok(Given::Cid(mounted));
+    }
     let anchor = found.anchor.with_context(|| format!("{what}: in no anchor, so give its CID"))?;
     Ok(if found.rel.as_os_str().is_empty() {
         Given::Cid(anchor)
@@ -5041,15 +5055,12 @@ fn given_shown(given: &holokeep::job::standing::Given) -> String {
 /// `hk job`: run one, or keep one standing.
 fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
     let dir = repo_dir(repo.clone())?;
-    let (program, inputs, every, each, out, args) = match command {
+    let (file, program, inputs, every, each, out, args) = match command {
         JobCommand::Run { program, inputs, args } => return job_run(repo, &program, inputs, args),
-        JobCommand::Add { program, inputs, every, each, out, args } => (program, inputs, every, each, out, args),
+        JobCommand::Add { file, program, inputs, every, each, out, args } => (file, program, inputs, every, each, out, args),
         JobCommand::Ls => return jobs_standing(&dir),
-        JobCommand::Rm { cid } => {
-            anyhow::ensure!(holokeep::job::standing::remove(&dir, &cid)?, "{cid}: no standing job here");
-            return Ok(());
-        },
     };
+    let jobs = standing_in(&file)?;
     let catalog = repo_as_written(repo)?;
     // By its name, it's what's in jobs/ by that name whenever it's looked at
     let program = match (program.contains('/'), holokeep::fs::job_named(&catalog, &program)?, catalog.root_anchor()?) {
@@ -5074,29 +5085,51 @@ fn job(repo: Option<PathBuf>, command: JobCommand) -> anyhow::Result<()> {
     }).transpose()?;
     drop(catalog);
     let standing = holokeep::job::standing::Standing { program, args, inputs, each, out };
-    out!("{}", holokeep::job::standing::add(&dir, &standing)?);
+    standing.check()?;
+    std::fs::create_dir_all(&jobs).with_context(|| jobs.display().to_string())?;
+    std::fs::write(&file, standing.text()?).with_context(|| file.display().to_string())?;
     Ok(())
 }
 
-/// `hk job ls`: each standing job, what it's given, and what it is now.
+/// The soup's jobs/ a standing job's file is in, as it must be to stand:
+/// `<soup>/jobs/<name>.job`.
+fn standing_in(file: &Path) -> anyhow::Result<PathBuf> {
+    use holokeep::job::standing::SUFFIX;
+    let file = std::path::absolute(file)?;
+    let named = file.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(SUFFIX)).is_some_and(|name| !name.is_empty());
+    let jobs = file.parent().filter(|jobs| jobs.file_name() == Some(std::ffi::OsStr::new(holokeep::fs::JOBS)));
+    let soup = jobs.and_then(Path::parent).and_then(|soup| soup.canonicalize().ok());
+    match jobs {
+        Some(jobs) if named && soup.is_some_and(|soup| holokeep::fs::mount_points().contains(&soup)) => Ok(jobs.to_path_buf()),
+        _ => anyhow::bail!("{}: a standing job stands in the soup's {}/, as <soup>/{1}/<name>{SUFFIX}", file.display(), holokeep::fs::JOBS),
+    }
+}
+
+/// `hk job ls`: each standing job, which machine runs it, what it's
+/// given, and what it is now.
 fn jobs_standing(dir: &Path) -> anyhow::Result<()> {
-    let catalog = open_repo(Some(dir.to_path_buf()))?;
-    for cid in holokeep::job::standing::listed(dir)? {
-        let standing = holokeep::job::standing::Standing::read(&catalog, &cid)?;
-        let now = match standing.now(&catalog)? {
-            None => "waiting for what it reads to be something".to_owned(),
-            Some(_) if standing.each.is_some() => standing.out.as_ref().map(|out| catalog.anchor_value(out)).transpose()?.flatten()
-                .map_or_else(|| "run on each file".to_owned(), |made| format!("made {made} so far")),
-            Some(job) => match holokeep::job::had(&catalog, &job.cid())? {
-                Some(ran) => match ran.ended {
-                    holokeep::job::Ended::Exit(0) => format!("made {}", ran.out),
-                    holokeep::job::Ended::Exit(code) => format!("ended with {code}"),
-                    holokeep::job::Ended::Trap(why) => format!("went wrong: {}", one_line(&why)),
-                },
-                None => "to run".to_owned(),
+    let mut catalog = open_repo(Some(dir.to_path_buf()))?;
+    fetch_through_node(&mut catalog, dir);
+    on_machine(&mut catalog, dir);
+    let online = online_peers(dir)?;
+    let names = machines_called(&catalog)?;
+    let mine = catalog.mine();
+    for (name, file) in holokeep::job::standing::listed(&catalog)? {
+        let standing = match holokeep::job::standing::Standing::read(&catalog, &file) {
+            Ok(standing) => standing,
+            Err(e) => {
+                out!("{name}\t{e}");
+                continue;
             },
         };
-        out!("{cid}\t{}\t{now}", given_shown(&standing.program));
+        let pinned: Vec<String> = catalog.pinned_devices(file.multihash())?.iter().map(|key| names.get(&key.to_bytes()).cloned().unwrap_or_else(|| holokeep::keys::peer_id(key))).collect();
+        let by = match holokeep::job::standing::runner(&catalog, &name, &file, &online)? {
+            Some(key) if mine.contains(&key) => "run here".to_owned(),
+            Some(key) => format!("run by {}", names.get(&key.to_bytes()).cloned().unwrap_or_else(|| holokeep::keys::peer_id(&key))),
+            None => "run by none online".to_owned(),
+        };
+        let by = if pinned.is_empty() { by } else { format!("{by}, pinned on {}", pinned.join(", ")) };
+        out!("{name}\t{by}\t{}\t{}", given_shown(&standing.program), standing_now(&catalog, &standing)?);
         for (name, given) in &standing.inputs {
             out!("\tin/{name}\t{}", given_shown(given));
         }
@@ -5108,6 +5141,40 @@ fn jobs_standing(dir: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What a standing job is now, as `hk job ls` says it.
+fn standing_now(catalog: &Catalog, standing: &holokeep::job::standing::Standing) -> anyhow::Result<String> {
+    Ok(match standing.now(catalog)? {
+        None => "waiting for what it reads to be something".to_owned(),
+        Some(_) if standing.each.is_some() => standing.out.as_ref().map(|out| catalog.anchor_value(out)).transpose()?.flatten()
+            .map_or_else(|| "run on each file".to_owned(), |made| format!("made {made} so far")),
+        Some(job) => match holokeep::job::had(catalog, &job.cid())? {
+            Some(ran) => match ran.ended {
+                holokeep::job::Ended::Exit(0) => format!("made {}", ran.out),
+                holokeep::job::Ended::Exit(code) => format!("ended with {code}"),
+                holokeep::job::Ended::Trap(why) => format!("went wrong: {}", one_line(&why)),
+            },
+            None => "to run".to_owned(),
+        },
+    })
+}
+
+/// The peers the running node's connected to, by peer ID: none if no node runs.
+#[cfg(feature = "net")]
+fn online_peers(dir: &Path) -> anyhow::Result<std::collections::HashSet<String>> {
+    let lines = holokeep::net::daemon::ask(&holokeep::net::mesh::Place::main(dir), "peers")?.unwrap_or_default();
+    Ok(lines.iter().filter_map(|line| {
+        let mut fields = line.split('\t');
+        let peer = fields.next()?;
+        fields.next()?.starts_with("connected").then(|| peer.to_owned())
+    }).collect())
+}
+
+#[cfg(not(feature = "net"))]
+#[allow(clippy::unnecessary_wraps)]
+fn online_peers(_: &Path) -> anyhow::Result<std::collections::HashSet<String>> {
+    Ok(std::collections::HashSet::new())
 }
 
 /// `hk job run`: run a job, or have what it made, showing what it said.
@@ -5124,7 +5191,7 @@ fn job_run(repo: Option<PathBuf>, program: &str, inputs: Vec<String>, args: Vec<
     }
     drop(catalog);
     let job = holokeep::job::Job { program, args, inputs: given };
-    let (ran, had) = holokeep::job::run(&dir, &job, true)?;
+    let (ran, had) = holokeep::job::run(&dir, &job, true, node_fetcher(&dir).as_ref())?;
     let catalog = open_repo(Some(dir))?;
     if had {
         io::stdout().write_all(&holokeep::export::read_at(&catalog, &ran.stdout, 0, usize::MAX)?)?;
@@ -6687,15 +6754,54 @@ fn lost(repo: Option<PathBuf>, command: LostCommand) -> anyhow::Result<()> {
     Ok(out.flush()?)
 }
 
+/// A machine `--on` names, by its name in the soup's machines/ or its
+/// peer ID: as `machines/` shows it, or one a device was split from.
+fn machine_named(dir: Option<&PathBuf>, repo: &Catalog, name: &str) -> anyhow::Result<Link> {
+    #[cfg(feature = "net")]
+    if let Some(dir) = dir {
+        return device_named(dir, repo, name).with_context(|| format!("no machine {name:?}: it's one in the soup's machines/"));
+    }
+    #[cfg(not(feature = "net"))]
+    let _ = dir;
+    holokeep::machine::named(repo, name)?.with_context(|| format!("no machine {name:?}: it's one in the soup's machines/"))
+}
+
+/// What machines are called, by their keys' bytes, to say where things
+/// are pinned or run: as the soup's machines/ names them, else by the
+/// name given them, as a machine a device was split from has.
+fn machines_called(repo: &Catalog) -> anyhow::Result<std::collections::HashMap<Vec<u8>, String>> {
+    let mut names: std::collections::HashMap<Vec<u8>, String> = repo.device_names()?.into_iter().map(|(key, name)| (key.to_bytes(), name)).collect();
+    names.extend(holokeep::machine::known(repo)?.into_iter().map(|(name, key)| (key.to_bytes(), name)));
+    Ok(names)
+}
+
+/// Say which machine a repo's on, by its node's key, if it has one: so
+/// what's pinned on it by that is known as this machine's.
+#[cfg(feature = "net")]
+fn on_machine(repo: &mut Catalog, dir: &Path) {
+    if let Ok(key) = holokeep::net::mesh::node_key(dir)
+        && let Some(machine) = holokeep::keys::from_peer_id(&key.public().to_peer_id().to_string())
+    {
+        repo.set_machine(machine);
+    }
+}
+
+#[cfg(not(feature = "net"))]
+#[allow(clippy::missing_const_for_fn)]
+fn on_machine(_: &mut Catalog, _: &Path) {}
+
 fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match command {
         KeepCommand::Add { cids, copies, on } => {
             let cids = names_in(cids, &repo, false)?;
-            let on = on.iter().map(|name| holokeep::machine::named(&repo, name)?.with_context(|| format!("no machine {name:?}: it's one in the soup's machines/"))).collect::<anyhow::Result<Vec<_>>>()?;
+            let on = on.iter().map(|name| machine_named(dir, &repo, name)).collect::<anyhow::Result<Vec<_>>>()?;
             hold_all(dir, &repo, &cids)?;
-            let me = repo.signer().map(holokeep::keys::Key::id);
-            let looked = if on.iter().any(|device| Some(device) == me.as_ref()) { Some(holokeep::pin::look(&repo)?) } else { None };
+            if let Some(dir) = dir {
+                on_machine(&mut repo, dir);
+            }
+            let mine = repo.mine();
+            let looked = if on.iter().any(|device| mine.contains(device)) { Some(holokeep::pin::look(&repo)?) } else { None };
             repo.batch(|repo| {
                 for cid in &cids {
                     let keep = repo.keep_on(cid, copies, &on)?;
@@ -6727,8 +6833,8 @@ fn keep(dir: Option<&PathBuf>, mut repo: Catalog, command: KeepCommand) -> anyho
             for cid in claims.keeps()? {
                 writeln!(out, "{}", brief(&cid))?;
             }
-            let machines = holokeep::machine::known(&repo)?;
-            let named = |device: &Link| machines.iter().find(|(_, key)| key == device).map_or_else(|| holokeep::keys::peer_id(device), |(name, _)| name.clone());
+            let called = machines_called(&repo)?;
+            let named = |device: &Link| called.get(&device.to_bytes()).cloned().unwrap_or_else(|| holokeep::keys::peer_id(device));
             for pin in claims.pins()? {
                 let on: Vec<String> = pin.on.iter().map(named).collect();
                 let refused = if pin.refused { ", refused here: no room" } else { "" };

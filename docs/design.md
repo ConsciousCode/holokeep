@@ -130,8 +130,13 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   [The user's say](../agents/memory/decisions/pins-are-keeps-on-machines.md).
 - **A standing job is looked at, not told**: what it reads now makes a job, run unless it
   has been, so a change from the mount, another machine or `hk anchor set` is all had
-  alike, with nothing to keep in step. It's a machine's own, so no two race to set its
-  anchor. [Why](../agents/memory/decisions/standing-jobs-are-open-terms.md).
+  alike, with nothing to keep in step. [Why](../agents/memory/decisions/standing-jobs-are-open-terms.md).
+  It stands in the soup as a file, so every machine knows it, and the one that runs it
+  is worked out, not chosen: of those the file's pinned on, else of those holding it,
+  the online one ranking first by rendezvous. Every holder of a block knows the others,
+  so they agree; by the holders of its inputs, a machine would know only of those
+  holding what it holds, and two could each think it theirs, or neither.
+  [The user's say](../agents/memory/decisions/standing-jobs-stand-in-the-soup.md).
   Time and arriving files set one off the same way: the time's given, as `/in/time`,
   when the while it's in began, and each file of a folder is a job of its own, so a
   job stays a function of what it's given, and a file run on once is had after.

@@ -784,3 +784,27 @@ world where the thing under test is the only cause, and the red run is the
 only way I find out whether I did. Second time today a setup answered the
 question for me (the top-level anchors last time). Also pleased that the
 pin's root CID came from the claim itself: the claim already knew.
+
+2026-12-22, jobs placed by pins. The plan I gave the user ("rendezvous among
+holders of its inputs") fell apart on a fact I'd half forgotten: a node only
+remembers who else holds what it holds itself. Every holder of one block sees
+every other holder, so the job's own file is the one thing all of them can
+agree on. Glad I asked rather than built the wrong one.
+
+The mesh found three things the unit tests couldn't. `--out` of a folder at
+the soup's top never worked through the mount (a mount point is a symlink at
+the end of a path, and nothing followed it). A machine has two keys, and my
+pins from yesterday only knew one, so on ender a pin by hostname would have
+been signed and then ignored; the `pinned` scenario passed only because `two`
+has a single key. And the job thread's catalog went stale when the first
+invite gave the account its own key. All three come from the setup being too
+tidy: one key, no mounts. Now the unit tests' `jobs/` is a mount point, and
+the scenario ends pinned on `one`.
+
+Later: a fourth one, and the one I'm least proud of hunting. One run in six,
+`one` ran a job `two` was said to. I guessed twice (an early return, a stale
+catalog), shipped neither as the answer, and only got it by logging the list
+each machine chose among: `one`'s never grew. The daemon swaps in a new node
+when a lone node joins a mesh, and my thread was still holding the old
+node's set of peers. Flaky only because the rendezvous fell `two`'s way one
+run in six. Log first; I know this, and still guessed twice.

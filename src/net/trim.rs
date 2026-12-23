@@ -376,7 +376,6 @@ impl Trim {
     pub fn start(catalog: &Catalog, sightings: &Sightings, peers: &[PeerId], scales: Scales, public: f64, hand_off: bool, keys: impl IntoIterator<Item = Multihash>) -> Result<(Self, Vec<Intent>)> {
         let own = catalog.own_labels()?;
         let droppable = catalog.droppable_volumes()?;
-        let me = catalog.signer().map(crate::keys::Key::id);
         // What can't be handed off or spared may still move here
         let moving = catalog.filesystems()?.len() > 1;
         let mut trim = Self {
@@ -397,7 +396,7 @@ impl Trim {
                 continue;
             }
             // What's pinned here is held whatever space costs (see `pin`)
-            if let Some(me) = &me && catalog.pinned_on(key.as_ref(), me)? {
+            if catalog.pinned_here(key.as_ref())? {
                 continue;
             }
             if !catalog.can_drop(key.as_ref(), &droppable)? {

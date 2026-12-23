@@ -76,3 +76,19 @@ fn pins_are_held_oldest_first_within_the_capacity_and_what_they_lack_is_found() 
     assert_eq!(lacking, leaves);
     assert!(leaves.iter().all(|leaf| !catalog.has(leaf.parse::<Link>().expect("cid").multihash()).expect("has")));
 }
+
+#[test]
+fn a_pin_naming_this_machine_s_node_is_this_machine_s_though_its_account_signs_with_another_key() {
+    let scratch = Scratch::new("pins-machine");
+    let mut catalog = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let root = folder(&mut catalog, &scratch.path().join("pinned"), 2, 1000);
+    let machine = Key::generate().expect("key").id();
+    catalog.keep_on(&root, None, std::slice::from_ref(&machine)).expect("pin");
+    assert_eq!(look(&catalog).expect("look").held, 0, "not known as this machine's yet");
+    assert!(!catalog.pinned_here(root.multihash()).expect("pinned"));
+
+    catalog.set_machine(machine.clone());
+    assert_eq!(catalog.mine().first(), Some(&machine), "the node's key first");
+    assert_eq!(look(&catalog).expect("look").held, 1);
+    assert!(catalog.pinned_here(root.multihash()).expect("pinned"));
+}

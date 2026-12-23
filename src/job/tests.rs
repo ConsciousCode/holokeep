@@ -49,13 +49,42 @@ fn walking(scratch: &Scratch, repo: &str, args: &[&str]) -> (std::path::PathBuf,
 
 fn kept(scratch: &Scratch) -> std::path::PathBuf { scratch.path().join("kept") }
 
+/// Stand a job in the soup, as `jobs/<name>.job`, made of what's in
+/// `jobs`; or, with none, take it away. `jobs/` is a mount point at the
+/// root anchor's top, as a folder made there through the mount is. Its file.
+fn stand(catalog: &mut Catalog, jobs: &Path, name: &str, standing: Option<&super::standing::Standing>) -> Option<Link> {
+    let file = jobs.join(format!("{name}{}", super::standing::SUFFIX));
+    fs::create_dir_all(jobs).expect("mkdir");
+    match standing {
+        Some(standing) => fs::write(&file, standing.text().expect("text")).expect("write"),
+        None => fs::remove_file(&file).expect("remove"),
+    }
+    let value = add(catalog, jobs);
+    let anchor = catalog.new_anchor().expect("anchor");
+    catalog.set_anchor(&anchor, &value).expect("set");
+    let top = jobs.with_extension("top");
+    fs::create_dir_all(&top).expect("mkdir");
+    let link = top.join(crate::fs::JOBS);
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(format!("/anchors/{anchor}"), &link).expect("symlink");
+    let root = catalog.root_anchor().expect("root").expect("a root");
+    let top = add(catalog, &top);
+    catalog.set_anchor(&root, &top).expect("set");
+    standing.map(|_| at(catalog, &value, &format!("{name}{}", super::standing::SUFFIX)))
+}
+
+/// A look at the standing jobs this machine runs, alone.
+fn pass(repo: &Path, catalog: &Catalog, looks: &mut super::standing::Looks) -> usize {
+    super::standing::pass(super::standing::Here { repo, catalog, through: None }, looks, &std::collections::HashSet::new()).expect("pass")
+}
+
 #[test]
 fn a_job_reads_only_what_it_s_given_and_what_it_leaves_in_out_is_what_it_made() {
     let scratch = Scratch::new("job-walk");
     let dir = kept(&scratch);
     for (by, repo) in [(By::Interpreted, "interpreted"), (By::Compiled(Some(&dir)), "compiled")] {
         let (repo, job) = walking(&scratch, repo, &["hello", "there"]);
-        let (ran, had_it) = run_by(&repo, &job, false, by).expect("run");
+        let (ran, had_it) = run_by(&repo, &job, false, by, None).expect("run");
         assert!(!had_it);
         let catalog = Catalog::open_repo(&repo).expect("catalog");
         let said = text(&catalog, &ran.stdout);
@@ -75,15 +104,15 @@ fn a_job_run_again_is_had_not_run_and_is_the_same_wherever_and_however_it_s_run(
     let scratch = Scratch::new("job-again");
     let dir = kept(&scratch);
     let (repo, job) = walking(&scratch, "repo", &[]);
-    let (ran, _) = run_by(&repo, &job, false, By::Interpreted).expect("run");
+    let (ran, _) = run_by(&repo, &job, false, By::Interpreted, None).expect("run");
     let catalog = Catalog::open_repo(&repo).expect("catalog");
     assert_eq!(had(&catalog, &job.cid()).expect("had"), Some(ran.clone()));
-    assert_eq!(run_by(&repo, &job, false, By::Interpreted).expect("again"), (ran.clone(), true));
+    assert_eq!(run_by(&repo, &job, false, By::Interpreted, None).expect("again"), (ran.clone(), true));
 
     // Another repo, compiled afresh, makes the same, and keeps what it's compiled to
     let (elsewhere, same) = walking(&scratch, "elsewhere", &[]);
     assert_eq!(same, job);
-    let (there, had_it): (Ran, bool) = run_by(&elsewhere, &job, false, By::Compiled(Some(&dir))).expect("run");
+    let (there, had_it): (Ran, bool) = run_by(&elsewhere, &job, false, By::Compiled(Some(&dir)), None).expect("run");
     assert!(!had_it);
     assert_eq!(there, ran);
     if cfg!(feature = "compile") {
@@ -98,7 +127,7 @@ fn a_job_ends_as_its_program_says() {
     let dir = kept(&scratch);
     for (by, repo) in [(By::Interpreted, "interpreted"), (By::Compiled(Some(&dir)), "compiled")] {
         let (repo, job) = walking(&scratch, repo, &["fail"]);
-        assert_eq!(run_by(&repo, &job, false, by).expect("run").0.ended, Ended::Exit(3), "{by:?}");
+        assert_eq!(run_by(&repo, &job, false, by, None).expect("run").0.ended, Ended::Exit(3), "{by:?}");
     }
 }
 
@@ -124,7 +153,7 @@ fn a_job_is_had_only_as_its_user_says_it_ran() {
     let lie = forged(&catalog, &job, &Key::generate().expect("key"));
     assert_eq!(had(&catalog, &job.cid()).expect("had"), None, "a stranger's word");
     drop(catalog);
-    let (ran, had_it) = run_by(&repo, &job, false, By::Interpreted).expect("run");
+    let (ran, had_it) = run_by(&repo, &job, false, By::Interpreted, None).expect("run");
     assert!(!had_it, "run, not had");
     assert_ne!(ran, lie);
     assert_eq!(had(&Catalog::open_repo(&repo).expect("catalog"), &job.cid()).expect("had"), Some(ran), "its own word");
@@ -141,24 +170,25 @@ fn a_job_is_had_only_as_its_user_says_it_ran() {
 
 #[test]
 fn a_standing_job_runs_as_what_it_reads_changes_and_puts_what_it_made_where_it_says() {
-    use super::standing::{Given, Looks, Standing, add as stand, pass, remove};
+    use super::standing::{Given, Looks, Standing};
     let scratch = Scratch::new("job-standing");
+    let top = scratch.path().join("top");
     let (repo, job) = walking(&scratch, "repo", &[]);
     let mut catalog = Catalog::open_repo(&repo).expect("catalog");
     let (notes, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
     let inputs = BTreeMap::from([("all".to_owned(), Given::Cid(notes.clone())), ("sub".to_owned(), Given::At { anchor: notes.clone(), path: "sub".to_owned() })]);
     let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs, each: None, out: Some(made.clone()) };
-    let cid = stand(&repo, &standing).expect("add");
+    stand(&mut catalog, &top, "walk", Some(&standing));
     let mut failed = Looks::default();
     let counts = |catalog: &Catalog| text(catalog, &at(catalog, &catalog.anchor_value(&made).expect("value").expect("made"), "counts"));
 
     // What it reads is nothing yet, so nor is it
-    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0);
+    assert_eq!(pass(&repo, &catalog, &mut failed), 0);
     assert_eq!(catalog.anchor_value(&made).expect("value"), None);
     catalog.set_anchor(&notes, job.inputs.get("dir").expect("dir")).expect("set");
-    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 1);
+    assert_eq!(pass(&repo, &catalog, &mut failed), 1);
     assert_eq!(counts(&catalog), "all/a.txt 2\nall/sub/b.txt 3\nsub/b.txt 3\n");
-    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0, "had, not run again");
+    assert_eq!(pass(&repo, &catalog, &mut failed), 0, "had, not run again");
 
     // What it reads changed, it's run again
     let more = scratch.path().join("more");
@@ -166,30 +196,31 @@ fn a_standing_job_runs_as_what_it_reads_changes_and_puts_what_it_made_where_it_s
     fs::write(more.join("sub/c.txt"), "c\n").expect("write");
     let more = add(&mut catalog, &more);
     catalog.set_anchor(&notes, &more).expect("set");
-    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 1);
+    assert_eq!(pass(&repo, &catalog, &mut failed), 1);
     assert_eq!(counts(&catalog), "all/sub/c.txt 1\nsub/c.txt 1\n");
 
     // What it makes can't go where it reads, or it would run for ever
-    assert!(stand(&repo, &Standing { out: Some(notes.clone()), ..standing }).is_err());
+    assert!(Standing { out: Some(notes.clone()), ..standing }.check().is_err());
 
-    // Stopped, it's run no more
-    assert!(remove(&repo, &cid).expect("remove"));
+    // Taken away, it's run no more
+    stand(&mut catalog, &top, "walk", None);
     catalog.set_anchor(&notes, job.inputs.get("one").expect("one")).expect("set");
-    assert_eq!(pass(&repo, &catalog, &mut failed).expect("pass"), 0);
+    assert_eq!(pass(&repo, &catalog, &mut failed), 0);
     assert_eq!(counts(&catalog), "all/sub/c.txt 1\nsub/c.txt 1\n");
 }
 
 #[test]
 fn a_standing_job_on_each_file_runs_on_those_that_arrive_and_puts_what_each_made_by_its_path() {
-    use super::standing::{Given, Looks, Standing, add as stand, pass};
+    use super::standing::{Given, Looks, Standing};
     let scratch = Scratch::new("job-each");
+    let top = scratch.path().join("top");
     let (repo, job) = walking(&scratch, "repo", &[]);
     let mut catalog = Catalog::open_repo(&repo).expect("catalog");
     let (folder, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
     let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs: BTreeMap::new(), each: Some(("file".to_owned(), Given::Cid(folder.clone()))), out: Some(made.clone()) };
-    stand(&repo, &standing).expect("add");
-    assert!(stand(&repo, &Standing { inputs: BTreeMap::from([("file".to_owned(), Given::Cid(folder.clone()))]), ..standing.clone() }).is_err(), "given twice");
-    assert!(stand(&repo, &Standing { out: Some(folder.clone()), ..standing }).is_err(), "made where it reads");
+    stand(&mut catalog, &top, "each", Some(&standing));
+    assert!(Standing { inputs: BTreeMap::from([("file".to_owned(), Given::Cid(folder.clone()))]), ..standing.clone() }.check().is_err(), "given twice");
+    assert!(Standing { out: Some(folder.clone()), ..standing }.check().is_err(), "made where it reads");
     let mut looks = Looks::default();
     let counts = |catalog: &Catalog, path: &str| text(catalog, &at(catalog, &catalog.anchor_value(&made).expect("value").expect("made"), &format!("{path}/counts")));
 
@@ -201,30 +232,30 @@ fn a_standing_job_on_each_file_runs_on_those_that_arrive_and_puts_what_each_made
     fs::write(given.join("fail"), "no\n").expect("write");
     let first = add(&mut catalog, &given);
     catalog.set_anchor(&folder, &first).expect("set");
-    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 3);
+    assert_eq!(pass(&repo, &catalog, &mut looks), 3);
     assert_eq!(counts(&catalog, "a.txt"), "file 2\n");
     assert_eq!(counts(&catalog, "sub/b.txt"), "file 3\n");
     let top: Vec<_> = export::list(&catalog, &catalog.anchor_value(&made).expect("value").expect("made")).expect("list").into_iter().map(|entry| entry.name).collect();
     assert_eq!(top, [b"a.txt".to_vec(), b"sub".to_vec()], "what failed is left out");
     let b = at(&catalog, &first, "sub/b.txt");
     assert!(had(&catalog, &Job { program: job.program, args: vec!["sub/b.txt".to_owned()], inputs: BTreeMap::from([("file".to_owned(), b)]) }.cid()).expect("had").is_some(), "asked with its path");
-    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 0, "had, not run again");
+    assert_eq!(pass(&repo, &catalog, &mut looks), 0, "had, not run again");
 
     // A file arrives: it alone is run
     fs::write(given.join("sub/c.txt"), "c\n").expect("write");
     let second = add(&mut catalog, &given);
     catalog.set_anchor(&folder, &second).expect("set");
-    assert_eq!(pass(&repo, &catalog, &mut Looks::default()).expect("pass"), 1, "only what's new, though nothing's remembered");
+    assert_eq!(pass(&repo, &catalog, &mut Looks::default()), 1, "only what's new, though nothing's remembered");
     assert_eq!(counts(&catalog, "sub/c.txt"), "file 1\n");
     assert_eq!(counts(&catalog, "a.txt"), "file 2\n");
 }
 
 #[test]
 fn a_standing_job_every_while_is_given_when_the_while_began_and_run_again_in_the_next() {
-    use super::standing::{Given, Looks, Standing, TIME, add as stand, pass};
+    use super::standing::{Given, Looks, Standing, TIME};
     let scratch = Scratch::new("job-every");
     let (repo, job) = walking(&scratch, "repo", &[]);
-    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
     let made = catalog.new_anchor().expect("anchor");
     let since = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("since").as_secs();
     let daily = Standing { program: Given::Cid(job.program), args: Vec::new(), inputs: BTreeMap::from([(TIME.to_owned(), Given::Every(86_400))]), each: None, out: None };
@@ -233,12 +264,54 @@ fn a_standing_job_every_while_is_given_when_the_while_began_and_run_again_in_the
     assert!(began.is_multiple_of(86_400) && began <= after && before.saturating_sub(began) < 86_400, "{began}");
 
     let secondly = Standing { inputs: BTreeMap::from([(TIME.to_owned(), Given::Every(1))]), out: Some(made.clone()), ..daily };
-    stand(&repo, &secondly).expect("add");
+    stand(&mut catalog, &scratch.path().join("top"), "secondly", Some(&secondly));
     let mut looks = Looks::default();
-    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 1);
+    assert_eq!(pass(&repo, &catalog, &mut looks), 1);
     let first = catalog.anchor_value(&made).expect("value");
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    assert_eq!(pass(&repo, &catalog, &mut looks).expect("pass"), 1, "a new while");
+    assert_eq!(pass(&repo, &catalog, &mut looks), 1, "a new while");
     assert_eq!(text(&catalog, &at(&catalog, &catalog.anchor_value(&made).expect("value").expect("made"), "counts")), "time 1\n");
     assert!(first.is_some());
+}
+
+#[test]
+fn a_standing_job_is_run_by_the_machine_it_s_pinned_on_that_s_online_else_by_one_holding_it() {
+    use super::standing::{Given, Looks, Standing, first, runner};
+    use std::collections::HashSet;
+    let scratch = Scratch::new("job-runner");
+    let (repo, job) = walking(&scratch, "repo", &[]);
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let top = scratch.path().join("top");
+    let made = catalog.new_anchor().expect("anchor");
+    let standing = Standing { program: Given::Cid(job.program.clone()), args: Vec::new(), inputs: job.inputs.iter().map(|(name, cid)| (name.clone(), Given::Cid(cid.clone()))).collect(), each: None, out: Some(made.clone()) };
+    let file = stand(&mut catalog, &top, "walk", Some(&standing)).expect("file");
+    let me = catalog.signer().expect("signer").id();
+    let other = Key::generate().expect("key").id();
+    let (none, up) = (HashSet::new(), HashSet::from([crate::keys::peer_id(&other)]));
+
+    // Pinned nowhere, it's run by whichever machine holding it ranks
+    // first: here, holding it alone, for none else is said to
+    assert_eq!(runner(&catalog, "walk", &file, &none).expect("runner"), Some(me.clone()));
+
+    // Pinned on another, it's run there, once that's online, and not here
+    catalog.keep_on(&file, None, std::slice::from_ref(&other)).expect("pin");
+    assert_eq!(runner(&catalog, "walk", &file, &none).expect("runner"), None, "none it's pinned on is online");
+    assert_eq!(runner(&catalog, "walk", &file, &up).expect("runner"), Some(other.clone()));
+    let mut looks = Looks::default();
+    assert_eq!(super::standing::pass(super::standing::Here { repo: &repo, catalog: &catalog, through: None }, &mut looks, &up).expect("pass"), 0);
+    assert_eq!(catalog.anchor_value(&made).expect("value"), None, "not run here");
+
+    // Pinned here too, it's whichever of the two ranks first for its name
+    catalog.keep_on(&file, None, std::slice::from_ref(&me)).expect("pin");
+    let ranked = first("walk", [me.clone(), other.clone()]);
+    assert_eq!(ranked, first("walk", [other.clone(), me.clone()]), "whatever the order");
+    assert_eq!(runner(&catalog, "walk", &file, &up).expect("runner"), ranked);
+    assert_eq!(runner(&catalog, "walk", &file, &none).expect("runner"), Some(me.clone()), "the other's away");
+    assert_eq!(pass(&repo, &catalog, &mut looks), 1);
+    assert!(catalog.anchor_value(&made).expect("value").is_some());
+
+    // Names spread over machines
+    let names: Vec<String> = (0..64).map(|n| format!("job{n}")).collect();
+    let mine = names.iter().filter(|name| first(name, [me.clone(), other.clone()]) == Some(me.clone())).count();
+    assert!((16..=48).contains(&mine), "{mine} of 64");
 }

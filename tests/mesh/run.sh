@@ -93,6 +93,7 @@ machine() {
         -v "$PWD/target/release/hk:/usr/local/bin/hk:ro" \
         -v "$PWD/views:/views:ro" -v "$PWD/tests/mesh/numbers.bz2:/fixtures/numbers.bz2:ro" \
         -v "$PWD/tests/mesh/tiny9p.py:/usr/local/share/tiny9p.py:ro" \
+        -v "$PWD/tests/jobs/walk.wasm:/fixtures/walk.wasm:ro" \
         -e HK_PASSPHRASE=mesh-test \
         "$image" sleep infinity >/dev/null
     nodes+=("$run-$name")
@@ -1111,6 +1112,59 @@ scenario_pinned() {
     node_up two $args
 }
 
+# Which machine a node says runs the standing job walk
+runs_walk() {
+    local said
+    said=$(sh_on "$1" 'hk job ls' | awk -F'\t' '$1 == "walk" { print $2 }')
+    case $said in
+        "run here"*) echo "$1" ;;
+        "run by none"*) ;;
+        "run by "*) said=${said#run by }; echo "${said%%,*}" ;;
+    esac
+}
+same_walk_runner() { [ -n "$(runs_walk one)" ] && [ "$(runs_walk one)" = "$(runs_walk two)" ]; }
+# How many times a node's run walk
+walk_runs() { sh_on "$1" 'grep -c "^standing job walk ran" /tmp/node.log || true'; }
+
+# A standing job in the soup's jobs/ is run by one of the machines holding
+# it, the same one whichever is asked, fetching what it reads; pinned on
+# the other, it's run there
+scenario_standing() {
+    local program runner other before
+    program=$(on one hk add -q /fixtures/walk.wasm | tail -1)
+    sh_on one 'mkdir /soup/standing-in /soup/standing-out && echo one > /soup/standing-in/a'
+    # Refused till the folder's committed as an anchor of its own
+    wait_for "one to write a standing job" on one hk job add /soup/jobs/walk.job "$program" --in in=/soup/standing-in --out /soup/standing-out
+    ! on one hk job add /tmp/walk.job "$program" 2>/dev/null || fail "a standing job was written outside the soup's jobs/"
+    wait_for "the job to have run" holds one /soup/standing-out/counts "in/a 1"
+    wait_for "one and two to say the same machine runs it" same_walk_runner
+    runner=$(runs_walk one)
+    case $runner in one) other=two ;; two) other=one ;; *) fail "run by $runner" ;; esac
+    # What it reads changes: the machine said runs it, and it alone
+    before=$(walk_runs "$other")
+    sh_on two 'echo two > /soup/standing-in/b'
+    wait_for "the job to have run again" holds one /soup/standing-out/counts "$(printf 'in/a 1\nin/b 1')"
+    [ "$(walk_runs "$other")" = "$before" ] || fail "$other ran the job, though $runner's said to"
+    # Pinned on the other, it's run there
+    on one hk keep add --on "$other" /soup/jobs/walk.job >/dev/null || fail "one couldn't pin the job on $other"
+    wait_for "both to say $other runs it" eval '[ "$(runs_walk one)" = "$other" ] && [ "$(runs_walk two)" = "$other" ]'
+    sh_on one 'hk job ls' | grep -q "^walk	run [^	]*, pinned on $other	" || fail "one doesn't say where it's pinned"
+    before=$(walk_runs "$runner")
+    sh_on one 'echo three > /soup/standing-in/c'
+    wait_for "the job to have run on $other" holds two /soup/standing-out/counts "$(printf 'in/a 1\nin/b 1\nin/c 1')"
+    [ "$(walk_runs "$runner")" = "$before" ] || fail "$runner ran the job, though it's pinned on $other"
+    [ "$(walk_runs "$other")" -ge 1 ] || fail "$other never ran it"
+    # one's node key isn't its account's, as a machine set up first's isn't:
+    # pinned on it by its name, the pin's still its own
+    if [ "$other" = two ]; then
+        on one hk keep rm /soup/jobs/walk.job >/dev/null || fail "one couldn't unpin the job"
+        on one hk keep add --on one /soup/jobs/walk.job >/dev/null || fail "one couldn't pin the job on itself"
+        wait_for "both to say one runs it" eval '[ "$(runs_walk one)" = one ] && [ "$(runs_walk two)" = one ]'
+    fi
+    sh_on one 'rm /soup/jobs/walk.job'
+    wait_for "the job to be gone" sh_on two '! hk job ls | grep -q "^walk	"'
+}
+
 scenario_names() {
     local one_peer two_peer
     one_peer=$(on one hk node id)
@@ -1577,7 +1631,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned standing names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

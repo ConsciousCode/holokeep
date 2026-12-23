@@ -618,6 +618,9 @@ fn open_node(place: &Place) -> Result<(Node, bool)> {
     };
     let mut catalog = crate::store::Catalog::open_repo(dir)?;
     catalog.wait_for_writers(WRITER_WAIT)?;
+    if let Some(machine) = crate::keys::from_peer_id(&key.public().to_peer_id().to_string()) {
+        catalog.set_machine(machine);
+    }
     // A mesh for another of the host's accounts holds and hears of its repo
     if let Some(uid) = members.account()? {
         catalog.act_for(uid, crate::keys::account_key(dir, uid)?)?;
@@ -767,7 +770,9 @@ fn notice_change(node: &mut Node, remounts: &mut Remounts, path: PathBuf, again:
 fn join_now(node: &mut Node, alone: &mut bool, place: &Place, listen: &Listen, balance: &Balance) -> Result<bool> {
     match join_mesh(place, listen, balance) {
         Ok(joined) => {
-            if let Some(joined) = joined {
+            if let Some(mut joined) = joined {
+                // Standing jobs were told of the node that was alone
+                joined.take_online(node.online());
                 *node = joined;
                 *alone = false;
             }
@@ -855,7 +860,9 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
         crate::tags::reading::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
-        crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting));
+        let fetching = place.clone();
+        let through: crate::store::Fetcher = std::sync::Arc::new(move |cids: &[crate::model::Link]| fetch_blocks(&fetching, cids).is_ok_and(|fetched| fetched.is_some()));
+        crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting), node.online(), Some(through), crate::keys::from_peer_id(&node.peer_id().to_string()));
     }
     // What a client holds is a cache: what's lost is its member's to say
     let scanning = scanning && node.client_of().is_none();

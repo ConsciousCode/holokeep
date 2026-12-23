@@ -31,7 +31,8 @@ So:
   job is now makes a job, had or run, and `out` set on exit 0. Nothing kept
   between looks, so every way an anchor changes is had the same.
 - **A machine's own** (`<repo>/standing/<cid>`), my choice: no two machines race
-  to set `out`. Into the soup if one wants it on every machine.
+  to set `out`. Into the soup if one wants it on every machine. *Changed in
+  0.20.0: they stand in the soup, see [[standing-jobs-stand-in-the-soup]].*
 - **Kept**: the standing block (and so what it names that's fixed); results only
   while an anchor has them. `hk job run` keeps nothing; left open, as the user
   said.

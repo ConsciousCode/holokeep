@@ -2,9 +2,9 @@
 //! folder like it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::Here;
 use super::super::{Ended, Job};
 use crate::cid::{CidRef as _, Cidv1};
 use crate::dag::{DagLink, DirLayoutBuilder as _, DirLayoutStrategy as _};
@@ -29,10 +29,10 @@ pub type Made = HashMap<(Vec<u8>, Vec<u8>, String), Link>;
 
 /// A look at one standing job's folder.
 pub struct Each<'a> {
-    repo: &'a Path,
+    here: Here<'a>,
     catalog: &'a Catalog,
-    /// The standing job's CID.
-    standing: &'a Link,
+    /// The standing job's name.
+    standing: &'a str,
     /// The job each file's is, but for the file.
     job: &'a Job,
     /// What the file's given as.
@@ -43,11 +43,11 @@ pub struct Each<'a> {
 }
 
 impl<'a> Each<'a> {
-    pub fn new(repo: &'a Path, catalog: &'a Catalog, standing: &'a Link, job: &'a Job, name: &'a str, made: &'a mut Made) -> Self {
+    pub fn new(here: Here<'a>, standing: &'a str, job: &'a Job, name: &'a str, made: &'a mut Made) -> Self {
         if made.len() > MADE_MOST {
             made.clear();
         }
-        Self { repo, catalog, standing, job, name, made, until: Instant::now().checked_add(WHILE).unwrap_or_else(Instant::now), ran: 0 }
+        Self { here, catalog: here.catalog, standing, job, name, made, until: Instant::now().checked_add(WHILE).unwrap_or_else(Instant::now), ran: 0 }
     }
 
     /// What's been made of a folder's files, as a folder like it, and how
@@ -113,7 +113,7 @@ impl<'a> Each<'a> {
         if super::had(self.catalog, &job.cid())?.is_none() && Instant::now() >= self.until {
             return Ok(Came::Later);
         }
-        let (ran, done) = super::ran(self.repo, self.catalog, self.standing, &job)?;
+        let (ran, done) = super::ran(self.here, self.standing, &job)?;
         self.ran = self.ran.saturating_add(usize::from(done));
         Ok(if ran.ended == Ended::Exit(0) && !empty(self.catalog, &ran.out) { Came::Made(ran.out) } else { Came::Nothing })
     }

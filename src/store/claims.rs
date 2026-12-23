@@ -824,7 +824,7 @@ pub(super) fn claim_link(multihash: &[u8]) -> Result<Link> {
 }
 
 /// Rows of (prefix, multihash) as links.
-fn links(rows: impl Iterator<Item = rusqlite::Result<(Vec<u8>, Vec<u8>)>>) -> Result<Vec<Link>> {
+pub(super) fn links(rows: impl Iterator<Item = rusqlite::Result<(Vec<u8>, Vec<u8>)>>) -> Result<Vec<Link>> {
     rows.map(|row| {
         let (prefix, multihash) = row?;
         link(&prefix, &multihash)
@@ -832,7 +832,7 @@ fn links(rows: impl Iterator<Item = rusqlite::Result<(Vec<u8>, Vec<u8>)>>) -> Re
     .collect()
 }
 
-fn pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Vec<u8>)> {
+pub(super) fn pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Vec<u8>)> {
     Ok((row.get(0)?, row.get(1)?))
 }
 

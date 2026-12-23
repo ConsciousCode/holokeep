@@ -624,6 +624,9 @@ pub struct Catalog {
     /// Asks a running node for blocks that aren't here, if this fetches
     /// through one.
     fetcher: Option<Fetcher>,
+    /// The key of the machine this is on, the node's, if it's said: the
+    /// machine pins name, beside the account's own key.
+    machine: Option<Link>,
     /// Blocks found missing in a transaction, which can't wait on the node
     /// writing them, to fetch once it's over.
     missed: std::cell::RefCell<Vec<Link>>,
@@ -2055,7 +2058,7 @@ impl Catalog {
         if let Some(&(v, s)) = placement.iter().find(|&&(v, s)| volumes.get(v).is_none_or(|volume| volume.stores().get(s).is_none())) {
             return Err(Error::UnknownStore(format!("volume {v}, store {s}")));
         }
-        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)), filesystems: Vec::new(), measured: std::cell::Cell::new(None) };
+        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, machine: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)), filesystems: Vec::new(), measured: std::cell::Cell::new(None) };
         for volume in volumes {
             catalog.attach(volume)?;
         }
@@ -3791,6 +3794,41 @@ impl Catalog {
             .exists(params![key.to_bytes(), device.multihash().to_bytes()])?)
     }
 
+    /// The devices a block's pinned on, by their keys, whether each holds
+    /// the pin or has refused it: so every machine says the same.
+    pub fn pinned_devices(&self, key: Key<'_>) -> Result<Vec<Link>> {
+        if self.claims.is_none() || !self.db.conn().prepare_cached("SELECT 1 FROM keep_on LIMIT 1")?.exists([])? {
+            return Ok(Vec::new());
+        }
+        let live = claims::LIVE;
+        let conn = self.db.conn();
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE up (h) AS (
+                     SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
+                     UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h
+                 )
+                 SELECT DISTINCT o.prefix, d.multihash FROM up JOIN claim_targets t ON t.target = up.h JOIN claims c ON c.id = t.claim JOIN keep_on o ON o.claim = c.id
+                     JOIN multihashes d ON d.id = o.device
+                 WHERE c.kind = 'keep' AND {live} ORDER BY d.multihash"
+            ))?;
+        claims::links(stmt.query_map([key.to_bytes()], claims::pair)?)
+    }
+
+    /// The peers other nodes have said hold a block, by peer ID: what this
+    /// node's heard, whether it still believes it or not (see
+    /// `net::durability`), and nothing if it's run no node.
+    pub fn sighted(&self, key: Key<'_>) -> Result<Vec<String>> {
+        let conn = self.db.conn();
+        if !conn.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sightings'")?.exists([])? {
+            return Ok(Vec::new());
+        }
+        let Some(block) = self.db.lookup(key)? else {
+            return Ok(Vec::new());
+        };
+        Ok(conn.prepare_cached("SELECT DISTINCT peer FROM sightings WHERE block = ?1 ORDER BY peer")?.query_map([block], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What a holder reaches, and the holders it reaches, and so on down,
     /// in bytes: what's here; what isn't, as directories' links to it say
     /// it is, with what's below it; and how many blocks are here, and how
@@ -4455,6 +4493,29 @@ impl Catalog {
             return Ok(0);
         };
         self.db.atomically(|| claims.walk_missed_holders())
+    }
+
+    /// Say which machine this is on: its node's key.
+    pub fn set_machine(&mut self, key: Link) {
+        self.machine = Some(key);
+    }
+
+    /// The keys that stand for this machine: its node's, if it's been
+    /// said, then the account's own, whichever a pin or a job names.
+    pub fn mine(&self) -> Vec<Link> {
+        let mut mine: Vec<Link> = self.machine.iter().cloned().collect();
+        mine.extend(self.signer.as_ref().map(crate::keys::Key::id).filter(|key| !mine.contains(key)));
+        mine
+    }
+
+    /// Whether a block's pinned on this machine, by any key of it.
+    pub fn pinned_here(&self, key: Key<'_>) -> Result<bool> {
+        for me in self.mine() {
+            if self.pinned_on(key, &me)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Fetch what isn't here through a running node, as read: as the mount

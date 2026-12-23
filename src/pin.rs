@@ -14,7 +14,6 @@
 //! counts among a block's copies, as any other, so the rest of the mesh
 //! keeps as many as it would without it.
 
-use crate::keys::Key;
 use crate::model::Link;
 use crate::store::{Catalog, Result};
 
@@ -58,15 +57,22 @@ pub fn size(catalog: &Catalog, targets: &[Link]) -> Result<u64> {
     Ok(size)
 }
 
-/// Look at the pins on this machine: hold those that fit, oldest first,
-/// refuse the rest, and find what those it holds lack here.
+/// Look at the pins on this machine, by any key of it: hold those that
+/// fit, oldest first, refuse the rest, and find what those it holds lack
+/// here.
 pub fn look(catalog: &Catalog) -> Result<Looked> {
-    let (Some(me), Some(claims)) = (catalog.signer().map(Key::id), catalog.claims()) else {
+    let Some(claims) = catalog.claims() else {
         return Ok(Looked::default());
     };
+    let mut pins = Vec::new();
+    for me in catalog.mine() {
+        pins.extend(claims.pins_on(&me)?);
+    }
+    pins.sort_by_key(|(id, _, _)| *id);
+    pins.dedup_by_key(|(id, _, _)| *id);
     let mut looked = Looked { capacity: capacity(catalog)?, ..Looked::default() };
     let (mut taken, mut refused, mut held) = (0u64, Vec::new(), Vec::new());
-    for (id, cid, targets) in claims.pins_on(&me)? {
+    for (id, cid, targets) in pins {
         let size = size(catalog, &targets)?;
         if looked.capacity.is_some_and(|capacity| taken.saturating_add(size) > capacity) {
             refused.push(id);

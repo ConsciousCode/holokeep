@@ -319,7 +319,11 @@ only what no other member can take.
 A *pin* says which machine holds a copy, whatever space costs it there (since
 0.19.0): `hk keep add --on bubby <path>` keeps the path, as any keep does, and
 names the machine, by its name in the soup's `machines/` (or its peer ID). The keep
-says the machine's device key, so a machine renamed holds what it held.
+says the machine's key, its node's, so a machine renamed holds what it held. On a
+machine whose account signs with a key of its own (`<login>@<hostname>`, as on one
+set up first, or after `hk device split`), a pin naming either key is its own;
+until 0.20.0 only the account's counted, so a pin by the machine's name was held
+nowhere there.
 
 - The machine named fetches everything the pin keeps that it hasn't got, a batch
   of 512 blocks at a time, looking every 10 seconds, and never trims a copy of
@@ -342,6 +346,8 @@ says the machine's device key, so a machine renamed holds what it held.
   Two pins keeping the same blocks each count them.
 - With no capacity stated, nothing's refused. Only the account a node runs as
   holds its pins; other accounts it serves don't yet.
+- A pin on a standing job's file says which machine runs it (see
+  [[Jobs#Which machine runs it]]).
 
 Tomb the keep (`hk keep rm`) to unpin. Builds before 0.19.0 don't read a keep with
 `on` at all, so on those machines what only a pin keeps isn't kept.

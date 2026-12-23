@@ -62,17 +62,21 @@ doesn't give) isn't kept: nothing's said, so a later hk that can run it will.
 
 A *standing job* is run again whenever what it reads changes (since 0.18.11). Its
 program and inputs may be anchors, or paths in them, read as they are now, and it may
-name an anchor to put what it makes in:
+name an anchor to put what it makes in. It stands in the soup, as a file in `jobs/`
+(since 0.20.0):
 
 ```
-hk job add <program> [--in <name>=<path|cid>]... [--every <while>] [--each <name>=<path|cid>] [--out <anchor>] [-- <args>...]
-hk job ls                # this machine's standing jobs, and what each is now
-hk job rm <cid>          # stop one
+hk job add <soup>/jobs/<name>.job <program> [--in <name>=<path|cid>]... [--every <while>] [--each <name>=<path|cid>] [--out <anchor>] [-- <args>...]
+hk job ls                # the soup's standing jobs, which machine runs each, and what each is now
+rm <soup>/jobs/<name>.job                   # stop one
+hk keep add --on <machine> <soup>/jobs/<name>.job   # have it run there
 ```
 
 A path of the soup is kept as the anchor it's in and the path within it, so it's
 whatever's there each time it's looked at; a CID stays that CID, unless it's an
-anchor's. A program named by its name alone is `jobs/<name>.wasm` at the soup's top,
+anchor's. A folder that's a mount point, as one made at the soup's top is, is kept
+as its anchor, and mount points on a path are followed as the mount does (until
+0.20.0 they weren't, so `--out` of such a folder was refused). A program named by its name alone is `jobs/<name>.wasm` at the soup's top,
 so putting a new one there runs its standing jobs again. `--out` must be an anchor (a
 directory at the soup's top is one) that the job doesn't read, or it would make
 itself run for ever.
@@ -85,6 +89,31 @@ out what's so and makes it so. So a change from anywhere is had at the next look
 the mount, set by `hk anchor set`, or arriving from another machine. While an anchor
 it reads is nothing yet, or a path in one isn't there, it waits. What goes wrong is
 said in the node's log once, until it's something else.
+
+### Which machine runs it
+
+Every machine of the account sees the soup's `jobs/`, and each works out which of them
+runs each job, by the job's name, as every other that knows the same does:
+
+- **Pinned** (see [[Replication and Retention#Pins]]): of the machines its file's
+  pinned on, the online one ranking first. A job pinned on one machine is run there,
+  and nowhere while that's away. Pinned on several, they share their jobs out.
+- **Not pinned**: of the machines holding a copy of its file, the online one ranking
+  first. Each machine knows who else holds the blocks it holds, so the holders all
+  agree, and the job's file is always somewhere.
+
+Ranking is by *rendezvous*: each machine's ranked by a hash of the job's name and its
+key, and the highest wins, so jobs spread over the machines evenly, and one leaving
+moves only its own jobs. "Online" is connected to this machine. While machines
+disagree for a moment, as one's just connected, two may both run a job; it makes the
+same either way, as a job makes the same of the same, and one that's been run
+anywhere is had, not run again, once its result's arrived.
+
+The machine running it fetches what it reads that it doesn't hold, through its node,
+as it's read. So a job over a big folder is best pinned on a machine that holds the
+folder, which a pin on the folder makes so. The node says in its log which machine
+runs each job, and of which it chose (`standing job walk is run here, of 12D3…,
+12D3…`), and again whenever those change.
 
 ### Every while
 
@@ -127,11 +156,14 @@ anchors, or `{anchor, path}`, and with an `out` anchor:
  each: {<name>: <cid> | {anchor, path}}, out: <anchor>}
 ```
 
-A machine's standing jobs are its own: each is a file in `<repo>/standing/`, named
-by the standing job's CID, so it's only run where it was added, and no two machines
-race to set the same anchor. The block is kept (see [[Replication and Retention]]),
-and with it what it names that's fixed. What a job made is kept while an anchor has
-it, as `--out` does.
+Its file in `jobs/` holds that in dag-json, as `hk job add` writes it, so it can be
+read, and changed by hand; one that won't read as a standing job is said by `hk job
+ls`, and not run. The file is kept as anything in the soup is, history and all, but
+what a CID in it names isn't kept by that (see [[Replication and Retention]]). What a
+job made is kept while an anchor has it, as `--out` does.
+
+Until 0.20.0, a machine's standing jobs were its own, in `<repo>/standing/`, and ran
+only there; those aren't read any more. A pin does that now.
 
 ## Compiled
 
@@ -159,8 +191,7 @@ directory's listed in is by name, so neither varies from one run to the next.
 
 ## Still to come
 
-Jobs started by other triggers (a file arriving in a watched folder, a timer); kept
-running, to be attached to from any machine; sent to a machine that holds their inputs; and given a model to
-ask, as a call of hk's treated as pure, rather than a network.
+Jobs kept running, to be attached to from any machine; and given a model to ask, as
+a call of hk's treated as pure, rather than a network.
 
 Source: `src/job.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.

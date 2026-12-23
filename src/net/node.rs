@@ -445,6 +445,8 @@ pub struct Node {
     /// This machine's pins: when they were last looked at, which it's said
     /// it refuses, and the fetch of what they lack, while it's under way.
     pins: Pins,
+    /// The peers connected, by peer ID, as standing jobs are told them.
+    online: crate::job::standing::Online,
     /// How far through lost claims this has looked for what's here.
     lost_cursor: i64,
     /// The trickle's audit under way, and whether more arrived than it
@@ -802,7 +804,7 @@ impl Node {
             trickle_trim: TrickleTrim::default(),
             next_trim: 0,
             weighing: Weighing::default(),
-            lost_scan: None, written_fetch: None, pins: Pins::default(),
+            lost_scan: None, written_fetch: None, pins: Pins::default(), online: crate::job::standing::Online::default(),
             lost_cursor: 0,
             trickling: None,
             cursors,
@@ -3255,6 +3257,19 @@ impl Node {
         self.checks.values().map(Check::waiting).sum()
     }
 
+    /// The peers connected, by peer ID, kept up to date: for standing jobs
+    /// to say which machines are up.
+    pub fn online(&self) -> crate::job::standing::Online {
+        std::sync::Arc::clone(&self.online)
+    }
+
+    /// Keep the peers connected in `online`, as a node this replaces did,
+    /// so whoever was told of that one's is told of this one's: none yet.
+    pub fn take_online(&mut self, online: crate::job::standing::Online) {
+        online.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.online = online;
+    }
+
     /// The members and clients connected: not visitors, who are told
     /// nothing unasked.
     pub fn connected(&self) -> Vec<PeerId> {
@@ -3471,6 +3486,8 @@ impl Node {
         if self.visitors.contains_key(&peer) {
             return Ok(());
         }
+        // First, so standing jobs know it's up whatever fails below
+        self.online.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(peer.to_string());
         // A client's told of no members, and tells its member of none
         if !self.is_client(&peer) && self.client_of.is_none() {
             let roster = self.roster()?;
@@ -3515,6 +3532,7 @@ impl Node {
         self.hosts_said.remove(peer);
         self.heard.remove(peer);
         self.sightings.disconnected(peer);
+        self.online.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&peer.to_string());
         self.trickle.alarm();
     }
 
