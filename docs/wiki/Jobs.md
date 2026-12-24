@@ -321,6 +321,36 @@ with up to 1,000 tokens for the answer: a model that thinks before it answers sp
 some of them thinking, and one given too few runs out before it says anything, which
 the error says as `having stopped: length`.
 
+`--in guide=<note>` guides it: what the note says is added to what the model's asked,
+so one folder's summaries and tags can be steered without building the job again,
+and changing the guide asks again of every note. For films, say:
+
+```
+Each note is a film. Say what happens in it in one sentence, as a blurb would,
+without spoilers. Tags are its genres, themes, mood, setting and era: never
+"movie" or "film", nor its title, year or anyone's name.
+```
+
+A note that's only a title and an IMDb number gives a model little to go on, so the
+repository's `jobs/imdb` puts more beside it. Given IMDb's datasets (the
+`.tsv.gz` files of <https://datasets.imdbws.com>, free for personal use: about
+1.4 GB, 7 GB unpacked) as `/in/imdb` and a folder of notes as `/in/notes`, it copies
+each note naming its film by a line `imdb: <id>` with the film's title, year,
+runtime, genres, directors, writers, cast and rating at its top, as front matter,
+and any other note as it is. It reads the tables a row at a time, keeping only the
+rows of the notes' films: about a minute and a half for all of them, run again only
+when a note or the datasets change. Standing jobs are run one at a time, so the
+machine's others wait meanwhile, and it's best pinned where the datasets are, as
+any job over a big folder is. Tagging what it makes rather than the notes:
+
+```
+mkdir ~/soup/movie-facts
+hk job add ~/soup/jobs/movie-facts.job imdb --in imdb=$HOME/soup/Data/imdb \
+    --in notes=$HOME/soup/personal/Movies --out ~/soup/movie-facts
+hk job add ~/soup/jobs/tag-movies.job tag --each note=$HOME/soup/movie-facts \
+    --in guide=$HOME/soup/jobs/tag-movies.md --out ~/soup/movie-tags -- fast
+```
+
 What's said of a program's files has every time as the epoch, and the order a
 directory's listed in is by name, so neither varies from one run to the next.
 
@@ -333,4 +363,4 @@ past words (images,
 tool calls, reasoning) as Open Responses has them, and a node might keep the
 server's response IDs to chain requests rather than send the whole conversation.
 
-Source: `src/job.rs`, `src/job/ask.rs`, `src/net/node/ask_model.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
+Source: `src/job.rs`, `src/job/ask.rs`, `src/net/node/ask_model.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`, `jobs/`.

@@ -298,6 +298,19 @@ fn a_note_is_tagged_by_the_model_it_asks_and_anything_else_is_left_be() {
     let (ran, _) = run_by(&repo, &job("Movies/Movies.base"), false, By::Interpreted, None).expect("ran");
     assert!(crate::export::list(&catalog, &ran.out).expect("list").is_empty(), "what isn't a note makes nothing");
     assert_eq!(asks(&heard), 1);
+    let guide = scratch.path().join("guide.md");
+    std::fs::write(&guide, "Say what the film is about.\n").expect("write");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let guide = AnyCid::V1(importer.add_path(&guide, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    drop(catalog);
+    let mut guided = job("Movies/Dune.md");
+    guided.inputs.insert("guide".to_owned(), guide);
+    let (ran, _) = run_by(&repo, &guided, false, By::Interpreted, None).expect("ran");
+    assert_eq!(ran.ended, crate::job::Ended::Exit(0));
+    assert_eq!(asks(&heard), 2, "a guided note is asked anew");
+    let sent = heard.lock().expect("lock").last().expect("heard").0.clone();
+    let instructions = sent["messages"][0]["content"].as_str().expect("instructions");
+    assert!(instructions.starts_with("You tag notes") && instructions.ends_with("For this folder:\n\nSay what the film is about."), "{instructions}");
 }
 
 #[test]

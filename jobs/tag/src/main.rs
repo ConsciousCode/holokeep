@@ -8,6 +8,11 @@
 //! Only notes, `.md` and `.txt`, are tagged; any other file, or one that
 //! isn't text, makes nothing, so it's left out. A note's first 16 KiB are
 //! what's asked about, with room for a model that thinks first to answer.
+//!
+//! Given `/in/guide` too, a note of what to say of the notes of a folder
+//! (what their summaries should say, which tags are worth having), it's
+//! asked to follow that as well, so one folder's tags can be guided
+//! without building the job again.
 
 use std::fs;
 use std::io;
@@ -21,8 +26,11 @@ unsafe extern "C" {
 /// The most of a note asked about.
 const MOST: usize = 16 << 10;
 
+/// Where the guide is, if there's one.
+const GUIDE: &str = "/in/guide";
+
 const INSTRUCTIONS: &str = "You tag notes in a personal archive. Reply with exactly two lines. \
-The first: one plain sentence saying what the note is. \
+The first: one plain sentence saying what the note is about, not that it's a note. \
 The second: `tags:` and then three to six short lowercase tags, separated by commas. \
 Nothing else.";
 
@@ -82,9 +90,14 @@ fn main() -> io::Result<()> {
     while !note.is_char_boundary(end) {
         end -= 1;
     }
+    let instructions = match fs::read_to_string(GUIDE) {
+        Ok(guide) => format!("{INSTRUCTIONS}\n\nFor this folder:\n\n{}", guide.trim()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => INSTRUCTIONS.to_owned(),
+        Err(e) => return Err(e),
+    };
     let request = serde_json::json!({
         "model": role,
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
         "input": format!("The note `{path}`:\n\n{}", &note[..end]),
         "temperature": 0,
         "max_output_tokens": 1000,

@@ -12,6 +12,8 @@ QoL features:
   - eg internally a structure representing edits to a file where CIDs can point into the structure to share common data that can't be represented by blobs and unixfs
 - Auto-importing with some kind of adapter
   - "Consume the universe", some kind of archive of mutable clearnet data
+    - Make it trivial to import the clearnet into holokeep as an archival system, to eventually shift the center of gravity into it
+    - A first test case: a mounted 9P server bridging to Wikipedia, recording each response along with provenance metadata (film plots for `jobs/tag`, say)
   - Connect it to RSS, ATproto, ActivityPub, APIs, on a timer, 
 - Dedicated filesystem for holokeep's particular needs
   - ie you give it a raw disk and it stores data that way rather than through sharding on a host filesystem

@@ -315,3 +315,50 @@ fn a_standing_job_is_run_by_the_machine_it_s_pinned_on_that_s_online_else_by_one
     let mine = names.iter().filter(|name| first(name, [me.clone(), other.clone()]) == Some(me.clone())).count();
     assert!((16..=48).contains(&mine), "{mine} of 64");
 }
+
+/// The job putting what the IMDb datasets say of each film beside its note (`jobs/imdb`).
+const IMDB: &[u8] = include_bytes!("../../jobs/imdb.wasm");
+
+#[test]
+fn each_note_naming_a_film_is_copied_with_what_imdb_says_of_it_and_the_rest_as_they_are() {
+    use std::io::Write as _;
+    let scratch = Scratch::new("job-imdb");
+    let imdb = scratch.path().join("imdb");
+    fs::create_dir_all(&imdb).expect("mkdir");
+    let mut basics = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    basics.write_all(b"tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n\
+tt0115491\tvideo\tAladdin and the King of Thieves\tAladdin and the King of Thieves\t0\t1996\t\\N\t81\tAdventure,Animation\n\
+tt5640450\tmovie\tARQ\tARQ\t0\t2016\t\\N\t88\tAction,Sci-Fi\n\
+tt0000009\tmovie\tSomething Else\tSomething Else\t0\t1894\t\\N\t45\tRomance\n").expect("gz");
+    fs::write(imdb.join("title.basics.tsv.gz"), basics.finish().expect("gz")).expect("write");
+    for (table, rows) in [
+        ("title.ratings", "tconst\taverageRating\tnumVotes\ntt5640450\t6.4\t52000\n"),
+        ("title.crew", "tconst\tdirectors\twriters\ntt5640450\tnm1\tnm1,nm4\ntt0115491\t\\N\t\\N\n"),
+        ("title.principals", "tconst\tordering\tnconst\tcategory\tjob\tcharacters\ntt5640450\t2\tnm3\tactress\t\\N\t[\"Hannah\"]\ntt5640450\t1\tnm2\tactor\t\\N\t[\"Renton\"]\ntt5640450\t3\tnm5\tcomposer\t\\N\t\\N\n"),
+        ("name.basics", "nconst\tprimaryName\tbirthYear\nnm1\tTony Elliott\t\\N\nnm2\tRobbie Amell\t1988\nnm3\tRachael Taylor\t1984\nnm4\tSomeone Else\t\\N\n"),
+    ] {
+        fs::write(imdb.join(format!("{table}.tsv")), rows).expect("write");
+    }
+    let notes = scratch.path().join("notes");
+    fs::create_dir_all(notes.join("seen")).expect("mkdir");
+    fs::write(notes.join("ARQ.md"), "---\nimdb: 5640450\ncreated at: 2025-02-26\n---\n").expect("write");
+    fs::write(notes.join("seen/Aladdin and the King of Thieves.md"), "---\nimdb: tt0115491\n---\nThe best of the three.\n").expect("write");
+    fs::write(notes.join("Lost.md"), "imdb: 99999999\n").expect("write");
+    fs::write(notes.join("Wishlist.md"), "Films to see.\n").expect("write");
+    let repo = scratch.path().join("repo");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    let program = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), IMDB.into());
+    catalog.put_block(&program, CidVersion::V1).expect("put");
+    let job = Job { program: AnyCid::V1(program.cid().clone()), args: Vec::new(), inputs: BTreeMap::from([("imdb".to_owned(), add(&mut catalog, &imdb)), ("notes".to_owned(), add(&mut catalog, &notes))]) };
+    drop(catalog);
+    let (ran, _) = run_by(&repo, &job, false, By::Compiled(Some(&kept(&scratch))), None).expect("ran");
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    assert_eq!(ran.ended, Ended::Exit(0), "{}", text(&catalog, &ran.stderr));
+    assert_eq!(text(&catalog, &ran.stdout), "4 notes, 2 of them films IMDb has\n");
+    assert_eq!(text(&catalog, &ran.stderr), "Lost.md: IMDb has no tt99999999\n");
+    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "ARQ.md")), "---\ntitle: \"ARQ\"\nyear: 2016\nkind: \"movie\"\nruntime: \"88 minutes\"\ngenres: [\"Action\",\"Sci-Fi\"]\n\
+directed by: [\"Tony Elliott\"]\nwritten by: [\"Someone Else\"]\nstarring: [\"Robbie Amell (Renton)\",\"Rachael Taylor (Hannah)\"]\nrating: \"6.4 of 10, from 52000 votes\"\nimdb: \"tt5640450\"\n---\n");
+    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "seen/Aladdin and the King of Thieves.md")), "---\ntitle: \"Aladdin and the King of Thieves\"\nyear: 1996\nkind: \"video\"\nruntime: \"81 minutes\"\ngenres: [\"Adventure\",\"Animation\"]\nimdb: \"tt0115491\"\n---\n\nThe best of the three.\n");
+    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "Lost.md")), "imdb: 99999999\n");
+    assert_eq!(text(&catalog, &at(&catalog, &ran.out, "Wishlist.md")), "Films to see.\n");
+}
