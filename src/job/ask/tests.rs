@@ -25,11 +25,12 @@ type Heard = Arc<Mutex<Vec<(serde_json::Value, Option<String>)>>>;
 
 /// A model server speaking chat completions, answering each request "answer
 /// <n> to <what was last said>": its base URL, and what it's heard.
-fn server() -> (String, Heard) { server_saying(|n, last| format!("answer {n} to {last}")) }
+fn server() -> (String, Heard) { server_saying(|n, last| Some(format!("answer {n} to {last}"))) }
 
 /// A model server answering each request, the `n`th, what `say` says of
-/// it and what was last said in it.
-fn server_saying(say: fn(usize, &str) -> String) -> (String, Heard) {
+/// it and what was last said in it: no message if nothing, as a model that
+/// thought till it ran out of room says.
+fn server_saying(say: fn(usize, &str) -> Option<String>) -> (String, Heard) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}/v1", listener.local_addr().expect("addr"));
     let heard: Heard = Arc::default();
@@ -60,10 +61,12 @@ fn server_saying(say: fn(usize, &str) -> String) -> (String, Heard) {
                 heard.push((body, authorization));
                 heard.len()
             };
+            let said = say(n, &last);
+            let stopped = if said.is_some() { "stop" } else { "length" };
             let reply = serde_json::json!({
                 "model": "fake-1",
                 "system_fingerprint": "fp_test",
-                "choices": [{"message": {"role": "assistant", "content": say(n, &last)}, "finish_reason": "stop"}],
+                "choices": [{"message": {"role": "assistant", "content": said}, "finish_reason": stopped}],
             }).to_string();
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
         }
@@ -266,7 +269,7 @@ fn a_request_read_back_from_its_json_is_the_same_question() {
 #[test]
 fn a_note_is_tagged_by_the_model_it_asks_and_anything_else_is_left_be() {
     let scratch = Scratch::new("ask-tag");
-    let (url, heard) = server_saying(|_, _| "A note on Dune (2021), a film seen twice.\ntags: Sci-Fi, #desert planet, film".to_owned());
+    let (url, heard) = server_saying(|_, _| Some("A note on Dune (2021), a film seen twice.\ntags: Sci-Fi, #desert planet, film".to_owned()));
     let repo = scratch.path().join("repo");
     let mut catalog = Catalog::open_repo(&repo).expect("catalog");
     std::fs::write(repo.join(config::FILE), format!("[ask]\nurl = \"{url}\"\nmodels = {{ fast = \"small-model\" }}\n")).expect("config");
@@ -295,4 +298,36 @@ fn a_note_is_tagged_by_the_model_it_asks_and_anything_else_is_left_be() {
     let (ran, _) = run_by(&repo, &job("Movies/Movies.base"), false, By::Interpreted, None).expect("ran");
     assert!(crate::export::list(&catalog, &ran.out).expect("list").is_empty(), "what isn't a note makes nothing");
     assert_eq!(asks(&heard), 1);
+}
+
+#[test]
+fn a_note_a_model_gives_no_answer_for_is_left_till_later_and_the_rest_are_put_where_they_go() {
+    use crate::job::standing::{Given, Looks, Standing};
+    use crate::job::tests::{add, at, pass, stand, text};
+    let scratch = Scratch::new("ask-each");
+    let (url, heard) = server_saying(|_, last| (!last.contains("THINK")).then(|| "A note.\ntags: one, two".to_owned()));
+    let repo = scratch.path().join("repo");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    std::fs::write(repo.join(config::FILE), format!("[ask]\nurl = \"{url}\"\nmodels = {{ fast = \"small-model\" }}\n")).expect("config");
+    let program = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), TAG.into());
+    catalog.put_block(&program, CidVersion::V1).expect("put");
+    let notes = scratch.path().join("notes");
+    std::fs::create_dir_all(&notes).expect("mkdir");
+    for (name, said) in [("a.md", "first"), ("b.md", "THINK too long"), ("c.md", "third")] {
+        std::fs::write(notes.join(name), said).expect("write");
+    }
+    let (folder, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
+    let given = add(&mut catalog, &notes);
+    catalog.set_anchor(&folder, &given).expect("set");
+    let standing = Standing { program: Given::Cid(AnyCid::V1(program.cid().clone())), args: vec!["fast".to_owned()], inputs: BTreeMap::new(), each: Some(("note".to_owned(), Given::Cid(folder))), out: Some(made.clone()) };
+    stand(&mut catalog, &scratch.path().join("top"), "tag", Some(&standing));
+    let mut looks = Looks::default();
+    assert_eq!(pass(&repo, &catalog, &mut looks), 2, "a and c, though b between them couldn't be");
+    let out = catalog.anchor_value(&made).expect("value").expect("put where it goes");
+    let names: Vec<Vec<u8>> = crate::export::list(&catalog, &out).expect("list").into_iter().map(|entry| entry.name).collect();
+    assert_eq!(names, [b"a.md".to_vec(), b"c.md".to_vec()]);
+    assert_eq!(text(&catalog, &at(&catalog, &out, "c.md/summary.md")), "A note.\n\n#one #two\n");
+    assert_eq!(asks(&heard), 3);
+    assert_eq!(pass(&repo, &catalog, &mut looks), 0);
+    assert_eq!(asks(&heard), 3, "b isn't asked again at the next look, but after a wait");
 }

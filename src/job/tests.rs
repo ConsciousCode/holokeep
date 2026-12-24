@@ -16,17 +16,17 @@ use crate::testutil::Scratch;
 /// each file upper-cased into `/out/upper/` (`tests/jobs/walk`).
 const WALK: &[u8] = include_bytes!("../../tests/jobs/walk.wasm");
 
-fn add(catalog: &mut Catalog, path: &Path) -> Link {
+pub(super) fn add(catalog: &mut Catalog, path: &Path) -> Link {
     let importer = Importer { hidden: true, ..Importer::default() };
     AnyCid::V1(importer.add_path(path, catalog, &mut |_, _| {}).expect("import").expect("root").cid)
 }
 
-fn text(catalog: &Catalog, cid: &Link) -> String {
+pub(super) fn text(catalog: &Catalog, cid: &Link) -> String {
     String::from_utf8(export::read_at(catalog, cid, 0, 1 << 20).expect("read")).expect("text")
 }
 
 /// What's at a path in a directory.
-fn at(catalog: &Catalog, dir: &Link, path: &str) -> Link {
+pub(super) fn at(catalog: &Catalog, dir: &Link, path: &str) -> Link {
     path.split('/').fold(dir.clone(), |dir, name| {
         export::list(catalog, &dir).expect("list").into_iter().find(|entry| entry.name == name.as_bytes()).unwrap_or_else(|| panic!("no {path}")).cid
     })
@@ -52,7 +52,7 @@ fn kept(scratch: &Scratch) -> std::path::PathBuf { scratch.path().join("kept") }
 /// Stand a job in the soup, as `jobs/<name>.job`, made of what's in
 /// `jobs`; or, with none, take it away. `jobs/` is a mount point at the
 /// root anchor's top, as a folder made there through the mount is. Its file.
-fn stand(catalog: &mut Catalog, jobs: &Path, name: &str, standing: Option<&super::standing::Standing>) -> Option<Link> {
+pub(super) fn stand(catalog: &mut Catalog, jobs: &Path, name: &str, standing: Option<&super::standing::Standing>) -> Option<Link> {
     let file = jobs.join(format!("{name}{}", super::standing::SUFFIX));
     fs::create_dir_all(jobs).expect("mkdir");
     match standing {
@@ -74,7 +74,7 @@ fn stand(catalog: &mut Catalog, jobs: &Path, name: &str, standing: Option<&super
 }
 
 /// A look at the standing jobs this machine runs, alone.
-fn pass(repo: &Path, catalog: &Catalog, looks: &mut super::standing::Looks) -> usize {
+pub(super) fn pass(repo: &Path, catalog: &Catalog, looks: &mut super::standing::Looks) -> usize {
     super::standing::pass(super::standing::Here { repo, catalog, through: None }, looks, &std::collections::HashSet::new()).expect("pass")
 }
 

@@ -434,7 +434,10 @@ fn chat(config: &crate::config::Ask, model: &str, request: &Request) -> std::res
     let choice = value.get("choices").and_then(|choices| choices.get(0));
     let words = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
     Ok(Reply {
-        text: words(choice.and_then(|choice| choice.pointer("/message/content"))).ok_or_else(|| format!("{url} said no message"))?,
+        text: words(choice.and_then(|choice| choice.pointer("/message/content"))).ok_or_else(|| {
+            let stopped = words(choice.and_then(|choice| choice.get("finish_reason"))).map_or_else(String::new, |why| format!(", having stopped: {why}"));
+            format!("{url} said no message{stopped}")
+        })?,
         model: words(value.get("model")),
         fingerprint: words(value.get("system_fingerprint")),
         finish: words(choice.and_then(|choice| choice.get("finish_reason"))),

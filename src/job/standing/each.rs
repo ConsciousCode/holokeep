@@ -22,10 +22,25 @@ const WHILE: Duration = Duration::from_secs(30);
 /// The most folders whose making is remembered, before it's all let go.
 const MADE_MOST: usize = 100_000;
 
-/// What's been made of folders whose every file's job had been run: by
-/// the job but for the file, the folder and its path, what was made of it.
-/// So a folder that's the same as at the last look isn't walked again.
-pub type Made = HashMap<(Vec<u8>, Vec<u8>, String), Link>;
+/// How long a file whose job couldn't be run waits to be tried again,
+/// first: twice as long each time after, up to `RETRY_MOST`.
+const RETRY: Duration = Duration::from_mins(1);
+const RETRY_MOST: Duration = Duration::from_hours(24);
+
+/// What's remembered of standing jobs' folders from one look to the next.
+#[derive(Debug, Default)]
+pub struct Made {
+    /// What's been made of folders whose every file's job had been run: by
+    /// the job but for the file, the folder and its path, what was made of
+    /// it. So a folder that's the same as at the last look isn't walked
+    /// again.
+    folders: HashMap<(Vec<u8>, Vec<u8>, String), Link>,
+    /// Files' jobs that couldn't be run, as when a model couldn't be asked,
+    /// by the job's CID: when to try again, and how long that was waited.
+    /// So one file that can't be run is tried again now and then, not at
+    /// every look, and the rest go on without it.
+    failed: HashMap<Vec<u8>, (Instant, Duration)>,
+}
 
 /// A look at one standing job's folder.
 pub struct Each<'a> {
@@ -44,8 +59,8 @@ pub struct Each<'a> {
 
 impl<'a> Each<'a> {
     pub fn new(here: Here<'a>, standing: &'a str, job: &'a Job, name: &'a str, made: &'a mut Made) -> Self {
-        if made.len() > MADE_MOST {
-            made.clear();
+        if made.folders.len() > MADE_MOST {
+            made.folders.clear();
         }
         Self { here, catalog: here.catalog, standing, job, name, made, until: Instant::now().checked_add(WHILE).unwrap_or_else(Instant::now), ran: 0 }
     }
@@ -61,7 +76,7 @@ impl<'a> Each<'a> {
     /// and whether all of them have been run.
     fn dir(&mut self, dir: &Link, path: &str) -> Result<(DagLink, bool)> {
         let key = (self.job.cid().to_bytes(), dir.to_bytes(), path.to_owned());
-        if let Some(made) = self.made.get(&key) {
+        if let Some(made) = self.made.folders.get(&key) {
             return Ok((link(made), true));
         }
         let mut entries = BTreeMap::new();
@@ -100,20 +115,34 @@ impl<'a> Each<'a> {
         built.set_meta(Meta::default());
         let built = built.finalize(&mut sink)?;
         if all {
-            self.made.insert(key, built.cid.clone().into());
+            self.made.folders.insert(key, built.cid.clone().into());
         }
         Ok((built, all))
     }
 
-    /// What's come of a file's job.
+    /// What's come of a file's job. One that can't be run is said, with
+    /// the file's path, and left till later, waiting longer each time.
     fn file(&mut self, file: &Link, at: &str) -> Result<Came> {
         let mut job = self.job.clone();
         job.inputs.insert(self.name.to_owned(), file.clone());
         job.args.push(at.to_owned());
-        if super::had(self.catalog, &job.cid())?.is_none() && Instant::now() >= self.until {
-            return Ok(Came::Later);
+        let id = job.cid().to_bytes();
+        if super::had(self.catalog, &job.cid())?.is_none() {
+            let now = Instant::now();
+            if now >= self.until || self.made.failed.get(&id).is_some_and(|(next, _)| now < *next) {
+                return Ok(Came::Later);
+            }
         }
-        let (ran, done) = super::ran(self.here, self.standing, &job)?;
+        let (ran, done) = match super::ran(self.here, self.standing, &job) {
+            Ok(ran) => ran,
+            Err(e) => {
+                let wait = self.made.failed.get(&id).map_or(RETRY, |(_, waited)| waited.saturating_mul(2).min(RETRY_MOST));
+                eprintln!("standing job {}: {at}: {e}; tried again in {}", self.standing, crate::config::duration_text(wait));
+                self.made.failed.insert(id, (Instant::now().checked_add(wait).unwrap_or_else(Instant::now), wait));
+                return Ok(Came::Later);
+            },
+        };
+        self.made.failed.remove(&id);
         self.ran = self.ran.saturating_add(usize::from(done));
         Ok(if ran.ended == Ended::Exit(0) && !empty(self.catalog, &ran.out) { Came::Made(ran.out) } else { Came::Nothing })
     }
@@ -121,7 +150,8 @@ impl<'a> Each<'a> {
 
 /// What's come of a file's job, at a look.
 enum Came {
-    /// It's yet to be run, as the look's run long enough.
+    /// It's yet to be run, as the look's run long enough, or it couldn't
+    /// be and waits to be tried again.
     Later,
     /// It failed, or made nothing.
     Nothing,

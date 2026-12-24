@@ -7,7 +7,7 @@
 //!
 //! Only notes, `.md` and `.txt`, are tagged; any other file, or one that
 //! isn't text, makes nothing, so it's left out. A note's first 16 KiB are
-//! what's asked about.
+//! what's asked about, with room for a model that thinks first to answer.
 
 use std::fs;
 use std::io;
@@ -87,7 +87,7 @@ fn main() -> io::Result<()> {
         "instructions": INSTRUCTIONS,
         "input": format!("The note `{path}`:\n\n{}", &note[..end]),
         "temperature": 0,
-        "max_output_tokens": 200,
+        "max_output_tokens": 1000,
     });
     let reply = match asked(&request) {
         Ok(reply) => reply,

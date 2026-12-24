@@ -138,6 +138,12 @@ machine. `--out` is set to a folder like the one read, holding for each file a
 directory by its name of what its job made (`sub/b.txt/counts`). A file whose job
 failed, or made nothing, is left out, and so is a folder left empty.
 
+A file whose job couldn't be run at all, as when a model it asks can't be, is left
+out too, and said with its path, while the rest go on (since 0.22.2). It's tried
+again after a minute, then after twice as long each time, up to a day, for as long as
+the node runs. Before, one such file stopped the whole folder at every look, so
+`--out` was never set.
+
 A look spends at most 30 seconds running one standing job's files, then sets `--out`
 to what's been made so far and lets the others have their turn: a folder of thousands
 is worked through a while at a time, with what's done showing as it goes. A folder
@@ -310,7 +316,10 @@ hk job add ~/soup/jobs/tag-movies.job tag --each note="$HOME/soup/personal/Movie
     --out ~/soup/movie-tags -- fast
 ```
 
-Only `.md` and `.txt` files are tagged, the first 16 KiB of each, at temperature 0.
+Only `.md` and `.txt` files are tagged, the first 16 KiB of each, at temperature 0,
+with up to 1,000 tokens for the answer: a model that thinks before it answers spends
+some of them thinking, and one given too few runs out before it says anything, which
+the error says as `having stopped: length`.
 
 What's said of a program's files has every time as the epoch, and the order a
 directory's listed in is by name, so neither varies from one run to the next.
