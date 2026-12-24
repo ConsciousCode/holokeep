@@ -43,6 +43,23 @@ pub struct Asked {
     pub command: Option<String>,
 }
 
+/// Where the user's runtime directories are, each by uid, as systemd makes
+/// them.
+const RUNTIME: &str = "/run/user";
+
+/// The user's runtime directory, `XDG_RUNTIME_DIR`, if there's one under
+/// `base` that's theirs: there while they're logged in, or lingering, with
+/// their systemd's bus in it, which `systemctl --user` looks for.
+///
+/// PAM's systemd module says where it is to a session sshd starts. A shell
+/// here has no PAM session yet, so it's found as that module would have
+/// it; once shells have one (see the wiki's "Servers"), this goes.
+fn runtime_dir(base: &std::path::Path, uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = base.join(uid.to_string());
+    std::fs::symlink_metadata(&dir).ok().filter(|meta| meta.is_dir() && meta.uid() == uid).map(|_| dir)
+}
+
 /// A window of `rows` by `cols`.
 pub const fn winsize((rows, cols): (u16, u16)) -> Winsize {
     Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
@@ -85,6 +102,9 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
     if let Some(term) = &asked.term {
         command.env("TERM", term);
     }
+    if let Some(runtime) = runtime_dir(std::path::Path::new(RUNTIME), login.uid) {
+        command.env("XDG_RUNTIME_DIR", runtime);
+    }
     let groups: Vec<Gid> = login.groups.iter().copied().map(Gid::from_raw).collect();
     let (uid, gid) = (Uid::from_raw(login.uid), Gid::from_raw(login.gid));
     let home = std::ffi::CString::new(home).map_err(io::Error::other)?;
@@ -114,4 +134,24 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
 /// Set a terminal's window.
 pub fn resize(pty: &File, size: (u16, u16)) -> io::Result<()> {
     Ok(rustix::termios::tcsetwinsize(pty.as_fd(), winsize(size))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runtime_dir;
+
+    #[test]
+    fn the_runtime_directory_is_said_only_if_it_s_the_user_s() {
+        let base = tempfile::tempdir().expect("dir");
+        let me = rustix::process::getuid().as_raw();
+        assert_eq!(runtime_dir(base.path(), me), None, "none made");
+        std::fs::create_dir(base.path().join(me.to_string())).expect("mkdir");
+        assert_eq!(runtime_dir(base.path(), me), Some(base.path().join(me.to_string())));
+        let other = me.saturating_add(1);
+        std::fs::create_dir(base.path().join(other.to_string())).expect("mkdir");
+        assert_eq!(runtime_dir(base.path(), other), None, "one of another's isn't theirs");
+        let linked = other.saturating_add(1);
+        std::os::unix::fs::symlink(base.path().join(me.to_string()), base.path().join(linked.to_string())).expect("symlink");
+        assert_eq!(runtime_dir(base.path(), linked), None, "nor is a link");
+    }
 }

@@ -67,6 +67,23 @@ fn a_command_runs_as_the_user_and_says_how_it_ended() {
     assert!(client.write(ctl, 0, b"start\n").is_err(), "one shell a session");
 }
 
+/// A shell's told where the user's runtime directory is, as a session sshd
+/// starts is, so `systemctl --user` finds the user's systemd; and nothing
+/// where they have none, as on a machine they've no session on.
+#[test]
+fn a_shell_is_told_the_user_s_runtime_directory_if_they_have_one() {
+    use std::os::unix::fs::MetadataExt as _;
+    let client = connected(HOLD);
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let (n, ctl) = session(&client, root);
+    let data = open(&client, root, &[n.as_bytes(), b"data"], 2);
+    client.write(ctl, 0, b"start echo \"[$XDG_RUNTIME_DIR]\"\n").expect("start");
+    let runtime = format!("/run/user/{}", me());
+    let theirs = std::fs::symlink_metadata(&runtime).is_ok_and(|meta| meta.is_dir() && meta.uid() == me());
+    let out = String::from_utf8(said(&client, data)).expect("utf-8");
+    assert_eq!(out, if theirs { format!("[{runtime}]\n") } else { "[]\n".to_owned() });
+}
+
 #[test]
 fn whats_typed_reaches_the_shell_on_its_terminal() {
     let client = connected(HOLD);

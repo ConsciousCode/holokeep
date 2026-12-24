@@ -320,6 +320,10 @@ Not yet implemented: reaching another user's machines by name (as a guest).
   `TERM` if a terminal was asked for. It's the user's login shell from `/etc/passwd`, as a
   login shell unless it's running a command. Not yet implemented: PAM sessions (limits,
   logind), which sshd sets up.
+- `XDG_RUNTIME_DIR` too, as `/run/user/<uid>`, if that directory exists and is the user's
+  (since 0.22.1). It's there while they're logged in or lingering, and holds their systemd's
+  bus, so `systemctl --user` works in the shell as it does over ssh. PAM's systemd module
+  would say it; this stands in for that module, and goes once shells have PAM sessions.
 
 ### The files
 
