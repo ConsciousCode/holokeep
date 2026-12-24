@@ -627,6 +627,7 @@ Some notation used in the table:
 | `/holokeep/ask/1.0.0` | `{words: [string]}` | `{lines: [string]}` | A [[#Thin clients\|thin client]]'s command, carried out as its account. |
 | `/holokeep/clock/1.0.0` | `{}` | `{got: uint, sent: uint}` | "What's the time?" (see [[#Clocks]]). |
 | `/holokeep/serve/1.0.0` | `{user?, session, anchor, service, message}` | `{message}` | A message in the 9P2000.L file protocol for an anchor that the peer serves, within a session; an empty message ends the session (see [[Servers#Across the mesh]]). |
+| `/holokeep/ask-model/1.0.0` | `{request: bytes}` | `{answer: bytes \| null, why: string}` | A model asked for a job on a machine with none for the role: the request's JSON, answered with the answer's block, or why not (see [[Jobs#Asked through another machine]]). Asked and answered only between machines hosting the same user. |
 
 A request or response may be up to 64 MiB. libp2p's CBOR codec allows only
 1 MB per request and 10 MB per response by default. That was too small for

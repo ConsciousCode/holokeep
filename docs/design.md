@@ -133,6 +133,11 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   needn't reach one server. Requests are Open Responses', the stateless part, sent as
   chat completions, which nearly everything speaks. Of two answers, the lowest CID's
   the one. [The user's say](../agents/memory/decisions/hk-ask-answers-are-kept.md).
+  A machine with no model for the role asks through another of the user's
+  machines, rather than the job moving: a job doesn't say ahead what it asks,
+  handing it off would need every machine to agree that one can't, and its
+  placement is already about what it reads. Roles aren't announced; asking finds
+  out. [The user's say](../agents/memory/decisions/asks-are-forwarded-not-jobs.md).
 - **A pin is a keep that names machines**, rather than a kind of its own: the machine
   holds a copy whatever space costs, so it's never weighed by the balance there, while
   every other copy still is. A machine's capacity is its own to keep, so it, not the

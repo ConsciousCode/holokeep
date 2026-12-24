@@ -205,6 +205,7 @@ pub struct Behaviour {
     clock: request_response::cbor::Behaviour<clock::Asked, Told>,
     serve: request_response::cbor::Behaviour<super::serve::Asked, super::serve::Answered>,
     through: request_response::cbor::Behaviour<through::Asked, through::Answered>,
+    ask_model: request_response::cbor::Behaviour<ask_model::Asked, ask_model::Answered>,
 }
 
 /// The least and most time between dials of a member that isn't
@@ -284,6 +285,9 @@ pub enum Event {
     /// The answer to a message for an anchor another node serves, in a
     /// session of this node's.
     Served { session: u64, message: Vec<u8> },
+    /// An ask of a model through members finished: the answer's block, or
+    /// why none could answer.
+    Answered { id: ask_model::AskId, answer: std::result::Result<Vec<u8>, String> },
 }
 
 /// A transport for the mesh, over some base transport: the private
@@ -561,6 +565,8 @@ pub struct Node {
     repo: Option<PathBuf>,
     /// Fetches from Amino through members, and members' through this.
     forwarded: through::Forwarded,
+    /// Models asked through members, and members' asks of this.
+    asking: Box<ask_model::Asking>,
     /// Whether this machine's clock was last found far from the mesh's.
     skewed: bool,
     redial: Redial,
@@ -706,6 +712,7 @@ fn event_kind(event: &SwarmEvent<BehaviourEvent>) -> String {
         BehaviourEvent::Clock(event) => ("clock", way(event)),
         BehaviourEvent::Serve(event) => ("serve", way(event)),
         BehaviourEvent::Through(event) => ("through", way(event)),
+        BehaviourEvent::AskModel(event) => ("ask-model", way(event)),
         BehaviourEvent::Kad(_) => ("kad", ""),
         BehaviourEvent::Identify(_) => ("identify", ""),
         _ => ("another behaviour", ""),
@@ -746,6 +753,7 @@ impl Node {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines, reason = "a line for each protocol and each part of the node, all made at once")]
     fn with(transport: Boxed<(PeerId, StreamMuxerBox)>, relayed: Option<relay::client::Behaviour>, key: &Keypair, catalog: Catalog, members: Members, lan: bool, ports: Ports, tunables: Tunables) -> Result<Self> {
         let peer = key.public().to_peer_id();
         let client_of = members.client_of()?;
@@ -779,6 +787,7 @@ impl Node {
             // Longer than a mount waits, so it's the mount that gives up
             serve: exchange(super::serve::PROTOCOL, request_response::Config::default().with_request_timeout(Duration::from_secs(30))),
             through: exchange(through::PROTOCOL, request_response::Config::default().with_request_timeout(through::ANSWER)),
+            ask_model: exchange(ask_model::PROTOCOL, request_response::Config::default().with_request_timeout(ask_model::ANSWER)),
         };
         let (heard_from, heard) = tokio::sync::mpsc::unbounded_channel();
         let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(tunables.idle).with_dial_concurrency_factor(AT_ONCE);
@@ -840,6 +849,7 @@ impl Node {
             asking_served: HashMap::new(),
             repo: None,
             forwarded: through::Forwarded::new(),
+            asking: Box::new(ask_model::Asking::new()),
             skewed: false,
             redial: Redial::default(),
             reusing: HashMap::new(),
@@ -993,6 +1003,7 @@ impl Node {
             BehaviourEvent::Clock(event) => from(event),
             BehaviourEvent::Serve(event) => from(event),
             BehaviourEvent::Through(event) => from(event),
+            BehaviourEvent::AskModel(event) => from(event),
             _ => None,
         };
         peer.is_some_and(|peer| self.visitors.contains_key(&peer))
@@ -3263,11 +3274,16 @@ impl Node {
         std::sync::Arc::clone(&self.online)
     }
 
-    /// Keep the peers connected in `online`, as a node this replaces did,
-    /// so whoever was told of that one's is told of this one's: none yet.
-    pub fn take_online(&mut self, online: crate::job::standing::Online) {
-        online.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        self.online = online;
+    /// Take over from a node this replaces, as a lone node's is once it
+    /// joins a mesh: the peers connected are kept in its `online`, so
+    /// whoever was told of that one's is told of this one's (none yet),
+    /// and the repo it served and answered asks from is this one's.
+    pub fn succeed(&mut self, before: &Self) {
+        before.online.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.online = std::sync::Arc::clone(&before.online);
+        if self.repo.is_none() {
+            self.repo.clone_from(&before.repo);
+        }
     }
 
     /// The members and clients connected: not visitors, who are told
@@ -3404,7 +3420,7 @@ impl Node {
             if let Some(event) = self.ready.pop_front() {
                 return Ok(event);
             }
-            let (swarm, heard, through) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers);
+            let (swarm, heard, through, asked) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers, &mut self.asking.answers);
             let noticing = self.to_notice.at;
             let waiting = !self.waiting.is_empty();
             // What's come in first, so wants for blocks go ahead of what's
@@ -3419,6 +3435,11 @@ impl Node {
                 // A member's fetch from Amino, done
                 Some((channel, answered)) = through.recv() => {
                     let _ = self.swarm.behaviour_mut().through.send_response(channel, answered);
+                    continue;
+                },
+                // A member's ask of a model, answered here
+                Some((channel, answered)) = asked.recv() => {
+                    let _ = self.swarm.behaviour_mut().ask_model.send_response(channel, answered);
                     continue;
                 },
                 () = async { match noticing { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
@@ -3822,11 +3843,14 @@ impl Node {
             SwarmEvent::Behaviour(BehaviourEvent::Clock(event)) => self.on_clock(event),
             SwarmEvent::Behaviour(BehaviourEvent::Serve(event)) => self.on_serve(event)?,
             SwarmEvent::Behaviour(BehaviourEvent::Through(event)) => self.on_through(event)?,
+            SwarmEvent::Behaviour(BehaviourEvent::AskModel(event)) => self.on_ask_model(event)?,
             _ => None,
         })
     }
 }
 
+mod ask_model;
+pub use ask_model::AskId;
 mod serving;
 mod through;
 

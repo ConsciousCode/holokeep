@@ -239,6 +239,7 @@ impl Remounts {
 #[derive(Debug, Clone, Copy)]
 enum Waiter {
     Fetch(FetchId),
+    Ask(super::node::AskId),
     Audit(AuditId),
     Trim(TrimId),
     Check(super::check::CheckId),
@@ -301,6 +302,45 @@ pub fn fetch_blocks(place: &Place, blocks: &[crate::model::Link]) -> Result<Opti
         missing.extend(gone);
     }
     Ok(Some((fetched, missing)))
+}
+
+/// Have the running daemon ask a model through the user's other machines:
+/// a request, as JSON, and the answer's block, or why none could answer;
+/// or None if it isn't running.
+pub fn ask_model(place: &Place, request: &[u8]) -> Result<Option<std::result::Result<Vec<u8>, String>>> {
+    let request = std::str::from_utf8(request).map_err(|_| Error::Invalid("a request is JSON".into()))?;
+    if request.contains('\n') {
+        return Err(Error::Invalid("a request is JSON on one line".into()));
+    }
+    let Some(lines) = ask_patiently(place, &format!("ask-model {request}"))? else {
+        return Ok(None);
+    };
+    for line in lines {
+        if let Some(block) = line.strip_prefix("answer ") {
+            return multibase::decode(block.trim()).map(|(_, block)| Some(Ok(block))).map_err(|e| Error::Invalid(format!("the node's answer isn't one: {e}")));
+        }
+        if let Some(why) = line.strip_prefix("error: ") {
+            return Ok(Some(Err(why.to_owned())));
+        }
+        if line.starts_with("unknown command") {
+            return Ok(Some(Err("the running node is older than this hk, and asks no model: restart `hk node run`".to_owned())));
+        }
+    }
+    Ok(Some(Err("the node said nothing of it".to_owned())))
+}
+
+/// What a job's run through: the running daemon, fetching what isn't here
+/// and asking what models this machine has none for.
+pub fn through(place: &Place) -> crate::job::Through {
+    let (fetching, asking) = (place.clone(), place.clone());
+    crate::job::Through {
+        fetch: std::sync::Arc::new(move |cids: &[crate::model::Link]| fetch_blocks(&fetching, cids).is_ok_and(|fetched| fetched.is_some())),
+        ask: std::sync::Arc::new(move |request: &[u8]| match ask_model(&asking, request) {
+            Ok(Some(answered)) => answered,
+            Ok(None) => Err("no node is running here to ask through".to_owned()),
+            Err(e) => Err(e.to_string()),
+        }),
+    }
 }
 
 /// Have the running daemon fetch the DAG under a root: how many blocks it
@@ -772,7 +812,7 @@ fn join_now(node: &mut Node, alone: &mut bool, place: &Place, listen: &Listen, b
         Ok(joined) => {
             if let Some(mut joined) = joined {
                 // Standing jobs were told of the node that was alone
-                joined.take_online(node.online());
+                joined.succeed(node);
                 *node = joined;
                 *alone = false;
             }
@@ -860,9 +900,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
         crate::tags::reading::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
-        let fetching = place.clone();
-        let through: crate::store::Fetcher = std::sync::Arc::new(move |cids: &[crate::model::Link]| fetch_blocks(&fetching, cids).is_ok_and(|fetched| fetched.is_some()));
-        crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting), node.online(), Some(through), crate::keys::from_peer_id(&node.peer_id().to_string()));
+        crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting), node.online(), Some(through(place)), crate::keys::from_peer_id(&node.peer_id().to_string()));
     }
     // What a client holds is a cache: what's lost is its member's to say
     let scanning = scanning && node.client_of().is_none();
@@ -1268,6 +1306,8 @@ struct Waiting {
     auditing: HashMap<AuditId, OwnedWriteHalf>,
     trimming: HashMap<TrimId, OwnedWriteHalf>,
     checking: HashMap<super::check::CheckId, OwnedWriteHalf>,
+    /// Models asked through members, for jobs here.
+    asking: HashMap<super::node::AskId, OwnedWriteHalf>,
     /// Fetches for Amino, of what's public that its peers want.
     for_amino: HashMap<FetchId, tokio::sync::oneshot::Sender<()>>,
 }
@@ -1279,6 +1319,7 @@ impl Waiting {
             Waiter::Audit(id) => drop(self.auditing.insert(id, write)),
             Waiter::Trim(id) => drop(self.trimming.insert(id, write)),
             Waiter::Check(id) => drop(self.checking.insert(id, write)),
+            Waiter::Ask(id) => drop(self.asking.insert(id, write)),
         }
     }
 
@@ -1300,6 +1341,10 @@ impl Waiting {
                 (self.trimming.remove(&id), format!("trimmed {} {} {} {} {} {} {}\n", report.considered, report.dropped, report.freed, report.handed, report.public, report.moved, report.seconds))
             },
             Event::Checked { id, known } => (self.checking.remove(&id), checked(&known)),
+            Event::Answered { id, answer } => (self.asking.remove(&id), match answer {
+                Ok(block) => format!("answer {}\n", multibase::encode(multibase::Base::Base64, block)),
+                Err(why) => format!("error: {}\n", why.replace('\n', " ")),
+            }),
             Event::Fetched { id, .. } if self.for_amino.contains_key(&id) => {
                 if let Some(done) = self.for_amino.remove(&id) {
                     let _ = done.send(());
@@ -1337,7 +1382,7 @@ fn report(event: &Event) {
         },
         // Members which are offline fail to be dialed all the time, and
         // audits are reported as they finish
-        Event::Failed(..) | Event::Audited { .. } | Event::Trimmed { .. } | Event::Checked { .. } | Event::Served { .. } => {},
+        Event::Failed(..) | Event::Audited { .. } | Event::Trimmed { .. } | Event::Checked { .. } | Event::Served { .. } | Event::Answered { .. } => {},
         Event::Fetched { fetched, missing, .. } => eprintln!("fetched {fetched} blocks, {} missing", missing.len()),
         Event::Collected { collected } => eprintln!("collected: {collected} let go of"),
         Event::Skewed { ahead, members, far: true } => {
@@ -1713,6 +1758,7 @@ async fn answer(node: &mut Node, place: &Place, stream: tokio::net::UnixStream, 
             let forgotten = command.trim_start_matches("forget ").trim().parse().map_err(|e| Error::Invalid(format!("not a peer: {e}"))).and_then(|peer| node.forget_member(&peer));
             answered(&mut out, forgotten, "forgotten");
         },
+        command if command.starts_with("ask-model ") => return Ok(Some((Waiter::Ask(node.ask_model(command.trim_start_matches("ask-model ").as_bytes().to_vec())?), write))),
         command if command.starts_with("fetch-blocks ") => {
             let cids: std::result::Result<Vec<crate::model::Link>, _> = command.trim_start_matches("fetch-blocks ").split_whitespace().map(str::parse).collect();
             match cids {

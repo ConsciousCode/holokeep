@@ -55,6 +55,7 @@ become. Add a line to the right index for each new note.
 - [no-rules-built-in](decisions/no-rules-built-in.md): no rule is built in since 0.18.7; a new soup's first commit writes them into its root `.souprules`, heeded as if there till then
 - [jobs-wasm-first-llm-as-host](decisions/jobs-wasm-first-llm-as-host.md): jobs run WASM first, shaped by ACTs (triggered, long-lived, pure, calling a model); a model is a host function treated as pure
 - [hk-ask-answers-are-kept](decisions/hk-ask-answers-are-kept.md): hk.ask keeps the first answer at any temperature, keyed by the request CID over linked messages, nonce to ask again; answers are originals, lowest CID wins; model is a role per node; endpoint in node config
+- [asks-are-forwarded-not-jobs](decisions/asks-are-forwarded-not-jobs.md): a job with no model for its role here forwards the ask to the user's other machines in rendezvous order, instead of moving the job; roles never announced
 - [standing-jobs-are-open-terms](decisions/standing-jobs-are-open-terms.md): standing jobs, the first trigger: anchors read now make a job, had or run, `out` set; a machine's own; results kept only through anchors
 - [standing-jobs-stand-in-the-soup](decisions/standing-jobs-stand-in-the-soup.md): standing jobs as `jobs/<name>.job` files, run by the pinned machine online, else the holder of the file ranking first by rendezvous
 - [pins-are-keeps-on-machines](decisions/pins-are-keeps-on-machines.md): pins, keeps naming devices by machine name; the device fetches and never trims them, refusing newer pins over its capacity; before jobs are placed by them
@@ -120,7 +121,7 @@ become. Add a line to the right index for each new note.
 - [a-grep-committed-a-red-run](lessons/a-grep-committed-a-red-run.md): gate on exit codes
 - [a-trailing-echo-hid-a-failure](lessons/a-trailing-echo-hid-a-failure.md): run the mesh suite bare
 - [a-machine-has-two-keys](lessons/a-machine-has-two-keys.md): pins by hostname were held nowhere on split-key machines; mesh two hid it
-- [a-node-replaced-under-a-thread](lessons/a-node-replaced-under-a-thread.md): the job thread kept the online set of the node replaced on joining a mesh
+- [a-node-replaced-under-a-thread](lessons/a-node-replaced-under-a-thread.md): a node replaced on joining a mesh lost what the daemon set on it (the job thread's online set, then its repo); `succeed` carries both
 - [grep-q-failed-what-matched](lessons/grep-q-failed-what-matched.md): under pipefail, `| grep -q` fails what it matched
 - [a-script-checked-only-by-compiling](lessons/a-script-checked-only-by-compiling.md): a variable with a function's name kept tag-backfill.py from running
 - [a-delete-chose-39-not-13](lessons/a-delete-chose-39-not-13.md): never delete in the same command as the selection

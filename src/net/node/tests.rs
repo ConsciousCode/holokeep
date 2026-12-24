@@ -3358,3 +3358,20 @@ fn a_want_for_blocks_goes_ahead_of_what_waits() {
     assert_eq!(turns.came("closed", &Turn::After), ["advert", "notice", "closed"]);
     assert!(turns.is_empty());
 }
+
+/// A node replacing another, as a lone node's is once it joins a mesh,
+/// keeps the set of peers online it was told of, emptied, and the repo it
+/// served and answered asks from.
+#[tokio::test]
+async fn a_node_taking_over_keeps_what_was_told_of_the_one_before() {
+    let swarm_key = mesh::fresh_swarm_key().expect("key");
+    let mut alone = Box::pin(wired_node(swarm_key)).await;
+    alone.set_repo(std::path::PathBuf::from("/repo"));
+    let online = alone.online();
+    online.lock().expect("lock").insert("someone".to_owned());
+    let mut joined = Box::pin(wired_node(swarm_key)).await;
+    joined.succeed(&alone);
+    assert!(std::sync::Arc::ptr_eq(&joined.online(), &online), "the thread told of the alone node's set hears of this one's");
+    assert!(online.lock().expect("lock").is_empty());
+    assert_eq!(joined.repo.as_deref(), Some(std::path::Path::new("/repo")));
+}

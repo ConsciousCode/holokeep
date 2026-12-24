@@ -249,10 +249,34 @@ Should two machines answer the same question before hearing of each other, the
 answer with the lowest CID is the one, on every machine; the other stays as what was
 said.
 
-A model that can't be asked when a job asks (no `[ask]`, no model for the role, the
-server unreachable or refusing) stops the program, and nothing it made is kept, so
-the job runs again later. A standing job is tried again at each look, and every
-answer it was given before is kept, so only the ask that failed is asked again.
+### Asked through another machine
+
+A machine with no model for the role, or no `[ask]` at all, asks through its node
+instead (since 0.22.0). The user's other machines that are connected are asked in
+turn, over `/holokeep/ask-model/1.0.0` (see [[Mesh#Protocols]]), until one answers:
+
+- The order is by rendezvous on the question's CID, so the same question goes to
+  the same machine first wherever it's asked, and two machines seldom answer one
+  question twice.
+- A machine answers with the answer's block: one it has kept, or one its own model
+  gives now. It never asks on in turn. One that can't says why, and the next is
+  asked.
+- The answer is kept on the machine that asked as if it had asked the model itself,
+  with a `derive` and a `keep` of its own, once it's checked to be an answer to the
+  question. Its `node` says which machine's model answered.
+- Which roles a machine plays is never announced: its config may change at any time,
+  and asking is how it's found out.
+
+Only machines hosting the same user ask or answer, so a conversation goes no further
+than the user's own machines before it reaches a model. A job's placement doesn't
+change: a standing job still runs where its file is pinned or held, and only the ask
+travels.
+
+A model that can't be asked anywhere (no machine plays the role, the server is
+unreachable or refusing, or no node is running to ask through) stops the program,
+and nothing it made is kept, so the job runs again later. A standing job is tried
+again at each look, and every answer it was given before is kept, so only the ask
+that failed is asked again. The error says why each machine couldn't answer.
 
 ## Compiled
 
@@ -280,10 +304,11 @@ directory's listed in is by name, so neither varies from one run to the next.
 
 ## Still to come
 
-Jobs kept running, to be attached to from any machine. A standing job that asks a
-model is still placed with no regard for which machines can ask one; machines saying
-which roles they can play would fix that. The request may grow past words (images,
+Jobs kept running, to be attached to from any machine. A job whose real work is a
+model, long conversations with one machine's local model say, would be quicker run
+where the model is; for now, pinning its file there does that. The request may grow
+past words (images,
 tool calls, reasoning) as Open Responses has them, and a node might keep the
 server's response IDs to chain requests rather than send the whole conversation.
 
-Source: `src/job.rs`, `src/job/ask.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.
+Source: `src/job.rs`, `src/job/ask.rs`, `src/net/node/ask_model.rs`, `src/job/wasi.rs`, `src/job/wasi/fd.rs`, `src/job/wasi/paths.rs`, `src/job/interpreted.rs`, `src/job/compiled.rs`, `src/job/standing.rs`, `src/fs/viewed.rs` (`job_named`), `tests/jobs/`.

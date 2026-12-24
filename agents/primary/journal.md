@@ -824,3 +824,15 @@ pieces in turn (no early return, highest wins, no keep, no check for a
 failed ask) turned each one red. The fake server in the tests is forty lines
 of std TcpListener. Not doing placement by who can ask yet: it needs machines
 to announce their roles, and that wants its own conversation.
+
+Later, forwarding asks. The nicest thing in it is what it doesn't have: no
+roles announced, no claims about who can do what. Asking in rendezvous order
+finds out, and a machine that can't says why. Same shape as amino-fetch, so
+it was mostly following a path already cut.
+
+Found a quieter bug on the way: when a lone node joins a mesh, the daemon
+swaps in a new Node, and that one never got `set_repo`, so it served no
+anchors until a restart. The same trap as `take_online` yesterday, so I
+folded both into one `succeed`, with a test. Two of the same bug in two days
+says the replacement is the hazard; anything new on Node that the daemon sets
+once needs to go through `succeed`.

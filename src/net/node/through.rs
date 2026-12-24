@@ -174,7 +174,7 @@ impl Node {
 
     /// The account this node serves as its own, whose user's machines ask
     /// and are asked.
-    fn serving_local(&self) -> Result<Option<super::Local>> {
+    pub(super) fn serving_local(&self) -> Result<Option<super::Local>> {
         let uid = self.catalog.uid();
         Ok(self.locals()?.into_iter().find(|local| local.uid == uid))
     }

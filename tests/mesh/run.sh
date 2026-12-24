@@ -94,6 +94,7 @@ machine() {
         -v "$PWD/views:/views:ro" -v "$PWD/tests/mesh/numbers.bz2:/fixtures/numbers.bz2:ro" \
         -v "$PWD/tests/mesh/tiny9p.py:/usr/local/share/tiny9p.py:ro" \
         -v "$PWD/tests/jobs/walk.wasm:/fixtures/walk.wasm:ro" \
+        -v "$PWD/tests/jobs/ask.wasm:/fixtures/ask.wasm:ro" \
         -e HK_PASSPHRASE=mesh-test \
         "$image" sleep infinity >/dev/null
     nodes+=("$run-$name")
@@ -1165,6 +1166,70 @@ scenario_standing() {
     wait_for "the job to be gone" sh_on two '! hk job ls | grep -q "^walk	"'
 }
 
+# A model server on two, speaking chat completions on port 8090 with no
+# json module to hand: it answers each request "answer <n> to <what was
+# last said>", counting them in /tmp/asks
+model_server() {
+    podman exec -d "$run-two" python3 -I -c 'import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 8090))
+s.listen()
+n = 0
+while True:
+    c, _ = s.accept()
+    data = b""
+    while b"\r\n\r\n" not in data:
+        data += c.recv(65536)
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n"):
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    while len(body) < length:
+        body += c.recv(65536)
+    n += 1
+    open("/tmp/asks", "w").write(str(n))
+    text = body.decode()
+    last = text[text.rfind("\"content\":\"") + 11:]
+    last = last[:last.find("\"")]
+    reply = ("{\"model\":\"fake-1\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"answer %d to %s\"},\"finish_reason\":\"stop\"}]}" % (n, last)).encode()
+    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + str(len(reply)).encode() + b"\r\n\r\n" + reply)
+    c.close()'
+}
+
+# The replies a job asking a model made, each's text on a line: what it
+# made is the last word of `hk job run`'s "made" line
+asked_replies() {
+    local out
+    out=$(printf '%s\n' "$1" | sed -n 's/^job [^ ]* made \([^ ,]*\).*/\1/p')
+    [ -n "$out" ] || return 1
+    on one hk cat "$out/replies" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p'
+}
+
+# One has no model; two plays "fast" through a model server of its own. A
+# job on one asks through its node, two answers, and what's answered isn't
+# asked again, wherever it's asked
+scenario_asking() {
+    local program said
+    model_server
+    sh_on two "cp ~/.holokeep/config.toml /tmp/config.asking && printf '[ask]\nurl = \"http://127.0.0.1:8090/v1\"\nmodels = { fast = \"small\" }\n' >> ~/.holokeep/config.toml"
+    program=$(on one hk add -q /fixtures/ask.wasm | tail -1)
+    said=$(on one hk job run "$program" -- fast Hello 2>&1) || fail "one's job couldn't ask through two: $said"
+    [ "$(asked_replies "$said")" = "answer 1 to Hello" ] || fail "one's job wasn't answered by two's model: $said"
+    said=$(on one hk job run "$program" -- fast Hello More 2>&1) || fail "one's longer job couldn't ask: $said"
+    [ "$(asked_replies "$said")" = "$(printf 'answer 1 to Hello\nanswer 2 to More')" ] || fail "the first answer wasn't kept: $said"
+    [ "$(sh_on two 'cat /tmp/asks')" = 2 ] || fail "two's model was asked again what it had answered"
+    # With no model anywhere, what's answered is still had, and the rest fails
+    sh_on two 'cp /tmp/config.asking ~/.holokeep/config.toml'
+    said=$(on one hk job run "$program" --in again="$program" -- fast Hello 2>&1) || fail "one couldn't have what was answered: $said"
+    [ "$(asked_replies "$said")" = "answer 1 to Hello" ] || fail "what was answered wasn't had again: $said"
+    ! said=$(on one hk job run "$program" -- fast Unasked 2>&1) || fail "a job was answered with no model anywhere: $said"
+    printf '%s\n' "$said" | grep -q "asked through the node" || fail "one didn't say why it couldn't ask: $said"
+    [ "$(sh_on two 'cat /tmp/asks')" = 2 ] || fail "two's model was asked with no [ask]"
+    sh_on two 'for p in /proc/[0-9]*; do case "$(cat "$p/comm" 2>/dev/null)" in python3*) kill -INT "${p#/proc/}";; esac; done; true'
+}
+
 scenario_names() {
     local one_peer two_peer
     one_peer=$(on one hk node id)
@@ -1631,7 +1696,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned standing names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned standing asking names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"

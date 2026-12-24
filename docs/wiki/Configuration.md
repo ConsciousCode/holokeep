@@ -184,7 +184,9 @@ models = { fast = "qwen3:8b", smart = "anthropic/claude-sonnet-4" }
 
 The token goes in a file of its own rather than this one, since a volume's superblock
 carries a copy of this file. A machine with no `[ask]`, or none playing the role
-asked for, gives only answers already kept. A gateway with virtual keys, such as a
+asked for, asks through the user's other machines (see
+[[Jobs#Asked through another machine]]), so one machine with a key or a GPU can
+answer for all of them. A gateway with virtual keys, such as a
 LiteLLM proxy, can stand in front, as any other server can.
 
 ## As a service

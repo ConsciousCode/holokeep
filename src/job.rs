@@ -49,6 +49,15 @@ pub struct Job {
     pub inputs: BTreeMap<String, Link>,
 }
 
+/// The node a job's run through: what it reads that isn't here is fetched
+/// through it, and a model it asks that this machine has none for is asked
+/// through it of another machine.
+#[derive(Clone)]
+pub struct Through {
+    pub fetch: Fetcher,
+    pub ask: ask::Forward,
+}
+
 /// How a job's program ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
@@ -166,8 +175,9 @@ pub fn kept() -> Option<std::path::PathBuf> { crate::view::wasm::cache().map(|vi
 /// whether it's what was had.
 ///
 /// What it says is shown as it's said, if `echo`, as well as kept. What it
-/// reads that isn't here is fetched `through` a node, if one's given.
-pub fn run(repo: &Path, job: &Job, echo: bool, through: Option<&Fetcher>) -> Result<(Ran, bool)> {
+/// reads that isn't here is fetched `through` a node, if one's given, and a
+/// model it asks that this machine has none for is asked through it.
+pub fn run(repo: &Path, job: &Job, echo: bool, through: Option<&Through>) -> Result<(Ran, bool)> {
     let kept = kept();
     run_by(repo, job, echo, By::Compiled(kept.as_deref()), through)
 }
@@ -187,11 +197,11 @@ fn ran_by(by: By<'_>, name: &str, program: &[u8], wasi: wasi::Wasi) -> std::resu
 }
 
 /// Run a job as [`run`] does, its program as `by` says.
-pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>, through: Option<&Fetcher>) -> Result<(Ran, bool)> {
+pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>, through: Option<&Through>) -> Result<(Ran, bool)> {
     let open = || {
         let mut catalog = Catalog::open_repo(repo)?;
         if let Some(through) = through {
-            catalog.fetch_through(std::sync::Arc::clone(through));
+            catalog.fetch_through(std::sync::Arc::clone(&through.fetch));
         }
         Ok::<_, Error>(catalog)
     };
@@ -210,7 +220,7 @@ pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>, through: Option<&F
     let mut args = vec![NAME.to_vec()];
     args.extend(job.args.iter().map(|arg| arg.as_bytes().to_vec()));
     let inputs = job.inputs.iter().map(|(name, cid)| (name.as_bytes().to_vec(), cid.clone())).collect();
-    let asker = ask::Asker { config: crate::config::Config::load(repo).map_err(|e| Error::User(e.to_string()))?.ask, node: catalog.mine().into_iter().next() };
+    let asker = ask::Asker { config: crate::config::Config::load(repo).map_err(|e| Error::User(e.to_string()))?.ask, node: catalog.mine().into_iter().next(), forward: through.map(|through| std::sync::Arc::clone(&through.ask)) };
     let wasi = wasi::Wasi::new(open()?, args, inputs, out.path().to_path_buf(), echo, job.seed(), asker);
     let (wasi, ended) = ran_by(by, &job.program.to_string(), &program, wasi).map_err(|why| Error::User(format!("{} can't be run: {why}", job.program)))?;
     if let Some(why) = wasi.unasked() {

@@ -23,10 +23,13 @@
 //! the time; none of it is the question.
 //!
 //! Each machine's `[ask]` in its config says where it asks and what model
-//! plays each role there (see `config::Ask`): a machine with none answers
-//! only what's been answered.
+//! plays each role there (see `config::Ask`). A machine with no model for
+//! the role asks through its node instead (`Forward`): the user's other
+//! machines are asked in turn till one answers (see
+//! `net::node::ask_model`), and the answer is kept here as if asked here.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use super::{block_of, cid_of};
 use crate::block::Block;
@@ -170,6 +173,24 @@ impl Request {
         Ok(request)
     }
 
+    /// It as JSON a request is read from, the same request again.
+    pub fn json(&self) -> Vec<u8> {
+        let input = self.messages.iter().map(|message| Ipld::Map(BTreeMap::from([("role".to_owned(), Ipld::String(message.role.clone())), ("content".to_owned(), Ipld::String(message.content.clone()))]))).collect();
+        let mut map = BTreeMap::from([("model".to_owned(), Ipld::String(self.model.clone())), ("input".to_owned(), Ipld::List(input))]);
+        let said = [
+            ("temperature", self.temperature.map(Ipld::Float)),
+            ("top_p", self.top_p.map(Ipld::Float)),
+            ("max_output_tokens", self.max_output_tokens.map(|most| Ipld::Integer(most.into()))),
+            ("seed", self.seed.map(|seed| Ipld::Integer(seed.into()))),
+            ("nonce", self.nonce.clone().map(Ipld::String)),
+        ];
+        map.extend(said.into_iter().filter_map(|(name, value)| Some((name.to_owned(), value?))));
+        dagjson::to_vec(&Ipld::Map(map)).unwrap_or_default()
+    }
+
+    /// The question it is: its block's CID.
+    pub fn question(&self) -> Link { cid_of(&self.blocks().1) }
+
     /// Its blocks: each message, linking to the one before, and the
     /// request, linking to the last.
     pub fn blocks(&self) -> (Vec<Block>, Block) {
@@ -274,12 +295,23 @@ pub fn kept(catalog: &Catalog, asked: &Link) -> Result<Option<(Link, Answer)>> {
     Ok(lowest)
 }
 
-/// What a machine asks with: where, from its config, and its key, to say
-/// it asked.
-#[derive(Debug, Clone, Default)]
+/// What asks another machine, through this one's node: a request, as JSON,
+/// and the answer's block, or why there's none.
+pub type Forward = std::sync::Arc<dyn Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Send + Sync>;
+
+/// What a machine asks with: where, from its config; its key, to say it
+/// asked; and, for a role it has no model for, its node, to ask another.
+#[derive(Clone, Default)]
 pub struct Asker {
     pub config: Option<crate::config::Ask>,
     pub node: Option<Link>,
+    pub forward: Option<Forward>,
+}
+
+impl std::fmt::Debug for Asker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Asker").field("config", &self.config).field("node", &self.node).field("forward", &self.forward.is_some()).finish()
+    }
 }
 
 /// The answer to a question: the one kept, or else the model's, asked now
@@ -293,18 +325,52 @@ pub fn ask(catalog: &Catalog, asker: &Asker, request: &Request) -> std::result::
     if let Some(kept) = kept(catalog, &question).map_err(|e| e.to_string())? {
         return Ok(kept);
     }
-    let config = asker.config.as_ref().ok_or("this machine asks no model: its config has no [ask]")?;
-    let model = config.models.get(&request.model).ok_or_else(|| format!("no model plays {:?} on this machine: its config's [ask] models don't say", request.model))?;
+    let here = asker.config.as_ref().ok_or_else(|| "this machine asks no model: its config has no [ask]".to_owned()).and_then(|config| {
+        config.models.get(&request.model).map(|model| (config, model)).ok_or_else(|| format!("no model plays {:?} on this machine: its config's [ask] models don't say", request.model))
+    });
+    let (config, model) = match (here, &asker.forward) {
+        (Ok(here), _) => here,
+        (Err(why), None) => return Err(why),
+        (Err(why), Some(forward)) => {
+            let answered = forward(&request.json()).map_err(|elsewhere| format!("{why}; asked through the node, {elsewhere}"))?;
+            return forwarded(catalog, &question, answered);
+        },
+    };
     let reply = chat(config, model, request)?;
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let answer = Answer { asked: question.clone(), text: reply.text, model: reply.model.unwrap_or_else(|| model.clone()), fingerprint: reply.fingerprint, finish: reply.finish, node: asker.node.clone(), at };
-    let block = answer.block();
-    let cid = cid_of(&block);
-    catalog.put_block(&block, CidVersion::V1).map_err(|e| e.to_string())?;
-    catalog.say_made(&cid, std::slice::from_ref(&question), Some(BY)).map_err(|e| e.to_string())?;
+    said(catalog, &question, &answer.block(), answer)
+}
+
+/// Keep an answer to a question, saying it's the answer: what's then the
+/// answer, the lowest, as another machine's may have come meanwhile.
+fn said(catalog: &Catalog, question: &Link, block: &Block, answer: Answer) -> std::result::Result<(Link, Answer), String> {
+    let cid = cid_of(block);
+    catalog.put_block(block, CidVersion::V1).map_err(|e| e.to_string())?;
+    catalog.say_made(&cid, std::slice::from_ref(question), Some(BY)).map_err(|e| e.to_string())?;
     catalog.keep(&cid).map_err(|e| e.to_string())?;
-    // Another machine's may have come meanwhile, and be lower
-    Ok(kept(catalog, &question).map_err(|e| e.to_string())?.unwrap_or((cid, answer)))
+    Ok(kept(catalog, question).map_err(|e| e.to_string())?.unwrap_or((cid, answer)))
+}
+
+/// An answer another machine gave, its block's bytes: kept as if asked
+/// here, if it's an answer to the question.
+fn forwarded(catalog: &Catalog, question: &Link, bytes: Vec<u8>) -> std::result::Result<(Link, Answer), String> {
+    let block = Block::hash(crate::cid::Cidv1Spec::new(crate::cid::DAG_CBOR_CODEC, crate::multihash::MultihashFunc::Sha2_256), bytes.into());
+    let answer = dagcbor::from_slice::<Ipld>(block.data()).ok().as_ref().and_then(Answer::from_ipld).filter(|answer| answer.asked == *question).ok_or("what another machine answered isn't an answer to the question")?;
+    said(catalog, question, &block, answer)
+}
+
+/// Answer a request, as JSON, that another of the user's machines forwards:
+/// the answer's block, or why not.
+///
+/// It's answered from the repo in `repo`, as the machine of key `node`: the
+/// answer kept, or this machine's model asked now, never forwarded again.
+pub fn answer_for(repo: &Path, json: &[u8], node: Option<Link>) -> std::result::Result<Vec<u8>, String> {
+    let request = Request::parse(json)?;
+    let catalog = Catalog::open_repo(repo).map_err(|e| e.to_string())?;
+    let config = crate::config::Config::load(repo).map_err(|e| e.to_string())?.ask;
+    let (_, answer) = ask(&catalog, &Asker { config, node, forward: None }, &request)?;
+    Ok(answer.block().data().to_vec())
 }
 
 /// What a program's handed back of an answer, as JSON: its `text`, the

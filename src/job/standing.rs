@@ -45,7 +45,7 @@ use crate::export;
 use crate::keys::peer_id;
 use crate::model::{Ipld, Link};
 use crate::multihash::MultihashFunc;
-use crate::store::{BlockIndex as _, Catalog, Error, Fetcher, Result};
+use crate::store::{BlockIndex as _, Catalog, Error, Result};
 
 mod each;
 
@@ -328,7 +328,7 @@ pub struct Looks {
 pub struct Here<'a> {
     pub repo: &'a Path,
     pub catalog: &'a Catalog,
-    pub through: Option<&'a Fetcher>,
+    pub through: Option<&'a super::Through>,
 }
 
 /// Look once at what each standing job this machine runs is now, running
@@ -423,7 +423,7 @@ fn put(catalog: &Catalog, name: &str, out: &Link, made: &Link) -> Result<()> {
 /// Look at what standing jobs are, now and then, on a thread of its own,
 /// until `stop`: run by this machine, by its node's key, among those
 /// `online`, fetching what isn't here `through` its node.
-pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>, online: Online, through: Option<Fetcher>, machine: Option<Link>) {
+pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>, online: Online, through: Option<super::Through>, machine: Option<Link>) {
     std::thread::Builder::new()
         .name("standing jobs".into())
         .spawn(move || {
@@ -438,7 +438,7 @@ pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>, online: Online, through: Opti
                     Ok(mut catalog) => {
                         unopened = None;
                         if let Some(through) = &through {
-                            catalog.fetch_through(Arc::clone(through));
+                            catalog.fetch_through(Arc::clone(&through.fetch));
                         }
                         if let Some(machine) = &machine {
                             catalog.set_machine(machine.clone());

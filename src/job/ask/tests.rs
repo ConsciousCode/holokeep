@@ -67,7 +67,7 @@ fn server() -> (String, Heard) {
 fn asks(heard: &Heard) -> usize { heard.lock().expect("lock").len() }
 
 fn asker(url: &str) -> Asker {
-    Asker { config: Some(config::Ask { url: url.to_owned(), key_file: None, models: BTreeMap::from([("fast".to_owned(), "small-model".to_owned())]) }), node: None }
+    Asker { config: Some(config::Ask { url: url.to_owned(), key_file: None, models: BTreeMap::from([("fast".to_owned(), "small-model".to_owned())]) }), node: None, forward: None }
 }
 
 fn request(json: &str) -> Request { Request::parse(json.as_bytes()).expect("a request") }
@@ -209,4 +209,49 @@ fn a_job_that_can_t_ask_makes_nothing_kept_till_it_can() {
     let (ran, _) = run_by(&repo, &job, false, By::Interpreted, None).expect("ran");
     assert_eq!(replies(&repo, &ran.out), ["answer 1 to Hello"]);
     assert_eq!(asks(&heard), 1);
+}
+
+#[test]
+fn a_role_this_machine_has_no_model_for_is_asked_through_its_node_and_kept_here() {
+    let scratch = Scratch::new("ask-forward");
+    let (url, heard) = server();
+    // The other machine, playing the role
+    let there = scratch.path().join("there");
+    drop(asking(&there, Some(&url), None, &[]));
+    let forwarded = Arc::new(Mutex::new(0usize));
+    let counting = Arc::clone(&forwarded);
+    let forward: super::Forward = Arc::new(move |json: &[u8]| {
+        *counting.lock().expect("lock") += 1;
+        super::answer_for(&there, json, None)
+    });
+    let catalog = Catalog::open_repo(&scratch.path().join("here")).expect("catalog");
+    let here = Asker { config: None, node: None, forward: Some(Arc::clone(&forward)) };
+    let question = request(r#"{"model": "fast", "instructions": "Be brief.", "input": "Hello", "temperature": 0.5, "nonce": "n"}"#);
+    let (cid, answer) = ask(&catalog, &here, &question).expect("asked through the node");
+    assert_eq!(answer.text, "answer 1 to Hello");
+    assert_eq!(answer.asked, question.question());
+    assert!(heard.lock().expect("lock").first().expect("heard").0.get("nonce").is_none(), "a nonce forwarded still isn't sent");
+    assert_eq!(kept(&catalog, &question.question()).expect("kept"), Some((cid.clone(), answer)), "it's kept here, as if asked here");
+    assert!(catalog.referenced(cid.multihash()).expect("referenced"));
+    assert_eq!(ask(&catalog, &here, &question).expect("asked").0, cid);
+    assert_eq!((*forwarded.lock().expect("lock"), asks(&heard)), (1, 1), "what's kept isn't asked again, here or there");
+    // A machine playing the role asks its own model, not through its node
+    let playing = Asker { forward: Some(forward), ..asker(&url) };
+    ask(&catalog, &playing, &request(r#"{"model": "fast", "input": "Mine"}"#)).expect("asked");
+    assert_eq!((*forwarded.lock().expect("lock"), asks(&heard)), (1, 2));
+    // What's forwarded back must answer the question
+    let wrong: super::Forward = Arc::new(|_: &[u8]| Ok(b"not an answer".to_vec()));
+    let err = ask(&catalog, &Asker { forward: Some(wrong), ..Asker::default() }, &request(r#"{"model": "fast", "input": "Else"}"#)).expect_err("no answer");
+    assert!(err.contains("isn't an answer"), "{err}");
+    let none: super::Forward = Arc::new(|_: &[u8]| Err("no machine of the user's is connected to ask".to_owned()));
+    let err = ask(&catalog, &Asker { forward: Some(none), ..Asker::default() }, &request(r#"{"model": "fast", "input": "Else"}"#)).expect_err("no answer");
+    assert!(err.contains("no [ask]") && err.contains("asked through the node, no machine"), "{err}");
+}
+
+#[test]
+fn a_request_read_back_from_its_json_is_the_same_question() {
+    let question = request(r#"{"model": "fast", "instructions": "Be brief.", "input": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Yes?"}, {"role": "user", "content": "More"}], "temperature": 0, "top_p": 0.9, "max_output_tokens": 9, "seed": -3, "nonce": "x"}"#);
+    let again = Request::parse(&question.json()).expect("read back");
+    assert_eq!(again, question);
+    assert_eq!(again.question(), question.question());
 }

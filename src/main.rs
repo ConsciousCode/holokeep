@@ -1815,6 +1815,15 @@ fn node_fetcher(dir: &Path) -> Option<holokeep::store::Fetcher> {
 #[allow(clippy::missing_const_for_fn)]
 fn node_fetcher(_: &Path) -> Option<holokeep::store::Fetcher> { None }
 
+/// What a job's run through: the running node, if there is one.
+#[cfg(feature = "net")]
+#[allow(clippy::unnecessary_wraps, reason = "none without the feature")]
+fn node_through(dir: &Path) -> Option<holokeep::job::Through> { Some(holokeep::net::daemon::through(&holokeep::net::mesh::Place::main(dir))) }
+
+#[cfg(not(feature = "net"))]
+#[allow(clippy::missing_const_for_fn)]
+fn node_through(_: &Path) -> Option<holokeep::job::Through> { None }
+
 /// The repo, having fetched what's under a CID through its running node,
 /// if there is one, and made sure it's this account's to read. A whole
 /// file's CID, which isn't a block, is the layout it's said to be the
@@ -5191,7 +5200,7 @@ fn job_run(repo: Option<PathBuf>, program: &str, inputs: Vec<String>, args: Vec<
     }
     drop(catalog);
     let job = holokeep::job::Job { program, args, inputs: given };
-    let (ran, had) = holokeep::job::run(&dir, &job, true, node_fetcher(&dir).as_ref())?;
+    let (ran, had) = holokeep::job::run(&dir, &job, true, node_through(&dir).as_ref())?;
     let catalog = open_repo(Some(dir))?;
     if had {
         io::stdout().write_all(&holokeep::export::read_at(&catalog, &ran.stdout, 0, usize::MAX)?)?;
