@@ -299,6 +299,19 @@ Any language that builds for `wasm32-wasip1` will do. In Rust,
 `/out` as it would any directory. `scripts/build-views.sh` builds those in the
 repository's `jobs/` and `tests/jobs/`.
 
+The repository's `jobs/tag` is one to use: run on each note of a folder, it asks a
+model for a line saying what the note is and a few tags, and leaves `summary.md` (the
+line, then the tags as `#tags`) and `answer` (the answer's CID). Copy `jobs/tag.wasm`
+to the soup's `jobs/`, make the folder it's to fill, and once that's committed:
+
+```
+mkdir ~/soup/movie-tags
+hk job add ~/soup/jobs/tag-movies.job tag --each note="$HOME/soup/personal/Movies" \
+    --out ~/soup/movie-tags -- fast
+```
+
+Only `.md` and `.txt` files are tagged, the first 16 KiB of each, at temperature 0.
+
 What's said of a program's files has every time as the epoch, and the order a
 directory's listed in is by name, so neither varies from one run to the next.
 

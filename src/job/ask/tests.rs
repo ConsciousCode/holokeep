@@ -16,13 +16,20 @@ use crate::testutil::Scratch;
 /// rest, as one conversation (`tests/jobs/ask`).
 const ASK: &[u8] = include_bytes!("../../../tests/jobs/ask.wasm");
 
+/// The job tagging a note (`jobs/tag`).
+const TAG: &[u8] = include_bytes!("../../../jobs/tag.wasm");
+
 /// What a model server's been sent: each request's body, and its
 /// `Authorization`, if any.
 type Heard = Arc<Mutex<Vec<(serde_json::Value, Option<String>)>>>;
 
 /// A model server speaking chat completions, answering each request "answer
 /// <n> to <what was last said>": its base URL, and what it's heard.
-fn server() -> (String, Heard) {
+fn server() -> (String, Heard) { server_saying(|n, last| format!("answer {n} to {last}")) }
+
+/// A model server answering each request, the `n`th, what `say` says of
+/// it and what was last said in it.
+fn server_saying(say: fn(usize, &str) -> String) -> (String, Heard) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}/v1", listener.local_addr().expect("addr"));
     let heard: Heard = Arc::default();
@@ -56,7 +63,7 @@ fn server() -> (String, Heard) {
             let reply = serde_json::json!({
                 "model": "fake-1",
                 "system_fingerprint": "fp_test",
-                "choices": [{"message": {"role": "assistant", "content": format!("answer {n} to {last}")}, "finish_reason": "stop"}],
+                "choices": [{"message": {"role": "assistant", "content": say(n, &last)}, "finish_reason": "stop"}],
             }).to_string();
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
         }
@@ -254,4 +261,38 @@ fn a_request_read_back_from_its_json_is_the_same_question() {
     let again = Request::parse(&question.json()).expect("read back");
     assert_eq!(again, question);
     assert_eq!(again.question(), question.question());
+}
+
+#[test]
+fn a_note_is_tagged_by_the_model_it_asks_and_anything_else_is_left_be() {
+    let scratch = Scratch::new("ask-tag");
+    let (url, heard) = server_saying(|_, _| "A note on Dune (2021), a film seen twice.\ntags: Sci-Fi, #desert planet, film".to_owned());
+    let repo = scratch.path().join("repo");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    std::fs::write(repo.join(config::FILE), format!("[ask]\nurl = \"{url}\"\nmodels = {{ fast = \"small-model\" }}\n")).expect("config");
+    let note = scratch.path().join("Dune.md");
+    std::fs::write(&note, "# Dune\nSeen twice. The sandworms!\n").expect("write");
+    let importer = crate::import::Importer { hidden: true, ..crate::import::Importer::default() };
+    let given = AnyCid::V1(importer.add_path(&note, &mut catalog, &mut |_, _| {}).expect("import").expect("root").cid);
+    let program = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), TAG.into());
+    catalog.put_block(&program, CidVersion::V1).expect("put");
+    let job = |path: &str| Job { program: AnyCid::V1(program.cid().clone()), args: vec!["fast".to_owned(), path.to_owned()], inputs: BTreeMap::from([("note".to_owned(), given.clone())]) };
+    drop(catalog);
+    let (ran, _) = run_by(&repo, &job("Movies/Dune.md"), false, By::Interpreted, None).expect("ran");
+    assert_eq!(ran.ended, crate::job::Ended::Exit(0));
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    let made: BTreeMap<String, String> = crate::export::list(&catalog, &ran.out).expect("list").into_iter().map(|entry| {
+        let text = String::from_utf8(crate::export::read_at(&catalog, &entry.cid, 0, 1 << 20).expect("read")).expect("text");
+        (String::from_utf8(entry.name).expect("name"), text)
+    }).collect();
+    assert_eq!(made.get("summary.md").map(String::as_str), Some("A note on Dune (2021), a film seen twice.\n\n#sci-fi #desert-planet #film\n"));
+    let answer: Link = made.get("answer").expect("answer").trim().parse().expect("a CID");
+    assert!(catalog.referenced(answer.multihash()).expect("referenced"), "the answer named is kept");
+    let sent = heard.lock().expect("lock").first().expect("heard").0.clone();
+    let said = sent["messages"][1]["content"].as_str().expect("content");
+    assert!(said.contains("`Movies/Dune.md`") && said.contains("The sandworms!"), "{said}");
+    assert_eq!(sent["temperature"].as_f64(), Some(0.0));
+    let (ran, _) = run_by(&repo, &job("Movies/Movies.base"), false, By::Interpreted, None).expect("ran");
+    assert!(crate::export::list(&catalog, &ran.out).expect("list").is_empty(), "what isn't a note makes nothing");
+    assert_eq!(asks(&heard), 1);
 }
