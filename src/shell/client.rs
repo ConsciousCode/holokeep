@@ -10,10 +10,13 @@
 //! this one's type and size, kept in step when this one's resized, and
 //! this one's raw while it runs, so every key reaches it as typed. Given a
 //! command, it gets no terminal, as with ssh, so what it says comes back
-//! as it said it.
+//! as it said it. Typed at the start of a line, as in ssh, `~.` leaves the
+//! session from here, as when a connection that's dropped leaves it
+//! frozen, and `~~` sends a `~`.
 
 use std::io::{self, IsTerminal as _, Read as _};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::ninep::client::Client;
@@ -22,6 +25,51 @@ use crate::ninep::client::libc_errno::ETIMEDOUT;
 const EAGAIN: i32 = 11;
 /// How often the window's looked at for a change of size.
 const LOOK: Duration = Duration::from_millis(250);
+
+/// What `hk shell` ends as when it's left by `~.`, as ssh does.
+pub const LEFT: i32 = 255;
+
+/// ssh's escapes, in what's typed: at the start of a line, `~.` leaves,
+/// and `~~` is a `~`. A `~` before anything else is sent as it was.
+pub struct Escapes {
+    /// At the start of a line, where an escape may begin.
+    fresh: bool,
+    /// A `~` begins one, not yet sent.
+    tilde: bool,
+}
+
+impl Default for Escapes {
+    fn default() -> Self {
+        Self { fresh: true, tilde: false }
+    }
+}
+
+impl Escapes {
+    /// What of what's typed to send on, and whether it says to leave.
+    pub fn typed(&mut self, typed: &[u8]) -> (Vec<u8>, bool) {
+        let mut send = Vec::with_capacity(typed.len());
+        for &byte in typed {
+            if std::mem::take(&mut self.tilde) {
+                match byte {
+                    b'.' => return (send, true),
+                    b'~' => {
+                        send.push(b'~');
+                        self.fresh = false;
+                        continue;
+                    },
+                    _ => send.push(b'~'),
+                }
+            }
+            if self.fresh && byte == b'~' {
+                self.tilde = true;
+                continue;
+            }
+            send.push(byte);
+            self.fresh = matches!(byte, b'\r' | b'\n');
+        }
+        (send, false)
+    }
+}
 
 /// A session opened: its `ctl`, `data` and `status`, open.
 struct Opened {
@@ -81,12 +129,17 @@ pub fn run(client: &Arc<Client>, root: u32, command: Option<&str>, out: &mut imp
     let asked = asked.join("\n");
     client.write(session.ctl, 0, asked.as_bytes())?;
     let raw = if terminal { Some(Raw::new()?) } else { None };
-    typed(Arc::clone(client), session.data);
+    let left = Arc::new(AtomicBool::new(false));
+    typed(Arc::clone(client), session.data, terminal.then(|| Arc::clone(&left)));
     if terminal {
         resized(Arc::clone(client), session.ctl);
     }
     let said = said(client, session.data, out);
     drop(raw);
+    if left.load(Ordering::SeqCst) {
+        eprintln!("left the shell, as asked by ~.");
+        return Ok(LEFT);
+    }
     said?;
     let status = String::from_utf8_lossy(&client.read(session.status, 0, 64)?).trim().to_owned();
     Ok(match status.split_once(' ') {
@@ -112,13 +165,25 @@ fn said(client: &Client, data: u32, out: &mut impl io::Write) -> io::Result<()> 
 }
 
 /// Send what's typed here to the shell, and at its end, an end of input.
-fn typed(client: Arc<Client>, data: u32) {
+/// Given `left`, a terminal's escapes are heeded: leaving says so there,
+/// and hangs up.
+fn typed(client: Arc<Client>, data: u32, left: Option<Arc<AtomicBool>>) {
     let spawned = std::thread::Builder::new().name("shell-typed".into()).spawn(move || {
         let mut buf = vec![0; 4096];
         let mut stdin = io::stdin();
+        let mut escapes = Escapes::default();
         while let Ok(read) = stdin.read(&mut buf) {
             let Some(typed) = buf.get(..read).filter(|typed| !typed.is_empty()) else { break };
-            if client.write(data, 0, typed).is_err() {
+            let (send, leave) = match &left {
+                Some(_) => escapes.typed(typed),
+                None => (typed.to_vec(), false),
+            };
+            if !send.is_empty() && client.write(data, 0, &send).is_err() {
+                return;
+            }
+            if let Some(left) = left.as_ref().filter(|_| leave) {
+                left.store(true, Ordering::SeqCst);
+                client.hang_up();
                 return;
             }
         }

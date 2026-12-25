@@ -358,7 +358,10 @@ otherwise through this node's `serve.sock`. With no command, and a terminal on b
 and stdout, it asks for a terminal of the local one's type and size, puts the local one
 in raw mode while the shell runs, and passes size changes on (looked at every 250 ms).
 Given a command, it asks for no terminal, as ssh does. When its stdin ends it sends `^D`.
-It exits as the shell did: its exit code, or 128 plus the signal that killed it. When it
+It exits as the shell did: its exit code, or 128 plus the signal that killed it. With a
+terminal, it takes ssh's escapes, typed at the start of a line: `~.` leaves at once,
+ending its connection to the node, for when a dropped connection has left the shell
+frozen, and exits 255; `~~` sends one `~`. When it
 gets no shell, it names the machine serving the anchor (as `machines/` does) and says
 why, from the errors in [[#Who is allowed]].
 

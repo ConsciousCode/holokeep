@@ -351,6 +351,15 @@ impl Client {
     }
 }
 
+impl Client {
+    /// End the connection from here, so whatever's waiting on an answer
+    /// hears at once that none's coming, as when the other end can't be
+    /// reached to end it.
+    pub fn hang_up(&self) {
+        (self.close)();
+    }
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
         (self.close)();

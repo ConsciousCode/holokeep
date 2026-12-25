@@ -96,6 +96,51 @@ fn whats_typed_reaches_the_shell_on_its_terminal() {
     assert!(out.contains("30 100\r\n") && out.contains("/dev/pts/") && out.contains("dumb\r\n"), "{out:?}");
 }
 
+/// Typed at the start of a line, `~.` leaves, as in ssh, and `~~` is a
+/// `~`; anywhere else a `~` is only that.
+#[test]
+fn a_tilde_dot_at_the_start_of_a_line_leaves() {
+    let typed = |chunks: &[&[u8]]| {
+        let mut escapes = client::Escapes::default();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            let (send, leave) = escapes.typed(chunk);
+            out.extend(send);
+            if leave {
+                return (out, true);
+            }
+        }
+        (out, false)
+    };
+    assert_eq!(typed(&[b"~."]), (Vec::new(), true), "first of all");
+    assert_eq!(typed(&[b"ls\r~.rest"]), (b"ls\r".to_vec(), true), "after a return");
+    assert_eq!(typed(&[b"ls\r~", b"."]), (b"ls\r".to_vec(), true), "however it's read");
+    assert_eq!(typed(&[b"a~.b"]), (b"a~.b".to_vec(), false), "not mid-line");
+    assert_eq!(typed(&[b"~~.\r"]), (b"~.\r".to_vec(), false), "a doubled ~ is one");
+    assert_eq!(typed(&[b"~/bin\r"]), (b"~/bin\r".to_vec(), false), "a ~ before anything else is itself");
+}
+
+/// Hung up from here, a read waiting on an answer ends at once, not when
+/// it would have given up.
+#[test]
+fn hanging_up_ends_a_read_waiting_at_once() {
+    let client = Arc::new(connected(Duration::from_mins(1)));
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let (n, ctl) = session(&client, root);
+    let data = open(&client, root, &[n.as_bytes(), b"data"], 2);
+    client.write(ctl, 0, b"start sleep 30\n").expect("start");
+    let hanging = Arc::clone(&client);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        hanging.hang_up();
+    });
+    let asked = Instant::now();
+    let read = client.read(data, 0, 64).map_err(|e| e.raw_os_error());
+    assert!(read.is_err() && read != Err(Some(crate::ninep::client::libc_errno::ETIMEDOUT)), "{read:?}");
+    assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
+    client.clunk(ctl).ok();
+}
+
 #[test]
 fn a_read_waits_no_longer_than_its_hold() {
     let client = connected(Duration::from_millis(200));
