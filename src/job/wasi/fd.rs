@@ -105,7 +105,7 @@ impl Wasi {
             Fd::Stdin => Ok(Vec::new()),
             &mut Fd::InFile { ref cid, size, at: now } => {
                 let (cid, from) = (cid.clone(), at.unwrap_or(now));
-                let bytes = if from >= size { Vec::new() } else { export::read_at(&self.catalog, &cid, from, most).map_err(|e| io_errno(&e))? };
+                let bytes = if from >= size { Vec::new() } else { export::read_at(&self.catalog, &cid, from, most).map_err(|e| self.unreadable(&e))? };
                 if at.is_none()
                     && let Fd::InFile { at, .. } = self.fd(fd)?
                 {

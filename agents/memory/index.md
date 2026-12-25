@@ -169,6 +169,7 @@ become. Add a line to the right index for each new note.
 - [a-tag-taken-away-never-came-back](lessons/a-tag-taken-away-never-came-back.md): a tomb is permanent and tag claims had no counter, so a tag removed could not be given again, silently; guard `a_tag_taken_away_can_be_given_again`
 - [a-commit-left-two-files-out](lessons/a-commit-left-two-files-out.md): staged by hand, a commit missed two changed files, so its tests didn't build though the checks passed; guard: `git diff --name-only` after staging
 - [a-batch-s-claims-dont-count-yet](lessons/a-batch-s-claims-dont-count-yet.md): claims put in a batch are signed as it ends, so nothing asked within it sees them; guard `extended_attributes_are_said_of_a_files_contents`
+- [a-fetch-that-failed-was-kept-as-the-answer](lessons/a-fetch-that-failed-was-kept-as-the-answer.md): a block a job couldn't fetch was ENOENT to it, and its exit 1 kept as the answer everywhere; guard `a_job_given_what_isn_t_here_and_can_t_be_fetched_makes_nothing_kept_till_it_can_be_read`
 
 ## Episodes
 

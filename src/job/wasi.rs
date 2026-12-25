@@ -244,6 +244,10 @@ pub struct Wasi {
     /// Why a model couldn't be asked, if it couldn't: what the program
     /// made then is let go of, not kept as what it makes.
     unasked: Option<String>,
+    /// Why something in `/in` couldn't be read, if it couldn't, as a block
+    /// that isn't here and couldn't be fetched: that's this machine's
+    /// doing, not the program's, so what it made then isn't kept either.
+    unread: std::cell::RefCell<Option<String>>,
 }
 
 impl Wasi {
@@ -252,11 +256,21 @@ impl Wasi {
     /// `seed`, and it asks models through `asker`.
     pub fn new(catalog: Catalog, args: Vec<Vec<u8>>, inputs: BTreeMap<Vec<u8>, Link>, out: PathBuf, echo: bool, seed: u64, asker: super::ask::Asker) -> Self {
         let fds = vec![Some(Fd::Stdin), Some(Fd::Stdout), Some(Fd::Stderr), Some(Fd::InDir(Vec::new())), Some(Fd::OutDir(Vec::new()))];
-        Self { catalog, args, inputs, out, fds, stdout: Vec::new(), stderr: Vec::new(), echo, random: seed, asker, reply: Vec::new(), unasked: None }
+        Self { catalog, args, inputs, out, fds, stdout: Vec::new(), stderr: Vec::new(), echo, random: seed, asker, reply: Vec::new(), unasked: None, unread: std::cell::RefCell::default() }
     }
 
     /// Why a model it asked couldn't be, if one couldn't.
     pub fn unasked(&self) -> Option<&str> { self.unasked.as_deref() }
+
+    /// Why something it was given couldn't be read, if it couldn't.
+    pub fn unread(&self) -> Option<String> { self.unread.borrow().clone() }
+
+    /// What a program's told of what it was given that couldn't be read,
+    /// noting why, the first time, for `unread`.
+    fn unreadable(&self, e: &io::Error) -> Errno {
+        self.unread.borrow_mut().get_or_insert_with(|| e.to_string());
+        IO
+    }
 
     /// `hk.ask`: ask a model the request at `request` (see `ask`), putting
     /// the reply's length at `len_at`, for `answer` to hand over. A request
@@ -324,17 +338,17 @@ impl Wasi {
         };
         let mut at = self.inputs.get(first).cloned().ok_or(NOENT)?;
         for part in parts {
-            if !export::stat(&self.catalog, &at).map_err(|e| io_errno(&e))?.is_dir() {
+            if !export::stat(&self.catalog, &at).map_err(|e| self.unreadable(&e))?.is_dir() {
                 return Err(NOTDIR);
             }
-            at = export::list(&self.catalog, &at).map_err(|e| io_errno(&e))?.into_iter().find(|entry| entry.name == *part).ok_or(NOENT)?.cid;
+            at = export::list(&self.catalog, &at).map_err(|e| self.unreadable(&e))?.into_iter().find(|entry| entry.name == *part).ok_or(NOENT)?.cid;
         }
         Ok(In::At(at))
     }
 
     /// What kind of thing a CID is, and how long, if it's a file.
     fn kind(&self, cid: &Link) -> Result<(u8, u64), Errno> {
-        Ok(match export::stat(&self.catalog, cid).map_err(|e| io_errno(&e))? {
+        Ok(match export::stat(&self.catalog, cid).map_err(|e| self.unreadable(&e))? {
             Kind::File(size, _) => (REGULAR_FILE, size),
             Kind::Directory(_) => (DIRECTORY, 0),
             Kind::Symlink(target) => (SYMBOLIC_LINK, len64(target.len())),
@@ -351,7 +365,7 @@ impl Wasi {
         let listed: Vec<(Vec<u8>, Link)> = match fd {
             Fd::InDir(path) => match self.find(path)? {
                 In::Top => self.inputs.iter().map(|(name, cid)| (name.clone(), cid.clone())).collect(),
-                In::At(cid) => export::list(&self.catalog, &cid).map_err(|e| io_errno(&e))?.into_iter().map(|entry| (entry.name, entry.cid)).collect(),
+                In::At(cid) => export::list(&self.catalog, &cid).map_err(|e| self.unreadable(&e))?.into_iter().map(|entry| (entry.name, entry.cid)).collect(),
             },
             Fd::OutDir(path) => {
                 let mut entries = Vec::new();

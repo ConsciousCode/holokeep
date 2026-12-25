@@ -58,7 +58,11 @@ what the job printed then and gives its `out` again. A job that ended badly is k
 the same way, since running it again would end the same.
 
 A program that can't be run at all (not WASM, no `_start`, or wanting a call hk
-doesn't give) isn't kept: nothing's said, so a later hk that can run it will.
+doesn't give) isn't kept: nothing's said, so a later hk that can run it will. Nor
+is a run in which something in `/in` couldn't be read, as a block that isn't here
+and couldn't be fetched (since 0.22.3): that's the machine's doing, not the job's, so
+it's run again later. Before, the program was told there was no such file, and
+what it did then was kept as the job's answer.
 
 ## Standing jobs
 

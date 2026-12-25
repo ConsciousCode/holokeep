@@ -169,7 +169,7 @@ impl Wasi {
         let In::At(cid) = self.find(&path)? else {
             return Err(INVAL);
         };
-        let Kind::Symlink(target) = export::stat(&self.catalog, &cid).map_err(|e| io_errno(&e))? else {
+        let Kind::Symlink(target) = export::stat(&self.catalog, &cid).map_err(|e| self.unreadable(&e))? else {
             return Err(INVAL);
         };
         let target = target.get(..usize::try_from(buf_len).map_err(|_| FAULT)?).unwrap_or(&target);

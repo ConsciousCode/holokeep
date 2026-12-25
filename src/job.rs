@@ -226,6 +226,9 @@ pub fn run_by(repo: &Path, job: &Job, echo: bool, by: By<'_>, through: Option<&T
     if let Some(why) = wasi.unasked() {
         return Err(Error::User(format!("{} asked a model that couldn't be asked, so what it made isn't kept: {why}", job.program)));
     }
+    if let Some(why) = wasi.unread() {
+        return Err(Error::User(format!("{} couldn't read what it was given, so what it made isn't kept: {why}", job.program)));
+    }
     let (_, stdout, stderr) = wasi.said();
     let importer = Importer { hidden: true, ..Importer::default() };
     let made = importer.add_path(out.path(), &mut catalog, &mut |_, _| {})?.ok_or_else(|| Error::User("what the job made was nothing".into()))?;

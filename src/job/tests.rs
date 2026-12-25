@@ -316,6 +316,23 @@ fn a_standing_job_is_run_by_the_machine_it_s_pinned_on_that_s_online_else_by_one
     assert!((16..=48).contains(&mine), "{mine} of 64");
 }
 
+#[test]
+fn a_job_given_what_isn_t_here_and_can_t_be_fetched_makes_nothing_kept_till_it_can_be_read() {
+    let scratch = Scratch::new("job-unread");
+    let (repo, mut job) = walking(&scratch, "repo", &[]);
+    let away = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), b"held elsewhere\n".to_vec().into());
+    job.inputs.insert("one".to_owned(), AnyCid::V1(away.cid().clone()));
+    let e = run_by(&repo, &job, false, By::Interpreted, None).expect_err("not kept");
+    assert!(e.to_string().contains("couldn't read what it was given"), "{e}");
+    let catalog = Catalog::open_repo(&repo).expect("catalog");
+    assert!(had(&catalog, &super::cid_of(&job.block())).expect("had").is_none(), "a failure of this machine's isn't the job's answer");
+    catalog.put_block(&away, CidVersion::V1).expect("put");
+    drop(catalog);
+    let (ran, had_it) = run_by(&repo, &job, false, By::Interpreted, None).expect("ran");
+    assert!(!had_it);
+    assert_eq!(ran.ended, Ended::Exit(0));
+}
+
 /// The job putting what the IMDb datasets say of each film beside its note (`jobs/imdb`).
 const IMDB: &[u8] = include_bytes!("../../jobs/imdb.wasm");
 
