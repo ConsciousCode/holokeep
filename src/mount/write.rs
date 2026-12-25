@@ -650,6 +650,9 @@ impl Committer {
             let Some(mount) = mount else {
                 continue;
             };
+            if self.let_go_with_anchor(catalog, &mount, changes) {
+                continue;
+            }
             let _doing = crate::doing::now(format!("committing {anchor}"));
             // What's partial is filled first, so nothing's imported with holes
             if let Err(e) = self.filler.complete(catalog, &anchor) {
@@ -793,6 +796,33 @@ impl Committer {
                 eprintln!("{} isn't in step with what it's been set to yet: {e}", mount.anchor);
             }
         }
+    }
+
+    /// Let go of an overlay whose anchor's been let go of (`hk anchor rm`):
+    /// its work directory, once nothing's in it, and the record of it.
+    /// Whether the anchor was let go of, as then nothing of it's committed,
+    /// which would hold it again.
+    fn let_go_with_anchor(&self, catalog: &Catalog, mount: &Mount, changes: u64) -> bool {
+        let anchor = &mount.anchor;
+        if !catalog.overlay_let_go(anchor).unwrap_or(false) {
+            return false;
+        }
+        self.of(anchor, |it| it.settled = changes);
+        let empty = match fs::read_dir(&mount.path) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        if !empty || self.in_use(anchor) {
+            eprintln!("{anchor} has been let go of, so what's in {} isn't committed, as that would hold it again", mount.path.display());
+            return true;
+        }
+        // Only an empty directory is removed
+        let removed = fs::remove_dir(&mount.path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+        match removed.map_err(crate::store::Error::from).and_then(|()| catalog.forget_overlay(anchor)) {
+            Ok(()) => eprintln!("{anchor} has been let go of, and so has its work directory now"),
+            Err(e) => eprintln!("{anchor} has been let go of, but its work directory couldn't be yet: {e}"),
+        }
+        true
     }
 
     /// Whether what's in an anchor's work directory is being written, or has

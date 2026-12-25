@@ -460,6 +460,24 @@ impl Catalog {
         Ok(self.overlay_base(anchor)?.map(|(value, _)| value) != now && now.is_some())
     }
 
+    /// Whether an overlay's anchor has been let go of (`hk anchor rm`): it
+    /// was something when the overlay was last in step with it, and is
+    /// nothing now.
+    pub fn overlay_let_go(&self, anchor: &Link) -> Result<bool> {
+        Ok(self.anchor_shown(anchor)?.is_none() && self.overlay_base(anchor)?.is_some())
+    }
+
+    /// Forget an overlay whose work directory's gone, its anchor having
+    /// been let go of: its mount, what it was over, and its marks.
+    pub fn forget_overlay(&self, anchor: &Link) -> Result<()> {
+        self.db.atomically(|| {
+            self.clear_overlay_marks(anchor, Path::new(""))?;
+            self.db.conn().prepare_cached("DELETE FROM overlay_bases WHERE anchor = ?1")?.execute([anchor.to_bytes()])?;
+            self.db.conn().prepare_cached("DELETE FROM mounts WHERE anchor = ?1 AND overlay")?.execute([anchor.to_bytes()])?;
+            Ok(())
+        })
+    }
+
     /// The last of bringing an overlay into step with what its anchor is, its
     /// work directory having gone: nothing it says is so any more.
     pub fn overlay_dropped(&self, anchor: &Link) -> Result<()> {

@@ -637,6 +637,12 @@ immediately. Afterwards the anchor is simply what it is, as everywhere else. Any
 that no keep or anchor holds, and nothing links to, is eventually collected, like
 anything that has been let go of. Writing to the anchor again recreates its work directory.
 
+An anchor that has been let go of (`hk anchor rm`) is never committed again, since a
+commit would set it, and so hold it again. When the mount next commits it, as it does
+every overlay when it starts, it removes the anchor's work directory if that is empty,
+along with its record of the overlay. If the directory still holds files, the mount
+leaves them where they are and says so, for you to move out.
+
 ## From outside: `hk fs`
 
 The `hk fs` commands work with paths as the mount shows them, but without going through

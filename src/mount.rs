@@ -3059,6 +3059,35 @@ mod tests {
         assert_eq!(read(&soup, &format!("anchors/{anchor}/a")), b"first");
     }
 
+    /// An anchor let go of (`hk anchor rm`) has its work directory let go
+    /// of too, once nothing's in it, and isn't committed again, which
+    /// would hold it again: a mount that started after once tried to
+    /// every 50 s for good, its last value having been collected.
+    #[test]
+    fn an_anchor_let_go_of_has_its_work_directory_let_go_of() {
+        let scratch = Scratch::new("mount-anchor-rm");
+        let (soup, anchor, repo) = writable(&scratch);
+        save(&soup, &anchor, "page", b"written");
+        soup.commit();
+        let work = repo.join("work").join(anchor.to_string());
+        assert!(work.exists(), "written, it has a work directory");
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        catalog.drop_anchor(&anchor).expect("drop").expect("tomb");
+        let sets = catalog.anchor_heads(&anchor).expect("heads").len();
+        drop(catalog);
+        // As when it's next mounted
+        drop(soup);
+        let opened = repo.clone();
+        let again = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None).writable(repo.join("work"));
+        again.committer.recover();
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        assert_eq!((sets, catalog.anchor_value(&anchor).expect("value")), (0, None), "not held again");
+        assert!(!work.exists(), "its work directory's gone");
+        assert!(!catalog.mounts().expect("mounts").iter().any(|mount| mount.anchor == anchor), "and its overlay with it");
+        // Nor is anything of it left to commit
+        assert!(again.committer.is_settled(&anchor));
+    }
+
     /// What's been set elsewhere is what's written to, as soon as it shows,
     /// though nothing's looked since: an edit of what's seen isn't a conflict.
     #[test]
