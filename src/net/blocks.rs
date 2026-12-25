@@ -139,7 +139,11 @@ pub fn answer(catalog: &Catalog, want: &Want) -> Blocks {
             continue;
         };
         // Another account's is as good as not here
-        let Ok(Some(data)) = catalog.visible(multihash.as_ref()).and_then(|visible| visible.then(|| catalog.get(multihash.as_ref())).transpose().map(Option::flatten)) else {
+        let read = catalog.visible(multihash.as_ref()).and_then(|visible| visible.then(|| catalog.get(multihash.as_ref())).transpose().map(Option::flatten));
+        if let Err(e) = &read {
+            eprintln!("a want for {} is answered missing, as it couldn't be read: {e}", AnyCid::V1(Cidv1::new(RAW_CODEC, multihash.clone())));
+        }
+        let Ok(Some(data)) = read else {
             // A whole file's, perhaps, which is said to be the same as a
             // layout of it
             say_same_file(catalog, &AnyCid::V1(Cidv1::new(RAW_CODEC, multihash)), &mut answer.said);
@@ -273,6 +277,7 @@ impl Fetch {
             *asked = asked.saturating_add(u64::try_from(batch.len()).unwrap_or(u64::MAX));
         }
         let mut batches: BTreeMap<PeerId, Batch> = BTreeMap::new();
+        let mut gone: Vec<(Link, Vec<PeerId>)> = Vec::new();
         for (key, (link, without)) in std::mem::take(&mut self.wanted) {
             // Of those as near, a different one first for each block
             let start = key.last().copied().map_or(0, usize::from).checked_rem(peers.len()).unwrap_or_default();
@@ -281,13 +286,18 @@ impl Fetch {
                 .filter(|(peer, _)| !without.contains(peer))
                 .min_by_key(|(peer, trip)| trip.max(&1).saturating_mul(asked.get(peer).copied().unwrap_or_default().saturating_add(1)));
             let Some(&(peer, _)) = soonest else {
-                self.missing.push(link);
+                gone.push((link, without));
                 continue;
             };
             let asked = asked.entry(peer).or_default();
             *asked = asked.saturating_add(1);
             batches.entry(peer).or_default().insert(key, (link, without));
         }
+        if let Some((first, without)) = gone.first() {
+            let names = |peers: &mut dyn Iterator<Item = &PeerId>| peers.map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            eprintln!("no member asked has {} blocks, such as {first}: it was asked of {}, of the members {}", gone.len(), names(&mut without.iter()), names(&mut peers.iter().map(|(peer, _)| peer)));
+        }
+        self.missing.extend(gone.into_iter().map(|(link, _)| link));
         let mut plan = Vec::new();
         for (peer, mut batch) in batches {
             while !batch.is_empty() {
@@ -341,6 +351,7 @@ impl Fetch {
             };
             let Ok(block) = Block::verify(link.clone().into(), data.into_vec().into_boxed_slice()) else {
                 // Wrong bytes: ask someone else
+                eprintln!("{peer} sent bytes that aren't {link}");
                 without.push(*peer);
                 self.wanted.insert(key, (link, without));
                 continue;
@@ -420,10 +431,11 @@ impl Fetch {
 
     /// A want which got no answer: ask the next member.
     pub fn failed(&mut self, request: OutboundRequestId) {
-        if let Some(sent) = self.sent_at.remove(&request) {
-            eprintln!("a want went unanswered after {} ms", sent.elapsed().as_millis());
-        }
+        let sent = self.sent_at.remove(&request);
         if let Some((peer, batch)) = self.inflight.remove(&request) {
+            if let Some(sent) = sent {
+                eprintln!("a want of {} blocks went unanswered by {peer} after {} ms", batch.len(), sent.elapsed().as_millis());
+            }
             for (key, (link, mut without)) in batch {
                 without.push(peer);
                 self.wanted.insert(key, (link, without));
