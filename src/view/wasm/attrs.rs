@@ -50,34 +50,38 @@ impl Program {
             let toml::Value::Table(table) = value else {
                 return Err(self.wrong(&format!("{name} is under no table of its own")));
             };
-            self.flat(&format!("{}{name}", Attr::WORKED_OUT), table, &mut said)?;
+            flat(&format!("{}{name}", Attr::WORKED_OUT), table, &mut said).map_err(|why| self.wrong(&why))?;
         }
         Ok(said)
     }
+}
 
-    /// What's in a table, by its names under `under`.
-    fn flat(&self, under: &str, table: toml::Table, said: &mut Vec<(String, Value)>) -> io::Result<()> {
-        for (name, value) in table {
-            let name = format!("{under}.{name}");
-            let value = match value {
-                toml::Value::Table(table) => {
-                    self.flat(&name, table, said)?;
-                    continue;
-                },
-                toml::Value::String(text) => Value::Text(text),
-                toml::Value::Integer(n) => Value::Integer(n.into()),
-                toml::Value::Float(n) => Value::Text(n.to_string()),
-                toml::Value::Boolean(yes) => Value::Text(yes.to_string()),
-                toml::Value::Datetime(at) => Value::Text(at.to_string()),
-                toml::Value::Array(_) => return Err(self.wrong(&format!("{name} is a list, which an attribute can't be"))),
-            };
-            if Attr::new([self.cid().clone()], name.clone(), None).is_none() {
-                return Err(self.wrong(&format!("{name:?} can't be an attribute's name")));
-            }
-            said.push((name, value));
+/// What's in a TOML table, as attributes by its names under `under`.
+///
+/// Each value is text, a whole number, or as text, a fraction, a time or
+/// true or false; a table's are under its name in turn. Jobs say what they
+/// made of a file this way too.
+pub fn flat(under: &str, table: toml::Table, said: &mut Vec<(String, Value)>) -> Result<(), String> {
+    for (name, value) in table {
+        let name = format!("{under}.{name}");
+        let value = match value {
+            toml::Value::Table(table) => {
+                flat(&name, table, said)?;
+                continue;
+            },
+            toml::Value::String(text) => Value::Text(text),
+            toml::Value::Integer(n) => Value::Integer(n.into()),
+            toml::Value::Float(n) => Value::Text(n.to_string()),
+            toml::Value::Boolean(yes) => Value::Text(yes.to_string()),
+            toml::Value::Datetime(at) => Value::Text(at.to_string()),
+            toml::Value::Array(_) => return Err(format!("{name} is a list, which an attribute can't be")),
+        };
+        if !Attr::fits(&name) {
+            return Err(format!("{name:?} can't be an attribute's name"));
         }
-        Ok(())
+        said.push((name, value));
     }
+    Ok(())
 }
 
 #[cfg(test)]

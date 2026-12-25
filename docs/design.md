@@ -138,6 +138,15 @@ Wiki: [Blocks and CIDs](wiki/Blocks%20and%20CIDs.md#codecs),
   handing it off would need every machine to agree that one can't, and its
   placement is already about what it reads. Roles aren't announced; asking finds
   out. [The user's say](../agents/memory/decisions/asks-are-forwarded-not-jobs.md).
+- **What a job makes of a file is said of it as claims a machine makes**, attributes
+  and tags, rather than as a new kind of block for summaries and memories: an
+  attribute is already said of contents, found by `hk find`, and kept through
+  edits, so a summary needs nothing more. A model's tags are mixed in with the
+  user's, with `unreviewed` beside them till someone's looked them over, rather
+  than kept apart; the job only ever takes back tags it gave, and none once the
+  file's been looked over. A block of its own, for what's about several things or
+  nothing in the soup (memories, journal entries), waits for memoria to write
+  one. [The user's say](../agents/memory/decisions/job-tags-are-unreviewed-till-looked-over.md).
 - **A pin is a keep that names machines**, rather than a kind of its own: the machine
   holds a copy whatever space costs, so it's never weighed by the balance there, while
   every other copy still is. A machine's capacity is its own to keep, so it, not the

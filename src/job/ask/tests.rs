@@ -344,3 +344,59 @@ fn a_note_a_model_gives_no_answer_for_is_left_till_later_and_the_rest_are_put_wh
     assert_eq!(pass(&repo, &catalog, &mut looks), 0);
     assert_eq!(asks(&heard), 3, "b isn't asked again at the next look, but after a wait");
 }
+
+#[test]
+fn what_a_note_is_tagged_is_said_of_it_and_marked_unreviewed_till_someone_takes_that_away() {
+    use crate::claim::{Value, tag};
+    use crate::job::standing::{Given, Looks, Standing};
+    use crate::job::tests::{add, at, pass, stand};
+    let scratch = Scratch::new("ask-said");
+    let (url, _) = server_saying(|n, _| Some(if n <= 2 { "A note.\ntags: sci-fi, desert" } else { "Another.\ntags: desert, space" }.to_owned()));
+    let repo = scratch.path().join("repo");
+    let mut catalog = Catalog::open_repo(&repo).expect("catalog");
+    std::fs::write(repo.join(config::FILE), format!("[ask]\nurl = \"{url}\"\nmodels = {{ fast = \"small-model\" }}\n")).expect("config");
+    let program = crate::block::Block::hash(crate::cid::Cidv1Spec::new(crate::cid::RAW_CODEC, crate::multihash::MultihashFunc::Sha2_256), TAG.into());
+    catalog.put_block(&program, CidVersion::V1).expect("put");
+    let notes = scratch.path().join("notes");
+    std::fs::create_dir_all(&notes).expect("mkdir");
+    std::fs::write(notes.join("a.md"), "Dune").expect("write");
+    std::fs::write(notes.join("b.md"), "Solaris").expect("write");
+    let (folder, made) = (catalog.new_anchor().expect("anchor"), catalog.new_anchor().expect("anchor"));
+    let given = add(&mut catalog, &notes);
+    catalog.set_anchor(&folder, &given).expect("set");
+    let (a, b) = (at(&catalog, &given, "a.md"), at(&catalog, &given, "b.md"));
+    let t = |name: &str| tag(name).expect("a tag");
+    for name in ["favourite", "sci-fi"] {
+        catalog.tag(&a, &t(name)).expect("tag");
+    }
+    let guide = |catalog: &mut Catalog, said: &str| {
+        let path = scratch.path().join("guide.md");
+        std::fs::write(&path, said).expect("write");
+        Given::Cid(add(catalog, &path))
+    };
+    let standing = |guide: Given| Standing { program: Given::Cid(AnyCid::V1(program.cid().clone())), args: vec!["fast".to_owned()], inputs: BTreeMap::from([("guide".to_owned(), guide)]), each: Some(("note".to_owned(), Given::Cid(folder.clone()))), out: Some(made.clone()) };
+    let tags = |catalog: &Catalog, file: &Link| -> Vec<String> {
+        catalog.claims().expect("claims").tags(file.multihash()).expect("tags").iter().filter_map(|cid| crate::claim::tag_name(cid).map(str::to_owned)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    };
+    let attr = |catalog: &Catalog, file: &Link, name: &str| match catalog.attrs_of(file.multihash()).expect("attrs").get(name).and_then(|heads| heads.first()).and_then(|(_, attr)| attr.value().cloned()) {
+        Some(Value::Text(text)) => text,
+        other => panic!("{name}: {other:?}"),
+    };
+    let first = guide(&mut catalog, "Be brief.");
+    stand(&mut catalog, &scratch.path().join("top"), "tag", Some(&standing(first)));
+    let mut looks = Looks::default();
+    assert_eq!(pass(&repo, &catalog, &mut looks), 2);
+    assert_eq!(attr(&catalog, &a, "hk.tag.summary"), "A note.");
+    assert_eq!(tags(&catalog, &a), ["desert", "favourite", "sci-fi", "unreviewed"]);
+    assert_eq!(attr(&catalog, &a, "job.tag.tags"), "desert", "sci-fi was theirs before the job's");
+    assert_eq!(tags(&catalog, &b), ["desert", "sci-fi", "unreviewed"]);
+    catalog.untag(&a, &t("desert")).expect("untag");
+    catalog.untag(&b, &t("unreviewed")).expect("untag");
+    let second = guide(&mut catalog, "Be briefer.");
+    stand(&mut catalog, &scratch.path().join("top"), "tag", Some(&standing(second)));
+    assert_eq!(pass(&repo, &catalog, &mut looks), 2);
+    assert_eq!(tags(&catalog, &a), ["favourite", "sci-fi", "space", "unreviewed"], "desert, taken away, isn't given back; sci-fi stays theirs");
+    assert_eq!(attr(&catalog, &a, "job.tag.tags"), "space");
+    assert_eq!(tags(&catalog, &b), ["desert", "sci-fi"], "looked over, it's left as it was");
+    assert_eq!(attr(&catalog, &b, "hk.tag.summary"), "Another.", "what it's said to be is still said");
+}

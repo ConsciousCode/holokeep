@@ -749,9 +749,11 @@ impl Attr {
     /// nothing that isn't printed.
     pub fn new(target: impl IntoIterator<Item = Link>, name: impl Into<String>, value: Option<Value>) -> Option<Self> {
         let (target, name) = (set(target), name.into());
-        let fit = !name.is_empty() && name.len() <= Self::LONGEST && !name.chars().any(char::is_control);
-        (!target.is_empty() && fit).then_some(Self { target, name, value, at: None, prev: Vec::new() })
+        (!target.is_empty() && Self::fits(&name)).then_some(Self { target, name, value, at: None, prev: Vec::new() })
     }
+
+    /// Whether a name's fit for an extended attribute's.
+    pub fn fits(name: &str) -> bool { !name.is_empty() && name.len() <= Self::LONGEST && !name.chars().any(char::is_control) }
 
     /// The same, first said at this time, if anyone said it.
     #[must_use]

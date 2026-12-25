@@ -3,7 +3,9 @@
 //! last), it asks for a line saying what the note is and a few tags, and
 //! leaves `summary.md` in `/out`: the line, then the tags as Obsidian's
 //! `#tags`. Beside it, `answer` holds the answer's CID, to see what model
-//! said it, and when.
+//! said it, and when; and for a standing job to say of the note, as its
+//! attribute and tags, `attrs.toml` holds the line as `summary`, and `tags`
+//! the tags, a line each.
 //!
 //! Only notes, `.md` and `.txt`, are tagged; any other file, or one that
 //! isn't text, makes nothing, so it's left out. A note's first 16 KiB are
@@ -13,6 +15,10 @@
 //! (what their summaries should say, which tags are worth having), it's
 //! asked to follow that as well, so one folder's tags can be guided
 //! without building the job again.
+//!
+//! Given `/in/facts`, a folder of what's known of each note by the same
+//! path, as `imdb` makes, a note's facts are what's asked about in its
+//! place, where there are some: so what's said is still of the note.
 
 use std::fs;
 use std::io;
@@ -28,6 +34,9 @@ const MOST: usize = 16 << 10;
 
 /// Where the guide is, if there's one.
 const GUIDE: &str = "/in/guide";
+
+/// Where each note's facts are, if anywhere.
+const FACTS: &str = "/in/facts";
 
 const INSTRUCTIONS: &str = "You tag notes in a personal archive. Reply with exactly two lines. \
 The first: one plain sentence saying what the note is about, not that it's a note. \
@@ -83,7 +92,13 @@ fn main() -> io::Result<()> {
     if !(path.ends_with(".md") || path.ends_with(".txt")) {
         return Ok(());
     }
-    let Ok(note) = String::from_utf8(fs::read("/in/note")?) else {
+    let facts = std::path::Path::new(FACTS).join(path);
+    let bytes = match fs::read(&facts) {
+        Ok(facts) => facts,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::read("/in/note")?,
+        Err(e) => return Err(e),
+    };
+    let Ok(note) = String::from_utf8(bytes) else {
         return Ok(());
     };
     let mut end = note.len().min(MOST);
@@ -110,6 +125,8 @@ fn main() -> io::Result<()> {
         },
     };
     let (summary, tags) = read(reply["text"].as_str().unwrap_or_default());
+    fs::write("/out/attrs.toml", format!("summary = {}\n", serde_json::Value::from(summary.as_str())))?;
+    fs::write("/out/tags", tags.iter().map(|tag| format!("{tag}\n")).collect::<String>())?;
     let tags: Vec<String> = tags.iter().map(|tag| format!("#{tag}")).collect();
     fs::write("/out/summary.md", format!("{summary}\n\n{}\n", tags.join(" ")))?;
     fs::write("/out/answer", format!("{}\n", reply["answer"].as_str().unwrap_or_default()))

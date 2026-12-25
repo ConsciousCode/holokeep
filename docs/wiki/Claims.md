@@ -116,7 +116,10 @@ note, where it came from, or anything else. An `attr` claim says it (since
   sets there is kept. Two have names of their own on the command line: a note
   is `xdg.comment`, and where a file's from is `xdg.origin.url`, as
   freedesktop.org names them. Names that start with `hk.` are for what a
-  machine worked out, and can't be set by hand.
+  machine worked out, and can't be set by hand; they aren't said again of a
+  file's new contents when it's edited, as they may not be so of them. A
+  standing job says what it made of each file as `hk.`, its name and theirs
+  (see [[Jobs#On each file]]).
 - **It's said of contents, not of a path.** A note on a file is there under
   every name the file has, in any folder. Files saved separately with the same
   contents are different blocks, as each has its own modification time, but

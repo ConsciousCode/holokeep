@@ -45,6 +45,7 @@ use crate::model::Link;
 use crate::unixfs::Meta;
 
 mod attrs;
+pub use attrs::flat as flat_attrs;
 #[cfg(test)]
 pub use attrs::tests as attrs_tests;
 mod compiled;

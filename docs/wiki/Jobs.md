@@ -148,6 +148,24 @@ again after a minute, then after twice as long each time, up to a day, for as lo
 the node runs. Before, one such file stopped the whole folder at every look, so
 `--out` was never set.
 
+**What a job says of a file** (since 0.22.4). What a file's job made may say
+something of the file too, and the machine running it says that of the file, as
+claims, so it's there under every name the file has, and `hk find` finds it:
+
+- **`attrs.toml`**: each value an attribute of the file (see [[Claims#Attributes]]),
+  named `hk.`, the standing job's name and its own: `summary = "…"` from the job
+  `tag-movies` is `hk.tag-movies.summary`. Values are as an extractor gives them
+  (see [[Importing#Extractors: what a file says of itself]]).
+- **`tags`**: a tag a line, each given to the file. A file first tagged so is
+  tagged `unreviewed` too, so `tags/unreviewed/` lists what's yet to be looked
+  over. While it's there, tags the job gives in place of others (as when its guide
+  changes) take theirs, and a tag someone's taken away isn't given back; once
+  `unreviewed` is taken away, the file's tags are left as they are. Which tags the
+  job gave is said as `job.<name>.tags`, so a tag the file had before is never
+  taken away. That isn't `hk.`, so it goes with the tags to the file's new
+  contents when it's saved, and an edited file that's been looked over isn't
+  `unreviewed` again.
+
 A look spends at most 30 seconds running one standing job's files, then sets `--out`
 to what's been made so far and lets the others have their turn: a folder of thousands
 is worked through a while at a time, with what's done showing as it goes. A folder
@@ -310,8 +328,10 @@ Any language that builds for `wasm32-wasip1` will do. In Rust,
 repository's `jobs/` and `tests/jobs/`.
 
 The repository's `jobs/tag` is one to use: run on each note of a folder, it asks a
-model for a line saying what the note is and a few tags, and leaves `summary.md` (the
-line, then the tags as `#tags`) and `answer` (the answer's CID). Copy `jobs/tag.wasm`
+model for a line saying what the note is about and a few tags, and leaves
+`summary.md` (the line, then the tags as `#tags`), `answer` (the answer's CID), and
+`attrs.toml` and `tags`, which a standing job says of the note: the line as
+`hk.<job>.summary`, and the tags (see [[#On each file]]). Copy `jobs/tag.wasm`
 to the soup's `jobs/`, make the folder it's to fill, and once that's committed:
 
 ```
@@ -345,15 +365,22 @@ and any other note as it is. It reads the tables a row at a time, keeping only t
 rows of the notes' films: about a minute and a half for all of them, run again only
 when a note or the datasets change. Standing jobs are run one at a time, so the
 machine's others wait meanwhile, and it's best pinned where the datasets are, as
-any job over a big folder is. Tagging what it makes rather than the notes:
+any job over a big folder is. Given `--in facts=<folder>`, `tag` asks about the
+facts at a note's path in place of the note, so what it says is still said of
+the note:
 
 ```
 mkdir ~/soup/movie-facts
 hk job add ~/soup/jobs/movie-facts.job imdb --in imdb=$HOME/soup/Data/imdb \
     --in notes=$HOME/soup/personal/Movies --out ~/soup/movie-facts
-hk job add ~/soup/jobs/tag-movies.job tag --each note=$HOME/soup/movie-facts \
-    --in guide=$HOME/soup/jobs/tag-movies.md --out ~/soup/movie-tags -- fast
+hk job add ~/soup/jobs/tag-movies.job tag --each note=$HOME/soup/personal/Movies \
+    --in facts=$HOME/soup/movie-facts --in guide=$HOME/soup/jobs/tag-movies.md \
+    --out ~/soup/movie-tags -- fast
 ```
+
+The datasets needn't be in the soup's folders: added on one machine at one copy
+(`hk add --copies 1`) and pinned there, with the job pinned there too, they're
+never copied anywhere else, and `--in imdb=<cid>` names them.
 
 What's said of a program's files has every time as the epoch, and the order a
 directory's listed in is by name, so neither varies from one run to the next.
