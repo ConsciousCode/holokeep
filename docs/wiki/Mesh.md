@@ -43,6 +43,25 @@ stuck:
   found the database busy, and says when that last happened. Builds before 0.5.7
   say nothing there, but `/proc` shows them all the same.
 
+What's waited for shows in each process's log too (since 0.22.17), for what held
+it up is gone by the time anyone looks:
+
+- A task that took a second or more: `committing <anchor> took 11265 ms`.
+- A wait for the database's write lock, once it's gone on 100 ms, while it's
+  still waited on: by the thread waiting, with who holds the lock (from
+  `/proc/locks`) and what that process says it's doing: `fuser-3 has waited 100 ms
+  for the database, held by hk (pid 637343), doing: auditing and trimming (1 s)`.
+  One given up on says so: `fuser-3 gave up on the database after 10000 ms`.
+- A transaction that waited 100 ms or more to begin also says how long in all,
+  with what the repo's other processes last said they were doing, which is at most
+  a second old: `committer waited 450 ms for the database's write lock, the others
+  doing: pid 637343: auditing and trimming (1 s)`.
+- A wait of 100 ms or more for the mount's own write lock, which whatever changes
+  anything through the mount holds, by the thread that waited, with the thread
+  holding it and for how long by then: `fuser-3 waited 450 ms for the mount's write
+  lock, held by committer for 2000 ms by then`. A hold of a second or more is
+  logged as it ends: `committer held the mount's write lock 11265 ms`.
+
 ## Transport
 
 Members communicate using libp2p (a peer-to-peer networking library), over

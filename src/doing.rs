@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Where in a repo processes say what they're doing.
 pub const DIR: &str = "doing";
@@ -55,6 +55,176 @@ fn flat(what: &str) -> String {
 /// How long a task may take before it's logged, with how long it took,
 /// as what may be keeping what's waiting on it waiting.
 const SLOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a wait for a lock may be before it's logged, with on whom.
+const WAITED: Duration = Duration::from_millis(100);
+
+/// This thread, as a log line names it.
+fn this_thread() -> String {
+    std::thread::current().name().unwrap_or("a thread").to_owned()
+}
+
+/// What the other processes saying what they're doing in this one's repo
+/// last said, which is at most a second old: whoever held a lock for long
+/// is still saying so. Empty where this one doesn't say.
+fn others_doing() -> String {
+    let Some(dir) = REPORTING.get().and_then(|file| file.parent()) else {
+        return String::new();
+    };
+    let me = std::process::id();
+    let mut others = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()).filter(|&pid| pid != me) else {
+            continue;
+        };
+        let doing = fs::read_to_string(entry.path()).map(|text| parse(&text).doing).unwrap_or_default();
+        let doing: Vec<String> = doing.into_iter().map(|(since, what)| format!("{what} ({})", lasting(now_ms().saturating_sub(since)))).collect();
+        others.push(format!("pid {pid}: {}", if doing.is_empty() { "nothing said".to_owned() } else { doing.join(", ") }));
+    }
+    others.join("; ")
+}
+
+/// How long `SQLite` sleeps before each look at a lock that's held, as its
+/// own `busy_timeout` does: soon at first, then every 100 ms.
+const LOOKS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+
+/// A busy handler for a database at `db`, waiting as `busy_timeout` would.
+///
+/// It waits as long as `wait` says (ms), which may change. A wait that's gone on
+/// 100 ms is said while it's still waited on, with who holds the write
+/// lock, from `/proc/locks`, and what it says it's doing; one given up on
+/// is said too.
+pub fn waiting(wait: std::sync::Arc<std::sync::atomic::AtomicU64>, db: Option<PathBuf>) -> impl FnMut(i32) -> bool + Send + 'static {
+    let mut since = Instant::now();
+    move |tries| {
+        if tries == 0 {
+            since = Instant::now();
+        }
+        let waited = since.elapsed();
+        let limit = Duration::from_millis(wait.load(std::sync::atomic::Ordering::Relaxed));
+        if waited >= limit {
+            if waited >= WAITED {
+                eprintln!("{} gave up on the database after {} ms", this_thread(), waited.as_millis());
+            }
+            return false;
+        }
+        let look = LOOKS.get(usize::try_from(tries).unwrap_or(usize::MAX)).or(LOOKS.last()).copied().unwrap_or(100);
+        let look = Duration::from_millis(look).min(limit.saturating_sub(waited));
+        if waited < WAITED && waited.saturating_add(look) >= WAITED {
+            eprintln!("{} has waited {} ms for the database, {}", this_thread(), waited.saturating_add(look).as_millis(), held_by(db.as_deref()));
+        }
+        std::thread::sleep(look);
+        true
+    }
+}
+
+/// Who holds the write lock of the database at `db`, and what it says
+/// it's doing, as a log line says it.
+fn held_by(db: Option<&Path>) -> String {
+    let Some(writer) = db.and_then(locks).and_then(|locks| locks.writer) else {
+        return "held by no one it can tell".to_owned();
+    };
+    let me = if writer == std::process::id() { " (this process)" } else { "" };
+    let name = fs::read_to_string(format!("/proc/{writer}/comm")).map_or_else(|_| "a process now gone".to_owned(), |name| name.trim().to_owned());
+    let doing = db.and_then(Path::parent).map(|repo| repo.join(DIR).join(writer.to_string())).and_then(|file| fs::read_to_string(file).ok()).map(|text| parse(&text).doing).unwrap_or_default();
+    let doing: Vec<String> = doing.into_iter().map(|(since, what)| format!("{what} ({})", lasting(now_ms().saturating_sub(since)))).collect();
+    let doing = if doing.is_empty() { String::new() } else { format!(", doing: {}", doing.join(", ")) };
+    format!("held by {name} (pid {writer}){me}{doing}")
+}
+
+/// Say, if it was long, how long this thread waited for the database's
+/// write lock from `since`, and what the others were doing: which of them
+/// held it is in `/proc/locks` only while they do.
+pub fn waited_for_database(since: Instant) {
+    let waited = since.elapsed();
+    if waited < WAITED {
+        return;
+    }
+    let others = others_doing();
+    let others = if others.is_empty() { String::new() } else { format!(", the others doing: {others}") };
+    eprintln!("{} waited {} ms for the database's write lock{others}", this_thread(), waited.as_millis());
+}
+
+/// What a wait for a lock says, if it was long: who waited, how long, for
+/// what, and who held it and for how long by the time the wait began.
+fn wait_said(who: &str, waited: Duration, lock: &str, held: Option<(String, Duration)>) -> Option<String> {
+    (waited >= WAITED).then(|| {
+        let by = held.map_or_else(String::new, |(holder, held)| format!(", held by {holder} for {} ms by then", held.as_millis()));
+        format!("{who} waited {} ms for {lock}{by}", waited.as_millis())
+    })
+}
+
+/// A lock that says when it's waited for long, and who held it, and when
+/// it's held long: so what holds what up shows in the log.
+pub struct Gate {
+    name: &'static str,
+    lock: Mutex<()>,
+    /// Who holds it, and since when.
+    holder: Mutex<Option<(String, Instant)>>,
+}
+
+/// A gate passed, till it's dropped.
+#[must_use = "a gate's held only while this is"]
+pub struct Passing<'a> {
+    gate: &'a Gate,
+    _guard: MutexGuard<'a, ()>,
+    since: Instant,
+}
+
+impl Gate {
+    pub const fn new(name: &'static str) -> Self {
+        Self { name, lock: Mutex::new(()), holder: Mutex::new(None) }
+    }
+
+    fn holder(&self) -> MutexGuard<'_, Option<(String, Instant)>> {
+        self.holder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold it, if it's free.
+    pub fn try_pass(&self) -> Option<Passing<'_>> {
+        let guard = match self.lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(self.held(guard))
+    }
+
+    fn held<'a>(&'a self, guard: MutexGuard<'a, ()>) -> Passing<'a> {
+        let since = Instant::now();
+        *self.holder() = Some((this_thread(), since));
+        Passing { gate: self, _guard: guard, since }
+    }
+
+    /// Wait for it, and hold it.
+    pub fn pass(&self) -> Passing<'_> {
+        let guard = match self.lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let since = Instant::now();
+                let held = self.holder().clone();
+                let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = held.map(|(who, from)| (who, since.saturating_duration_since(from)));
+                if let Some(said) = wait_said(&this_thread(), since.elapsed(), self.name, held) {
+                    eprintln!("{said}");
+                }
+                guard
+            },
+        };
+        self.held(guard)
+    }
+}
+
+impl Drop for Passing<'_> {
+    fn drop(&mut self) {
+        *self.gate.holder() = None;
+        let held = self.since.elapsed();
+        if held >= SLOW {
+            eprintln!("{} held {} {} ms", this_thread(), self.gate.name, held.as_millis());
+        }
+    }
+}
 
 /// A task underway, until it's dropped: its id, and when it started.
 #[must_use = "a task's underway only while this is held"]
@@ -341,6 +511,38 @@ fn locks_in(table: &str, dev: u64, ino: u64) -> Locks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_database_is_waited_for_as_long_as_said() {
+        let wait = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(30));
+        let mut handler = waiting(std::sync::Arc::clone(&wait), None);
+        let since = Instant::now();
+        let mut tries = 0;
+        while handler(tries) {
+            tries = tries.saturating_add(1);
+        }
+        let waited = since.elapsed();
+        assert!(waited >= Duration::from_millis(30) && waited < Duration::from_millis(200), "{waited:?}");
+        // As long as it says now, from the first try of the next wait
+        wait.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(!handler(0));
+    }
+
+    #[test]
+    fn a_gate_says_who_held_it_up() {
+        let gate = Gate::new("the test's lock");
+        let passing = gate.pass();
+        assert!(gate.try_pass().is_none());
+        assert_eq!(gate.holder().as_ref().map(|(who, _)| who.clone()), Some(this_thread()));
+        drop(passing);
+        assert!(gate.holder().is_none());
+        assert!(gate.try_pass().is_some());
+        assert_eq!(wait_said("fuser-3", Duration::from_millis(99), "the lock", None), None);
+        assert_eq!(
+            wait_said("fuser-3", Duration::from_millis(450), "the mount's write lock", Some(("committer".into(), Duration::from_secs(2)))).as_deref(),
+            Some("fuser-3 waited 450 ms for the mount's write lock, held by committer for 2000 ms by then"),
+        );
+    }
 
     #[test]
     fn whats_said_is_read_back_as_it_was_said() {

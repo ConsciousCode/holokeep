@@ -162,13 +162,12 @@ impl Uses {
         if self.pending.is_empty() || !db.conn().is_autocommit() {
             return Ok(());
         }
-        let conn = db.conn();
-        let wait: i64 = conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        let wait = db.wait();
         if !last {
-            conn.busy_timeout(Duration::ZERO)?;
+            db.set_wait(Duration::ZERO);
         }
         let written = db.atomically(|| write(db, &self.pending, self.life, super::now()));
-        conn.busy_timeout(Duration::from_millis(u64::try_from(wait).unwrap_or(0)))?;
+        db.set_wait(wait);
         match written {
             Err(e) if e.is_busy() => Ok(()),
             Err(e) => Err(e),

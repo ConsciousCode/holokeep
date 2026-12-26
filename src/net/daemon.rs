@@ -647,7 +647,7 @@ fn open_node(place: &Place) -> Result<(Node, bool)> {
     let dir = place.repo.as_path();
     let key = mesh::node_key(dir)?;
     let db = Db::open(&dir.join("blocks.db"))?;
-    db.conn().busy_timeout(WRITER_WAIT)?;
+    db.set_wait(WRITER_WAIT);
     let members = Members::open(db, &place.mesh)?;
     // A client has no swarm key, and needs none
     let (swarm_key, alone) = match mesh::swarm_key(&place.dir())? {

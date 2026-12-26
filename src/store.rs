@@ -336,6 +336,8 @@ pub struct Db(Rc<Opened>);
 struct Opened {
     conn: Connection,
     dirs: Vec<PathBuf>,
+    /// How long it waits for another's write lock, in ms: see `set_wait`.
+    wait: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// How many prepared statements a connection keeps, by their SQL, for
@@ -349,6 +351,10 @@ const STATEMENTS_KEPT: usize = 1024;
 /// Before `SQLite`'s first connection: no count of all it allocates,
 /// which every allocation, on any connection, would take one lock for,
 /// so a mount's threads, each with its own, would wait on each other.
+fn millis(wait: std::time::Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn configure() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -367,17 +373,17 @@ impl Db {
         let conn = Connection::open(path)?;
         let given = path.parent().map(Path::to_path_buf);
         let real = std::fs::canonicalize(path).ok().and_then(|path| path.parent().map(Path::to_path_buf));
-        Self::init(conn, given.into_iter().chain(real).collect())
+        Self::init(conn, given.into_iter().chain(real).collect(), Some(path.to_owned()))
     }
 
     /// A private in-memory database, for tests.
     #[cfg(test)]
     pub fn memory() -> Result<Self> {
         configure();
-        Self::init(Connection::open_in_memory()?, Vec::new())
+        Self::init(Connection::open_in_memory()?, Vec::new(), None)
     }
 
-    fn init(conn: Connection, dirs: Vec<PathBuf>) -> Result<Self> {
+    fn init(mut conn: Connection, dirs: Vec<PathBuf>, path: Option<PathBuf>) -> Result<Self> {
         // Plans that don't hang on what's bound: else a statement whose plan
         // might is compiled again each time it's taken from the cache, which
         // clears its bindings, and the claims' are big
@@ -401,7 +407,9 @@ impl Db {
              -- By the end, as a short name has it (`short`)
              CREATE INDEX IF NOT EXISTS multihashes_end ON multihashes (substr(multihash, -7));",
         )?;
-        conn.busy_timeout(WRITER_WAIT)?;
+        // Waits as `busy_timeout` would, saying who it waited on, if long
+        let wait = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(millis(WRITER_WAIT)));
+        conn.busy_handler(Some(crate::doing::waiting(std::sync::Arc::clone(&wait), path)))?;
         let schema: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if schema > SCHEMA {
             return Err(Error::Newer(schema));
@@ -409,11 +417,22 @@ impl Db {
         if schema < SCHEMA {
             conn.pragma_update(None, "user_version", SCHEMA)?;
         }
-        Ok(Self(Rc::new(Opened { conn, dirs })))
+        Ok(Self(Rc::new(Opened { conn, dirs, wait })))
     }
 
     pub fn conn(&self) -> &Connection {
         &self.0.conn
+    }
+
+    /// How long it waits for another's write lock from now on, as
+    /// `busy_timeout` would set, which would clear what says who's waited on.
+    pub fn set_wait(&self, wait: std::time::Duration) {
+        self.0.wait.store(millis(wait), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How long it waits for another's write lock.
+    pub fn wait(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.0.wait.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// A path as it's recorded: one in the database's own directory, such
@@ -436,7 +455,10 @@ impl Db {
     /// that's read first wouldn't wait: `SQLite` can't let a reader's view
     /// go, so a writer at that moment, however brief, would fail it at once.
     fn begin(&self) -> Result<()> {
-        Ok(self.conn().execute_batch("BEGIN IMMEDIATE")?)
+        let since = std::time::Instant::now();
+        self.conn().execute_batch("BEGIN IMMEDIATE")?;
+        crate::doing::waited_for_database(since);
+        Ok(())
     }
 
     /// Run `f` atomically, for what usually only reads, so a writer doesn't
@@ -2374,9 +2396,9 @@ impl Catalog {
     /// that's long at it, keeping shards busy as it adds to them, mustn't
     /// keep anything from being read.
     fn catch_up_if_free(&self) -> Result<()> {
-        self.db.conn().busy_timeout(CATCH_UP_WAIT)?;
+        self.db.set_wait(CATCH_UP_WAIT);
         let caught_up = self.catch_up();
-        self.db.conn().busy_timeout(WRITER_WAIT)?;
+        self.db.set_wait(WRITER_WAIT);
         match caught_up {
             Err(e) if e.is_busy() => Ok(()),
             other => other.map(drop),
@@ -2386,10 +2408,10 @@ impl Catalog {
     /// How long this catalog waits for other writers, from now on. What
     /// can't try again later would rather wait for longer.
     pub fn wait_for_writers(&self, wait: std::time::Duration) -> Result<()> {
-        self.db.conn().busy_timeout(wait)?;
+        self.db.set_wait(wait);
         for volume in 0..self.volumes.len() {
             if let Some(db) = self.foreign_db(volume) {
-                db.conn().busy_timeout(wait)?;
+                db.set_wait(wait);
             }
         }
         Ok(())

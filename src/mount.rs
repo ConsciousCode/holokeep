@@ -692,7 +692,7 @@ impl Soup {
 
     /// The catalog, as opened on this thread.
     /// Wait to be the one changing anything: see `Committer::writing`.
-    fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
+    fn writing(&self) -> crate::doing::Passing<'_> {
         self.committer.writing()
     }
 

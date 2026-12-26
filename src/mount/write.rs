@@ -476,8 +476,9 @@ pub struct Committer {
     /// Held by whatever changes anything, so changes happen one at a time,
     /// and so a commit can tell one isn't underway: nothing changes between
     /// its seeing nothing has, and what it's committed being known to have
-    /// been imported in place. What only reads goes on beside it.
-    writing: Mutex<()>,
+    /// been imported in place. What only reads goes on beside it. Logs
+    /// who held it up for long.
+    writing: crate::doing::Gate,
     stop: AtomicBool,
     /// Asked to commit what's whole now, whatever its pace (`COMMIT_NOW`).
     asked: AtomicBool,
@@ -488,11 +489,11 @@ pub struct Committer {
 
 impl Committer {
     pub fn new(open: Arc<dyn Fn() -> crate::store::Result<Catalog> + Send + Sync>, filler: Arc<Filler>) -> Self {
-        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writers: Mutex::new(HashMap::new()), writing: Mutex::new(()), stop: AtomicBool::new(false), asked: AtomicBool::new(false), folds: AtomicBool::new(FOLDS) }
+        Self { open, filler, written: Mutex::new(HashMap::new()), fresh: Mutex::new(std::collections::HashSet::new()), revisions: Mutex::new(Vec::new()), writers: Mutex::new(HashMap::new()), writing: crate::doing::Gate::new("the mount's write lock"), stop: AtomicBool::new(false), asked: AtomicBool::new(false), folds: AtomicBool::new(FOLDS) }
     }
 
-    pub(super) fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
-        locked(&self.writing)
+    pub(super) fn writing(&self) -> crate::doing::Passing<'_> {
+        self.writing.pass()
     }
 
     /// Fold, or not, as a mount from before folding didn't.
@@ -667,11 +668,10 @@ impl Committer {
             let holding = std::cell::RefCell::new(None);
             let still = || {
                 if holding.borrow().is_none() {
-                    match self.writing.try_lock() {
-                        Ok(guard) => *holding.borrow_mut() = Some(guard),
-                        Err(std::sync::TryLockError::Poisoned(poisoned)) => *holding.borrow_mut() = Some(poisoned.into_inner()),
-                        Err(std::sync::TryLockError::WouldBlock) => return false,
-                    }
+                    let Some(passing) = self.writing.try_pass() else {
+                        return false;
+                    };
+                    *holding.borrow_mut() = Some(passing);
                 }
                 self.changes(&anchor) == changes
             };
@@ -840,7 +840,7 @@ impl Committer {
     fn bring_into_step(&self, catalog: &mut Catalog, mount: &Mount) -> crate::store::Result<()> {
         let _doing = crate::doing::now(format!("bringing {} into step with what it's been set to", mount.anchor));
         self.filler.complete(catalog, &mount.anchor)?;
-        let Ok(underway) = self.writing.try_lock() else {
+        let Some(underway) = self.writing.try_pass() else {
             return Ok(());
         };
         let done = self.let_go(catalog, mount);
@@ -914,7 +914,7 @@ impl Committer {
     /// Commit what's due every so often, until stopped, on a thread of
     /// its own with a catalog of its own.
     pub fn run(self: Arc<Self>) {
-        std::thread::spawn(move || {
+        let spawned = std::thread::Builder::new().name("committer".into()).spawn(move || {
             let mut catalog = (self.open)().map_err(|e| eprintln!("not committing what was written before: {e}")).ok();
             if let Some(catalog) = &mut catalog {
                 self.recover_with(catalog);
@@ -941,6 +941,9 @@ impl Committer {
                 }
             }
         });
+        if let Err(e) = spawned {
+            eprintln!("not committing what's written: {e}");
+        }
     }
 
     /// Stop committing every so often, committing everything now.
