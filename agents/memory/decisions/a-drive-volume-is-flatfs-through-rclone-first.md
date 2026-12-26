@@ -34,8 +34,31 @@ Measured on miny, 2026-12-26, `holokeep-crypt:` over the user's Drive:
 | rclone, 100 files of 1 MiB, 8 in flight | 5.7 MB/s | 13 MB/s |
 | rclone, one file of 100 MiB | 11.8 MB/s | 20 MB/s |
 
-About 1.2 s a file, one at a time, is hk's bound: parallel copies and fetches
-would give some 8x, packs some 2x more on uploads and far fewer Drive files.
+An strace of a 20 MB copy (25 blocks) the same day said where a block's time
+goes. That 100 MB run had a fresh volume, so it mostly measured making shard
+folders:
+
+- `mkdir` of a new shard folder: about 0.6 s, as rclone makes it on Drive
+  before answering, one at a time even with 16 asked at once (making all
+  1024 took some 10 minutes). Once per shard per volume.
+- A lookup in the shard folder whose listing is older than
+  `--dir-cache-time` (5 s): 0.15 to 0.19 s, paid at the first rename
+  (`renameat2` with no-overwrite, which rclone refuses with EINVAL), so
+  nearly every block. It should grow with a shard's files, as a listing
+  of 1000 is a page from Drive (not measured).
+- `fsync` of the file and the folder: nothing, rclone doesn't wait on them.
+- The rest, about 0.1 s.
+
+With all 1024 shards made: 0.29 s a block, so about 3.4 MB/s one at a time.
+A repo whose catalog has never seen the volume lists each shard folder as
+it opens (about 0.19 s each, 3.5 minutes for 1024), and after that stats
+each shard and stamp (2.5 s).
+
+What's left is lookups: parallel copies and fetches (other shards, other
+folders) and a longer `--dir-cache-time` would cut them, the latter only
+with rclone's change polling working, which fails on this remote with a
+403 about `restrictToMyDrive` (an app-data-folder remote). Packs would
+still give fewer Drive files.
 Packs, if built, are named by their contents, list their blocks at their
 end, are repacked by rendezvous among the machines that open the volume, and
 old ones go after a grace period (no compare-and-swap on such storage).
