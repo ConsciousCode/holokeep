@@ -16,6 +16,12 @@
 //! Comparing the writer's own timestamps, rather than this machine's
 //! clock, keeps that right across machines whose clocks disagree.
 //!
+//! Not every filesystem changes a directory's mtime as files come and go:
+//! Google Drive's, through rclone, doesn't. So a writer also rewrites a
+//! stamp of each shard it changed, `.stamps/<shard>`, and a shard counts
+//! as changed if either mtime has. The stamps are all in one directory, so
+//! a store that lists by asking a server lists them all in one request.
+//!
 //! A kept file's multihash is a second name for the content its UnixFS
 //! root names. `shard_roots` records which roots each kept file was
 //! imported as, which is what lets its ranges be rebuilt from the roots'
@@ -32,12 +38,13 @@
 //! their own would write all of it to let go of a little.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use multibase::Base;
 use rusqlite::{OptionalExtension, params};
@@ -62,13 +69,13 @@ pub const THRESHOLD: usize = 64 * 1024;
 /// What flatfs writes to say how a directory is sharded.
 const SHARDING: &str = "/repo/flatfs/shard/v1/next-to-last/2\n";
 
-/// A shard changed this recently may change again within its mtime's
-/// granularity (two seconds, on FAT) without its mtime changing, so it's
-/// listed again next time.
 /// A blob's mode: its owner's to read alone, as what's kept never changes,
 /// and the repo's closed to others anyway.
 pub const MODE: u32 = 0o400;
 
+/// A shard changed this recently may change again within its mtime's
+/// granularity (two seconds, on FAT) without its mtime changing, so it's
+/// listed again next time.
 const SETTLED: Duration = Duration::from_secs(2);
 
 /// What names a part of a kept file: the whole file's digest, by a code of
@@ -77,6 +84,14 @@ const PART: u64 = 0x30_7061;
 
 /// Where parts are, in shards of their own.
 const PARTS: &str = ".parts";
+
+/// Where each shard's stamp is, rewritten as it changes.
+const STAMPS: &str = ".stamps";
+
+/// A stamp rewritten this recently isn't rewritten again: until it's
+/// `SETTLED`, it's too recent to trust, so whatever's added meanwhile is
+/// listed by anyone who looks.
+const RESTAMP: Duration = Duration::from_secs(1);
 
 /// The name what's left of a kept file goes by.
 pub fn part_of(blob: Key<'_>) -> Result<Multihash> {
@@ -107,6 +122,8 @@ pub struct ShardStore {
     pub threshold: Option<usize>,
     /// Whether files here can have holes made in them, once it's known.
     holes: OnceCell<bool>,
+    /// When each shard's stamp was last rewritten here.
+    stamped: Mutex<HashMap<String, Instant>>,
 }
 
 /// A blob's name in the directory.
@@ -176,7 +193,7 @@ impl ShardStore {
                 .prepare_cached("INSERT INTO shard_dirs (label) VALUES (?1) ON CONFLICT (label) DO UPDATE SET label = label RETURNING id")?
                 .query_row([label.as_slice()], |row| row.get(0))?,
         };
-        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new() })
+        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Mutex::new(HashMap::new()) })
     }
 
     /// The directory's identity as a volume.
@@ -190,6 +207,48 @@ impl ShardStore {
     /// Where the blob with this multihash is kept.
     pub fn path(&self, blob: Key<'_>) -> PathBuf {
         self.dir.join(home(blob)).join(format!("{}.data", key(blob)))
+    }
+
+    /// Where a shard's stamp is.
+    fn stamp_path(&self, shard: &str) -> PathBuf {
+        self.dir.join(STAMPS).join(shard.replace('/', "-"))
+    }
+
+    /// Say a shard's changed, for those whose filesystem doesn't change
+    /// its mtime: rewrite its stamp, with what's in it different, so it's
+    /// a new file to anything that copies files.
+    fn stamp(&self, shard: &str) -> Result<()> {
+        let now = Instant::now();
+        {
+            let mut stamped = self.stamped.lock().unwrap_or_else(PoisonError::into_inner);
+            if stamped.get(shard).is_some_and(|&when| now.duration_since(when) < RESTAMP) {
+                return Ok(());
+            }
+            stamped.insert(shard.to_owned(), now);
+        }
+        fs::create_dir_all(self.dir.join(STAMPS))?;
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        fs::write(self.stamp_path(shard), nanos.to_string())?;
+        Ok(())
+    }
+
+    /// What says whether a shard's changed: its mtime and its stamp's,
+    /// together, or zero if either's too recent to trust. A shard never
+    /// stamped goes by its mtime alone.
+    fn seen(&self, shard: &str, path: &Path) -> i64 {
+        let dir = mtime(path).unwrap_or(0);
+        let stamp = match mtime(&self.stamp_path(shard)) {
+            Ok(stamp) => stamp,
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => 1,
+            Err(_) => 0,
+        };
+        if dir == 0 || stamp == 0 {
+            return 0;
+        }
+        match dir ^ stamp.rotate_left(32) {
+            0 => 1,
+            seen => seen,
+        }
     }
 
     /// A temporary file in the directory, to become a blob.
@@ -207,7 +266,10 @@ impl ShardStore {
         let shard = dest.parent().unwrap_or(&self.dir);
         fs::create_dir_all(shard)?;
         match file.persist_noclobber(&dest) {
-            Ok(_) => File::open(shard)?.sync_all()?,
+            Ok(_) => {
+                File::open(shard)?.sync_all()?;
+                self.stamp(&home(blob))?;
+            },
             // The temporary file is removed as it's dropped
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {},
             Err(e) => return Err(e.error.into()),
@@ -233,6 +295,7 @@ impl ShardStore {
             return Ok(false);
         }
         File::open(shard)?.sync_all()?;
+        self.stamp(&home(blob))?;
         self.cache(blob, meta.len())?;
         Ok(true)
     }
@@ -317,6 +380,7 @@ impl ShardStore {
             let _ = fs::remove_file(&beside);
             // There for good before its other name's taken away
             File::open(dest.parent().unwrap_or(&self.dir))?.sync_all()?;
+            self.stamp(&home(part))?;
             if let Some(id) = self.db.lookup(blob)? {
                 self.uncache(id)?;
             }
@@ -329,6 +393,7 @@ impl ShardStore {
     pub fn make_holes(&self, blob: Key<'_>, part: Key<'_>, ranges: impl IntoIterator<Item = (u64, u64)>) -> Result<()> {
         if blob != part {
             fs::remove_file(self.path(blob))?;
+            self.stamp(&home(blob))?;
         }
         let path = self.path(part);
         let size = fs::metadata(&path)?.len();
@@ -352,8 +417,9 @@ impl ShardStore {
             self.uncache(id)?;
         }
         match fs::remove_file(self.path(blob)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+            Ok(()) => self.stamp(&home(blob)),
         }
     }
 
@@ -400,7 +466,7 @@ impl ShardStore {
         let mut found = BTreeMap::new();
         let seen = match fs::read_dir(path) {
             Ok(entries) => {
-                let seen = mtime(path)?;
+                let seen = self.seen(shard, path);
                 for entry in entries {
                     let path = entry?.path();
                     // Anything else isn't ours
@@ -469,8 +535,8 @@ impl Store for ShardStore {
         Ok(Some(size.map_or(0, |size| u64::try_from(size).unwrap_or_default())))
     }
 
-    /// List again only the shards whose mtime has changed since they were
-    /// last listed, and forget those which are gone.
+    /// List again only the shards whose mtime or stamp has changed since
+    /// they were last listed, and forget those which are gone.
     fn catch_up(&self) -> Result<Changes> {
         self.db.atomically(|| {
             let mut changes = Changes::default();
@@ -481,7 +547,7 @@ impl Store for ShardStore {
                     .query_row(params![self.id, shard], |row| row.get(0))
                     .optional()?;
                 // Zero is a shard that was too recent to trust
-                if seen.is_none_or(|seen| seen == 0 || seen != mtime(&path).unwrap_or(0)) {
+                if seen.is_none_or(|seen| seen == 0 || seen != self.seen(&shard, &path)) {
                     self.relist(&shard, &path, &mut changes)?;
                 }
                 listed.push(shard);

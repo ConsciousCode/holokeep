@@ -293,7 +293,13 @@ this differently for each kind of volume:
 
 - **flatfs**: it compares each shard directory's modification time (mtime)
   with the time recorded when it last listed that directory, allowing a 2 s
-  margin because of the coarse timestamps of the FAT filesystem.
+  margin because of the coarse timestamps of the FAT filesystem. Some
+  filesystems don't change a directory's mtime as files come and go, such as
+  Google Drive's through rclone, so since 0.22.12 a writer also rewrites a
+  stamp for each shard it changed, `.stamps/<shard>`, at most once a second
+  each, and a shard counts as changed if either mtime has. The stamps share
+  one directory, so on a filesystem that asks a server to list, they're all
+  had in one request.
 - **SQLite**: it uses a 64-bit **generation** number. Whenever a block
   arrives or leaves, database triggers stamp the block's row in the
   `generations` table with one more than the latest generation. A catalog

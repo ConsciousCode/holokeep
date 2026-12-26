@@ -1617,7 +1617,8 @@ fn import_copying(router: &mut Catalog, path: &std::path::Path) -> crate::dag::D
 fn kept_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(scratch.path().join("shards")).expect("shards")
         .map(|entry| entry.expect("entry").path())
-        .filter(|dir| dir.is_dir() && ![Some(".temp".as_ref()), Some(".parts".as_ref())].contains(&dir.file_name()))
+        // Not `.temp`, `.parts` or `.stamps`
+        .filter(|dir| dir.is_dir() && !dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')))
         .flat_map(|dir| std::fs::read_dir(dir).expect("shard").map(|entry| entry.expect("entry").path()))
         .collect();
     files.sort();
@@ -2734,13 +2735,17 @@ fn unreadable_blocks_are_short() {
     assert_eq!((report.copied, report.unreadable.len()), (1, 16));
 }
 
-/// Set every shard directory's mtime, as if it was last written then.
-fn backdate(dir: &std::path::Path, when: std::time::SystemTime) {
+/// Set every shard directory's mtime, as if it was last written then, and
+/// every shard's stamp's, as if last rewritten `stamped`.
+fn backdate(dir: &std::path::Path, when: std::time::SystemTime, stamped: std::time::SystemTime) {
     for entry in std::fs::read_dir(dir).expect("dir") {
         let path = entry.expect("entry").path();
-        if path.is_dir() {
+        if path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
             std::fs::File::open(&path).expect("shard").set_modified(when).expect("backdate");
         }
+    }
+    for entry in std::fs::read_dir(dir.join(".stamps")).into_iter().flatten() {
+        std::fs::File::options().write(true).open(entry.expect("entry").path()).expect("stamp").set_modified(stamped).expect("backdate");
     }
 }
 
@@ -2755,21 +2760,30 @@ fn only_changed_shards_are_listed_again() {
     let one = raw(b"one");
     // Another block in the same shard
     let shard_of = |block: &Block| other.path(block.cid().multihash()).parent().map(std::path::Path::to_owned);
-    let two = (0..u32::MAX).map(|i| raw(&i.to_le_bytes())).find(|block| shard_of(block) == shard_of(&one)).expect("a neighbour");
+    let mut neighbours = (0..u32::MAX).map(|i| raw(&i.to_le_bytes())).filter(|block| shard_of(block) == shard_of(&one));
+    let (two, three) = (neighbours.next().expect("a neighbour"), neighbours.next().expect("another"));
     other.put(&one).expect("put");
     let then = std::time::SystemTime::now() - std::time::Duration::from_mins(1);
-    backdate(other.dir(), then);
+    let later = |secs| then + std::time::Duration::from_secs(secs);
+    backdate(other.dir(), then, then);
     assert_eq!(router.catch_up().expect("catch up"), (1, 0));
 
-    // A blob slipped in without its shard's mtime changing isn't seen,
-    // which shows unchanged shards aren't listed...
+    // A blob slipped in without its shard's mtime or stamp changing isn't
+    // seen, which shows unchanged shards aren't listed...
     other.put(&two).expect("put");
-    backdate(other.dir(), then);
+    backdate(other.dir(), then, then);
     assert_eq!(router.catch_up().expect("catch up"), (0, 0));
     // ...and once its shard's mtime is anything else, it is
-    backdate(other.dir(), then + std::time::Duration::from_secs(1));
+    backdate(other.dir(), later(1), then);
     assert_eq!(router.catch_up().expect("catch up"), (1, 0));
     assert!(router.has(two.cid().multihash()).expect("has"));
+
+    // Where a directory's mtime doesn't change as files come and go, as on
+    // Google Drive through rclone, by its stamp
+    other.put(&three).expect("put");
+    backdate(other.dir(), later(1), later(2));
+    assert_eq!(router.catch_up().expect("catch up"), (1, 0));
+    assert!(router.has(three.cid().multihash()).expect("has"));
 }
 
 #[test]
