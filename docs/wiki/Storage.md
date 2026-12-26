@@ -314,8 +314,14 @@ supports.
 A claim found on a flatfs volume is read as a claim, not only recorded as
 bytes. On catching up or reindexing, each new block of at most 64 KiB is read,
 and if it parses as a claim it goes into the catalog's claim index too. A
-dissolved claim found there, a file named by its identity CID, is read the same
-way but never recorded as a placement, since it's its own CID. A claim sent to
+dissolved claim found there is read the same way but never recorded as a
+placement, since it's its own CID. Since 0.22.14 it's filed in `.identity`,
+named by the SHA-256 multihash of its bytes like any block, and read back as
+what its bytes are: still the dissolved claim, by its identity CID, which its
+signatures and tombs name. Its identity CID as a name would run to some 180
+characters, more than rclone's encrypted names leave room for where a
+filesystem allows 255 bytes. One filed by its identity CID, as before, is moved
+to `.identity` when its shard is next listed. A claim sent to
 the node that it held only as bytes on such a volume goes in the same way.
 Without this, a member could hold a keep's signature as bytes on a shared
 volume. It would take itself to have the signature and never ask for it, and
@@ -346,6 +352,38 @@ that's still using it. `hk --version` shows the number that a build uses, as
 in `holokeep 0.1.0 (schema 12)`. For each schema number, the directory
 `tests/fixtures/repos` contains a repo made by the build that introduced it,
 and every later build must still be able to open it.
+
+## Volumes through rclone
+
+A flatfs volume can be a folder of an rclone mount, which puts it on any
+storage rclone reaches, such as Google Drive, and lets every machine that
+mounts the same remote open it as a shared volume (since 0.22.13). What it
+needs of the mount:
+
+- `--vfs-cache-mode writes`, so files are written and renamed as on a disk.
+- rclone has no hard links, so a block is renamed into place instead of linked
+  (a block's bytes are what its name says, so renaming over one of the same
+  name changes nothing), and kept files can't become parts.
+- A folder's mtime may not change as files come and go (Drive's doesn't), so
+  catching up goes by each shard's stamp too (see
+  [[#Catching up between catalogs]]).
+- Its own encryption, an rclone `crypt` remote, so the storage's owner can't
+  read the blocks. Its password is only in each machine's `rclone.conf`, and the
+  volume's superblock is inside that encryption, so restoring from the volume
+  alone takes the rclone password as well as the user's passphrase: keep them
+  together.
+
+- **Add it on one machine first**, and on the others only once its `VOLUME`
+  file shows through their own mount. rclone uploads a file some seconds after
+  it's written, and puts that off each time the file's closed. A machine adding
+  the folder before then finds no label, makes a volume of its own there, and
+  whichever label reaches the remote last replaces the other. The first
+  machine then no longer recognizes the volume and won't attach it, so nothing
+  is written to the wrong one, but it has to be added again.
+
+`scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
+sharing a volume through two mounts: over a crypt remote of its own by default,
+or a remote named.
 
 ## Moving a repo
 

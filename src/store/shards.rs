@@ -30,6 +30,13 @@
 //! `Same` claim, for anyone. A kept file still isn't a block anyone can
 //! get.
 //!
+//! A dissolved claim's multihash is the claim itself, up to 128 bytes, so
+//! its name would be some 180 characters: more than rclone's encrypted
+//! names leave room for on a filesystem allowing 255 bytes. So it's filed
+//! in `.identity`, named by the SHA-256 of its bytes, and read back as
+//! what its bytes are. It's still that dissolved claim, by its own CID:
+//! the name is only where it's filed.
+//!
 //! A kept file some of whose ranges were let go of is a part: the file it
 //! was, with holes where they were, which take no space. Its bytes aren't
 //! what its multihash says any more, so it goes by a name of its own, the
@@ -85,6 +92,9 @@ const PART: u64 = 0x30_7061;
 /// Where parts are, in shards of their own.
 const PARTS: &str = ".parts";
 
+/// Where dissolved claims are, in shards of their own.
+const IDENTITIES: &str = ".identity";
+
 /// Where each shard's stamp is, rewritten as it changes.
 const STAMPS: &str = ".stamps";
 
@@ -105,9 +115,40 @@ pub const fn is_part(blob: Key<'_>) -> bool {
 
 /// The shard a blob belongs in.
 fn home(blob: Key<'_>) -> String {
-    let key = key(blob);
-    let shard = shard_of(&key);
-    if is_part(blob) { format!("{PARTS}/{shard}") } else { shard.to_owned() }
+    let name = filed_as(blob);
+    let shard = shard_of(&name);
+    if is_part(blob) {
+        format!("{PARTS}/{shard}")
+    } else if is_identity(blob) {
+        format!("{IDENTITIES}/{shard}")
+    } else {
+        shard.to_owned()
+    }
+}
+
+/// Whether a blob's a dissolved claim, or anything else its own CID holds.
+const fn is_identity(blob: Key<'_>) -> bool {
+    blob.code() == crate::block::IDENTITY
+}
+
+/// What a blob's file is named, without `.data`: its multihash, or for one
+/// that holds its bytes, the multihash of their SHA-256, as any block's.
+fn filed_as(blob: Key<'_>) -> String {
+    if is_identity(blob) {
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(blob.digest_ref());
+        return Base::Base32Upper.encode(Multihash::wrap(SHA2_256, &digest).to_bytes());
+    }
+    key(blob)
+}
+
+/// The code of SHA-256 multihashes.
+const SHA2_256: u64 = 0x12;
+
+/// What a file in `.identity` is, by its name and bytes: what the bytes
+/// are, if the name's theirs.
+fn identity_of(name: &str, bytes: &[u8]) -> Option<Multihash> {
+    let blob = super::owned(Multihash::wrap(crate::block::IDENTITY, bytes)).ok()?;
+    (name.strip_suffix(".data")? == filed_as(blob.as_ref())).then_some(blob)
 }
 
 /// Admits blocks larger than its threshold, keeping each as a file.
@@ -211,7 +252,7 @@ impl ShardStore {
 
     /// Where the blob with this multihash is kept.
     pub fn path(&self, blob: Key<'_>) -> PathBuf {
-        self.dir.join(home(blob)).join(format!("{}.data", key(blob)))
+        self.dir.join(home(blob)).join(format!("{}.data", filed_as(blob)))
     }
 
     /// Where a shard's stamp is.
@@ -448,6 +489,7 @@ impl ShardStore {
         let mut shards = Vec::new();
         self.shards_in("", &mut shards)?;
         self.shards_in(&format!("{PARTS}/"), &mut shards)?;
+        self.shards_in(&format!("{IDENTITIES}/"), &mut shards)?;
         Ok(shards)
     }
 
@@ -473,6 +515,15 @@ impl ShardStore {
         Ok(())
     }
 
+    /// Move a dissolved claim filed by its own name to where it's filed
+    /// now: renamed over one there already, which has the same bytes.
+    fn refile(&self, blob: Key<'_>, from: &Path) -> Result<()> {
+        let dest = self.path(blob);
+        fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
+        fs::rename(from, &dest)?;
+        self.stamp(&home(blob))
+    }
+
     /// List a shard again, bringing the cache up to date with it and
     /// recording its mtime as of before it was listed. A shard that's
     /// gone lists as empty. Adds the blocks it gained and lost to
@@ -484,8 +535,23 @@ impl ShardStore {
                 let seen = self.seen(shard, path);
                 for entry in entries {
                     let path = entry?.path();
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                        continue;
+                    };
+                    let filed = shard.starts_with(IDENTITIES);
+                    let blob = if filed {
+                        fs::read(&path).ok().and_then(|bytes| identity_of(name, &bytes))
+                    } else {
+                        blob_of(name)
+                    };
+                    // As builds before 0.22.14 filed a dissolved claim:
+                    // moved to where it's filed now, to be listed there
+                    if let Some(old) = blob.as_ref().filter(|blob| !filed && is_identity(blob.as_ref())) {
+                        self.refile(old.as_ref(), &path)?;
+                        continue;
+                    }
                     // Anything else isn't ours
-                    if let Some(blob) = path.file_name().and_then(|name| blob_of(name.to_str()?))
+                    if let Some(blob) = blob
                         && home(blob.as_ref()) == shard
                     {
                         let meta = fs::metadata(&path)?;

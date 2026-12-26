@@ -2869,6 +2869,51 @@ fn a_dissolved_claim_copied_takes_its_signature() {
     assert_eq!(signs, 1, "{sign} left behind");
 }
 
+/// Every file in a flatfs directory's shards under `within`, by path.
+fn filed_in(dir: &Path, within: &str) -> Vec<std::path::PathBuf> {
+    let shards = std::fs::read_dir(dir.join(within)).into_iter().flatten().flatten().map(|entry| entry.path());
+    let shards = shards.filter(|shard| shard.is_dir() && !shard.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
+    shards.flat_map(|shard| std::fs::read_dir(shard).expect("shard").flatten().map(|entry| entry.path())).collect()
+}
+
+/// A dissolved claim copied to a flatfs volume is filed in `.identity`,
+/// named by the SHA-256 of its bytes, so its name fits wherever any
+/// block's does, as its own CID, some 180 characters, doesn't under
+/// rclone's encrypted names. Another catalog opening the volume reads it
+/// as that claim, by its own CID. One filed by its own CID, as before
+/// 0.22.14, is moved there.
+#[test]
+fn a_dissolved_claim_on_a_flatfs_volume_is_filed_by_its_hash() {
+    let scratch = Scratch::new("volumes-identity");
+    let shared = scratch.path().join("shared");
+    let (mut a, mut b, mut c) = (router(), router(), router());
+    a.add_volume("shared", &shared).expect("add");
+    let leaf = raw(b"leaf");
+    a.put_block(&leaf, CidVersion::V1).expect("put");
+    let claim = Claim::Keep(crate::claim::Keep::new([link(&leaf)]).expect("keep")).block();
+    assert_eq!(claim.cid().hashcode(), crate::block::IDENTITY, "dissolved");
+    a.put_block(&claim, CidVersion::V1).expect("put");
+    a.copy_to("shared", &[link(&leaf)]).expect("copy");
+    let filed = filed_in(&shared, ".identity");
+    let [file] = filed.as_slice() else { panic!("one claim filed: {filed:?}") };
+    assert!(file.file_name().is_some_and(|name| name.len() < 64), "{file:?}");
+    assert_eq!(filed_in(&shared, "").len(), 1, "the leaf alone where blocks are");
+
+    // Dissolved, it's found by what it says, not by its CID
+    b.add_volume("shared", &shared).expect("add");
+    assert_eq!(b.claims().expect("claims").keeps().expect("keeps").len(), 1);
+
+    // As before 0.22.14
+    let old = multibase::Base::Base32Upper.encode(claim.cid().multihash().to_bytes());
+    let old_home = old.get(old.len().saturating_sub(3)..old.len().saturating_sub(1)).expect("shard");
+    let before = shared.join(old_home).join(format!("{old}.data"));
+    std::fs::create_dir_all(before.parent().expect("shard")).expect("mkdir");
+    std::fs::rename(file, &before).expect("as before");
+    c.add_volume("shared", &shared).expect("add");
+    assert_eq!(c.claims().expect("claims").keeps().expect("keeps").len(), 1);
+    assert!(!before.exists() && file.exists(), "moved");
+}
+
 #[test]
 fn database_volumes_are_caught_up_with_by_generation() {
     let scratch = Scratch::new("volumes-generations");

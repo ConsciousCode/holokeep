@@ -54,6 +54,7 @@ What isn't done, under what it's part of.
 
 Each with how it's checked, where that's a test.
 
+- [x] A flatfs volume works through an rclone mount, shared by machines that each mount the remote: blocks renamed into place where hard links are refused, dissolved claims filed in `.identity` by their hash so names fit under rclone's encryption (unit test `a_dissolved_claim_on_a_flatfs_volume_is_filed_by_its_hash`; `scripts/rclone-volume.sh`, two repos through two crypt mounts)
 - [x] A shared flatfs volume is caught up with by each shard's stamp, `.stamps/<shard>`, as well as its mtime, for filesystems whose directories keep their mtimes, such as Google Drive's through rclone (unit test `only_changed_shards_are_listed_again`)
 - [x] `rm` of a file under a tag of `tags/` untags it of that tag only, so `rm ~/soup/tags/unreviewed/*` reviews what a job tagged; refused under a query or read-only (unit test `removing_a_file_under_a_tag_untags_it`)
 - [x] Kubo hash compatibility for imported files
