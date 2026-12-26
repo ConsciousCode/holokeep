@@ -27,3 +27,10 @@ holding `writing()`, as the handler does, and fails after 10 s (it doesn't
 hang the suite) if the lock's taken twice. Checked red with the second lock
 put back. Fixed in 0.22.11. Ptrace is off for other processes here
 (`ptrace_scope` 1), so `/proc/<pid>/task/*/wchan` was what showed it.
+
+For next time: the user set `kernel.perf_event_paranoid=1` (2026-12-25, not
+made permanent, so it may be back to the default after a restart: check
+`/proc/sys/kernel/perf_event_paranoid`). At 1 or below, `perf record -g -p
+<pid>` samples ender's own `hk` processes without root, which shows where
+CPU goes (a spin, a slow query). It samples only what's running, so a
+thread asleep on a lock, as here, still shows only in `wchan`.

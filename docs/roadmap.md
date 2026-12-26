@@ -35,7 +35,7 @@ What isn't done, under what it's part of.
     - [ ] A persisted anchor showing its last set while its server can't be reached
     - [ ] A node serving accounts other than its own
     - [ ] Tunnels through a machine to other hosts
-    - [ ] PAM sessions for `hk shell` (limits, logind, the environment), as sshd's are; then the `XDG_RUNTIME_DIR` stand-in in `shell::pty` goes
+    - [ ] PAM sessions for `hk shell` (limits, logind, the environment), as sshd's are, for nodes run as root; put off till one is ([decision](../agents/memory/decisions/pam-waits-for-a-reason.md)). The `XDG_RUNTIME_DIR` stand-in in `shell::pty` stays for nodes that aren't
 - P2P private mesh
   - [ ] Estimating the chance of losing a copy from what's lost
   - [ ] *If someone asks for it:* reading from a browser, for a device that's none of the user's machines. A web reader the gateway serves, a static page holding a capability in the URL's fragment (never sent), fetching sealed blocks with block access token proofs and opening them in the browser; and requests signed with a key the page keeps, registered as a visitor, for what's private (HTTP Message Signatures, one request each, no handshake). Left out for now: the door already reads sealed anchors for `hk` anywhere, a user's own machines are members, and a browser is one more way in to guard
