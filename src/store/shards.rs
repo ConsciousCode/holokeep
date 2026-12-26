@@ -71,8 +71,8 @@ const NAME: &str = "flatfs";
 
 /// How many blocks `put_many` writes at once. Through rclone a block's
 /// time is mostly waiting on the remote, a lookup of its shard's listing,
-/// which others in other shards needn't wait behind; rclone itself moved
-/// 1 MiB files to Drive some 8 times faster eight at a time than one.
+/// which others in other shards needn't wait behind: on Drive, 8 at once
+/// wrote 1 MiB files into their shards 2.7 times as fast as one at a time.
 const WRITERS: usize = 8;
 
 /// Blobs larger than this are kept here rather than in `SQLite`, which is
@@ -248,9 +248,16 @@ impl Files<'_> {
         self.stamp(&home(blob))
     }
 
-    /// Write a block's bytes in as its blob. Returns their size.
+    /// Write a block's bytes in as its blob. Returns their size. Written
+    /// first beside where it goes, not in `.temp`: through rclone a file
+    /// made or renamed in a folder waits on others there, so writes all
+    /// through `.temp` went one at a time. Named with a dot, as nothing a
+    /// shard is listed for, should one be left.
     fn write(self, block: &Block) -> Result<u64> {
-        let mut file = self.temp()?;
+        let dest = self.path(block.cid().multihash());
+        let shard = dest.parent().unwrap_or(self.dir);
+        fs::create_dir_all(shard)?;
+        let mut file = tempfile::Builder::new().prefix(".put-").tempfile_in(shard)?;
         io::Write::write_all(&mut file, block.data())?;
         self.persist(file, block.cid().multihash())
     }

@@ -386,7 +386,12 @@ shard's folder, once per shard, which rclone does one at a time; then
 some 0.2 s to look up its shard's listing, which rclone keeps only for
 `--dir-cache-time`; the `fsync`s nothing. So a copy to a flatfs volume
 writes 8 blocks at once (since 0.22.15), as most of the time is waiting,
-and blocks in other shards needn't wait behind each other.
+and blocks in other shards needn't wait behind each other. Each is written
+first beside where it goes, as `.put-…` in its shard, not in `.temp`
+(since 0.22.16): rclone has a file made or renamed in a folder wait on the
+others there, so writes all through `.temp` went one at a time. With every
+shard made, 100 MB went into the mount in 13 s, against 26 to 40 s a
+block at a time.
 
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,

@@ -2689,7 +2689,11 @@ fn a_flatfs_store_writes_several_blocks_at_once() {
         assert!(shards.dir().join(".stamps").join(shard).exists());
     }
     assert!(!shards.has(tiny.cid().multihash()).expect("has"));
-    assert_eq!(std::fs::read_dir(shards.dir().join(".temp")).expect("temp").count(), 0);
+    // Nothing's left of the files they were written to first
+    let left = blocks.iter().filter_map(|block| shards.path(block.cid().multihash()).parent().map(std::path::Path::to_owned))
+        .flat_map(|shard| std::fs::read_dir(shard).expect("shard").map(|entry| entry.expect("entry").file_name()))
+        .filter(|name| !name.to_string_lossy().ends_with(".data")).count();
+    assert_eq!(left, 0);
 
     // A copy to a volume puts them in batches, and records each
     let (shared, mut a, mut b) = (scratch.path().join("shared"), router(), router());
