@@ -193,6 +193,13 @@ pub fn refuse(want: &Want) -> Blocks {
 /// How long a member may take to answer a want before that's logged.
 const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a member's given to answer a want.
+///
+/// And how long one that left a want unanswered, as when its connection
+/// dropped, is waited for to be heard from again before it's asked again,
+/// when no other has what was asked.
+pub const ANSWER: std::time::Duration = std::time::Duration::from_mins(1);
+
 /// A block being wanted: its CID, and the members which hadn't got it.
 type Wanted = (Link, Vec<PeerId>);
 
@@ -220,6 +227,12 @@ pub struct Fetch {
     /// Whether what was first queued is yet to be looked up as whole
     /// files' CIDs, said to be the same as layouts here.
     roots: bool,
+    /// Members which left a want unanswered, since when, till they're
+    /// heard from again (`back`).
+    gone: HashMap<PeerId, std::time::Instant>,
+    /// Blocks a member left unanswered, by it, which it's asked again once,
+    /// by multihash bytes.
+    retried: HashSet<(PeerId, Vec<u8>)>,
 }
 
 impl Fetch {
@@ -235,12 +248,13 @@ impl Fetch {
     }
 
     fn of(queue: Vec<Link>, deep: bool) -> Self {
-        Self { queue, wanted: BTreeMap::new(), inflight: HashMap::new(), sent_at: HashMap::new(), seen: HashSet::new(), fetched: 0, missing: Vec::new(), deep, roots: true }
+        Self { queue, wanted: BTreeMap::new(), inflight: HashMap::new(), sent_at: HashMap::new(), seen: HashSet::new(), fetched: 0, missing: Vec::new(), deep, roots: true, gone: HashMap::new(), retried: HashSet::new() }
     }
 
     /// Look at what's queued here, then say what to ask of whom: batches
     /// of multihashes for members. Each is passed to `sent` once it is.
     pub fn plan(&mut self, catalog: &Catalog, peers: &[Near]) -> Result<Vec<(PeerId, Batch)>> {
+        let now = std::time::Instant::now();
         // A whole file's CID is fetched as a layout of it, if it's said to
         // be the same as one here. Only those first queued may be: what
         // they link to is of a layout already.
@@ -278,15 +292,22 @@ impl Fetch {
         }
         let mut batches: BTreeMap<PeerId, Batch> = BTreeMap::new();
         let mut gone: Vec<(Link, Vec<PeerId>)> = Vec::new();
+        let mut waiting = Batch::new();
         for (key, (link, without)) in std::mem::take(&mut self.wanted) {
             // Of those as near, a different one first for each block
             let start = key.last().copied().map_or(0, usize::from).checked_rem(peers.len()).unwrap_or_default();
             let (before, from) = peers.split_at_checked(start).unwrap_or((peers, &[]));
+            let awaited = |peer: &PeerId| self.gone.get(peer).is_some_and(|since| now.saturating_duration_since(*since) < ANSWER);
             let soonest = from.iter().chain(before)
-                .filter(|(peer, _)| !without.contains(peer))
+                .filter(|(peer, _)| !without.contains(peer) && !awaited(peer))
                 .min_by_key(|(peer, trip)| trip.max(&1).saturating_mul(asked.get(peer).copied().unwrap_or_default().saturating_add(1)));
             let Some(&(peer, _)) = soonest else {
-                gone.push((link, without));
+                // One that left it unanswered may be back yet, to ask again
+                if self.gone.keys().any(|peer| !without.contains(peer) && awaited(peer)) {
+                    waiting.insert(key, (link, without));
+                } else {
+                    gone.push((link, without));
+                }
                 continue;
             };
             let asked = asked.entry(peer).or_default();
@@ -298,6 +319,7 @@ impl Fetch {
             eprintln!("no member asked has {} blocks, such as {first}: it was asked of {}, of the members {}", gone.len(), names(&mut without.iter()), names(&mut peers.iter().map(|(peer, _)| peer)));
         }
         self.missing.extend(gone.into_iter().map(|(link, _)| link));
+        self.wanted.extend(waiting);
         let mut plan = Vec::new();
         for (peer, mut batch) in batches {
             while !batch.is_empty() {
@@ -326,7 +348,7 @@ impl Fetch {
     /// match its CID, and queue its links.
     /// The sender's copies of what's kept are sighted.
     pub fn received(&mut self, catalog: &Catalog, sightings: &Sightings, peer: &PeerId, request: OutboundRequestId, answer: Blocks) -> Result<()> {
-        let Some((_, mut asked)) = self.inflight.remove(&request) else {
+        let Some((_, asked)) = self.inflight.remove(&request) else {
             return Ok(());
         };
         if let Some(sent) = self.sent_at.remove(&request)
@@ -334,6 +356,12 @@ impl Fetch {
         {
             eprintln!("{peer} took {} ms to answer a want of {} blocks, {} found", sent.elapsed().as_millis(), asked.len(), answer.found.len());
         }
+        self.answered(catalog, sightings, peer, asked, answer)
+    }
+
+    /// Keep what a member answered of what it was asked, as `received`.
+    fn answered(&mut self, catalog: &Catalog, sightings: &Sightings, peer: &PeerId, mut asked: Batch, answer: Blocks) -> Result<()> {
+        self.gone.remove(peer);
         let mut copies = answer.copies.into_iter();
         let mut failed = None;
         let said = Self::keep_said(catalog, &asked, answer.said).unwrap_or_else(|e| {
@@ -429,17 +457,36 @@ impl Fetch {
         Ok(!kept.is_empty())
     }
 
-    /// A want which got no answer: ask the next member.
+    /// A member that left a want unanswered is heard from again, connected
+    /// once more or answering a ping: it's asked again. Whether it was
+    /// waited for.
+    pub fn back(&mut self, peer: &PeerId) -> bool {
+        self.gone.remove(peer).is_some()
+    }
+
+    /// A want which got no answer: see `unanswered`.
     pub fn failed(&mut self, request: OutboundRequestId) {
         let sent = self.sent_at.remove(&request);
         if let Some((peer, batch)) = self.inflight.remove(&request) {
             if let Some(sent) = sent {
                 eprintln!("a want of {} blocks went unanswered by {peer} after {} ms", batch.len(), sent.elapsed().as_millis());
             }
-            for (key, (link, mut without)) in batch {
+            self.unanswered(peer, batch, std::time::Instant::now());
+        }
+    }
+
+    /// A member left a want unanswered, as when its connection dropped,
+    /// which says nothing of what it has: what was asked is asked again,
+    /// of another, or of it once it's heard from again (`back`), or it's
+    /// been waited for a while. Left unanswered again, it's asked of it no
+    /// more.
+    fn unanswered(&mut self, peer: PeerId, batch: Batch, now: std::time::Instant) {
+        self.gone.entry(peer).or_insert(now);
+        for (key, (link, mut without)) in batch {
+            if !self.retried.insert((peer, key.clone())) {
                 without.push(peer);
-                self.wanted.insert(key, (link, without));
             }
+            self.wanted.insert(key, (link, without));
         }
     }
 
@@ -495,5 +542,50 @@ mod tests {
         let peers: Vec<Near> = peers.into_iter().map(|(peer, _)| (peer, 1)).collect();
         let spread = asks(&mut Fetch::blocks(many), &catalog, &peers);
         assert!(spread.len() == 3 && spread.values().all(|&count| count > 80), "{spread:?}");
+    }
+
+    /// A member that leaves a want unanswered, as when its connection
+    /// drops, isn't taken not to have what was asked: the only one with
+    /// it, it's waited for, and asked again once it's heard from. Left
+    /// unanswered twice, it's given up on; not heard from in time, it's
+    /// asked again anyway.
+    #[test]
+    fn a_member_whose_connection_dropped_is_asked_again_once_it_s_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let catalog = Catalog::open_repo(dir.path()).expect("catalog");
+        let (holder, other) = (PeerId::random(), PeerId::random());
+        let block = raw(b"only the holder has it");
+        let mut fetch = Fetch::blocks(vec![block.clone()]);
+        let mut plan = fetch.plan(&catalog, &[(holder, 1)]).expect("plan");
+        let (_, batch) = plan.pop().expect("asked of the holder");
+        fetch.unanswered(holder, batch, std::time::Instant::now());
+        // Away, with another that hasn't it: waited for
+        let mut other_said = fetch.plan(&catalog, &[(other, 1)]).expect("plan");
+        let (_, batch) = other_said.pop().expect("asked of the other");
+        let sightings = Sightings::open(catalog.db().clone()).expect("sightings");
+        let missing = Blocks { missing: batch.keys().cloned().map(ByteBuf::from).collect(), ..Blocks::default() };
+        fetch.answered(&catalog, &sightings, &other, batch, missing).expect("answered");
+        assert!(fetch.plan(&catalog, &[]).expect("plan").is_empty() && !fetch.done(), "the holder's waited for");
+        // Connected still, as a dropped connection seems a while, it's not
+        // asked again till it's heard from
+        assert!(fetch.plan(&catalog, &[(holder, 1), (other, 1)]).expect("plan").is_empty() && !fetch.done(), "not asked till it's back");
+        assert!(fetch.back(&holder));
+        let mut again = fetch.plan(&catalog, &[(holder, 1), (other, 1)]).expect("plan");
+        let (to, batch) = again.pop().expect("asked again");
+        assert_eq!(to, holder);
+        // Unanswered again: given up on
+        fetch.unanswered(holder, batch, std::time::Instant::now());
+        assert!(fetch.plan(&catalog, &[(holder, 1), (other, 1)]).expect("plan").is_empty() && fetch.done());
+        assert_eq!(fetch.outcome().1, vec![block.clone()]);
+        // Not heard from in time: asked again if it's there, or given up on
+        let mut fetch = Fetch::blocks(vec![block.clone()]);
+        let (_, batch) = fetch.plan(&catalog, &[(holder, 1)]).expect("plan").pop().expect("asked");
+        fetch.unanswered(holder, batch, std::time::Instant::now().checked_sub(ANSWER).expect("a while ago"));
+        assert_eq!(fetch.plan(&catalog, &[(holder, 1)]).expect("plan").pop().map(|(to, _)| to), Some(holder));
+        let mut fetch = Fetch::blocks(vec![block.clone()]);
+        let (_, batch) = fetch.plan(&catalog, &[(holder, 1)]).expect("plan").pop().expect("asked");
+        fetch.unanswered(holder, batch, std::time::Instant::now().checked_sub(ANSWER).expect("a while ago"));
+        assert!(fetch.plan(&catalog, &[]).expect("plan").is_empty() && fetch.done());
+        assert_eq!(fetch.outcome().1, [block]);
     }
 }

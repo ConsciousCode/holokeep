@@ -23,7 +23,7 @@ on holokeep itself goes in `docs/roadmap.md` and `state.md`, not here.
 - [ ] Decide whether `~/soup/hale.md` stays; `agents/character.md` is the copy that counts
 - [ ] After some days of `hk shell` (from 2026-12-19): is `hk derive seen` useful, or mostly noise? What was signed, forgotten and left says which; decide before building more on it
 - [x] `hk shell`: ssh's `~.` escape, to cut off a session frozen by a dropped connection (the user asked, 2026-12-25)
-- [ ] A fetch gave up on blocks ender held ("5 blocks aren't here or on any connected member" on miny, 2026-12-24): 0.22.5 logs who was asked when it happens; read those lines the next time it does. Suspect: a member reconnecting isn't asked, so the other holder's "missing" ends it
+- [x] A fetch gave up on blocks ender held ("5 blocks aren't here or on any connected member" on miny, 2026-12-24): 0.22.5 logs who was asked when it happens; read those lines the next time it does. Suspect: a member reconnecting isn't asked, so the other holder's "missing" ends it. Found by the mesh scenario `rejoined`: an unanswered want counted as missing; 0.22.8
 - [x] Ender's mount retries every ~50 s to commit anchor `…5emi`, which was let go of (`hk anchor show` says unset), asking the mesh each time for a root no one has (0.22.6 lets such an overlay go)
 
 ## For sessions

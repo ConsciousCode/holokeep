@@ -171,6 +171,7 @@ become. Add a line to the right index for each new note.
 - [a-commit-left-two-files-out](lessons/a-commit-left-two-files-out.md): staged by hand, a commit missed two changed files, so its tests didn't build though the checks passed; guard: `git diff --name-only` after staging
 - [a-batch-s-claims-dont-count-yet](lessons/a-batch-s-claims-dont-count-yet.md): claims put in a batch are signed as it ends, so nothing asked within it sees them; guard `extended_attributes_are_said_of_a_files_contents`
 - [a-fetch-that-failed-was-kept-as-the-answer](lessons/a-fetch-that-failed-was-kept-as-the-answer.md): a block a job couldn't fetch was ENOENT to it, and its exit 1 kept as the answer everywhere; guard `a_job_given_what_isn_t_here_and_can_t_be_fetched_makes_nothing_kept_till_it_can_be_read`
+- [an-unanswered-want-was-taken-for-missing](lessons/an-unanswered-want-was-taken-for-missing.md): a fetch took a dropped connection's unanswered want for "missing", so reads failed while the only holder was on a hotspot; guards `a_member_whose_connection_dropped_is_asked_again_once_it_s_back`, scenario `rejoined`
 
 ## Episodes
 

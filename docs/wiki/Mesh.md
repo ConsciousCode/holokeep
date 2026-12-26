@@ -644,6 +644,14 @@ measured for [[#Clocks]], multiplied by one more than the number of blocks it's
 already being asked for. So a single block is requested from a machine on the
 same network before one across the internet, and a large DAG is spread over the
 members in proportion to how near they are. A member that doesn't have a block lists it as `missing`, and the next member is asked.
+A member that leaves a request unanswered, as when its connection has dropped,
+isn't taken not to have what it was asked (since 0.22.8). Its blocks are asked of
+another member; if no other has them, the fetch waits for it to be heard from
+again (connected once more, or answering a ping), then asks it again. If it isn't
+heard from within a minute, as long as a request is given, it's asked again
+anyway. Left unanswered a second time, its blocks count as missing from it. Before,
+one unanswered request was enough, so a laptop on a dropping connection, the only
+machine with some blocks, made a read on another machine fail with "not found".
 A response is limited to about 4 MiB; whatever doesn't fit is requested again.
 Every block is verified against its CID before being stored, and what's fetched
 is stored as a cached copy. A fetch can also request only specific named blocks

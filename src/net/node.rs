@@ -773,7 +773,7 @@ impl Node {
             relayed: relayed.into(),
             kad,
             members: exchange(MEMBERS, request_response::Config::default()),
-            blocks: exchange(blocks::PROTOCOL, request_response::Config::default().with_request_timeout(Duration::from_mins(1))),
+            blocks: exchange(blocks::PROTOCOL, request_response::Config::default().with_request_timeout(blocks::ANSWER)),
             adverts: exchange(durability::ADVERTS, request_response::Config::default().with_request_timeout(Duration::from_mins(1))),
             push: exchange(durability::PUSH, request_response::Config::default().with_request_timeout(Duration::from_mins(1))),
             notices: exchange(structure::PROTOCOL, request_response::Config::default().with_request_timeout(Duration::from_mins(1))),
@@ -3041,6 +3041,26 @@ impl Node {
         Ok(())
     }
 
+    /// A ping answered says a member's there; one that isn't, that its
+    /// connection's gone, so it's closed.
+    fn on_ping(&mut self, event: &ping::Event) -> Result<()> {
+        if event.result.is_ok() {
+            return self.heard_again(&event.peer);
+        }
+        self.swarm.close_connection(event.connection);
+        Ok(())
+    }
+
+    /// A member's heard from again: the fetches waiting for it to be, as it
+    /// left a want unanswered, ask it again.
+    fn heard_again(&mut self, peer: &PeerId) -> Result<()> {
+        let waited: Vec<FetchId> = self.fetches.iter_mut().filter_map(|(&id, (_, fetch))| fetch.back(peer).then_some(id)).collect();
+        for id in waited {
+            self.drive(id)?;
+        }
+        Ok(())
+    }
+
     /// The fetch which sent a want.
     fn fetch_of(&self, request: request_response::OutboundRequestId) -> Option<FetchId> {
         self.fetches.iter().find(|(_, (_, fetch))| fetch.asked(request)).map(|(&id, _)| id)
@@ -3503,6 +3523,7 @@ impl Node {
     /// what it's missed, and vouch for its sightings from now on.
     fn on_connected(&mut self, peer: PeerId) -> Result<()> {
         self.redial.reset(&peer);
+        self.heard_again(&peer)?;
         // A visitor's told nothing: it asks for what's shared with it
         if self.visitors.contains_key(&peer) {
             return Ok(());
@@ -3791,8 +3812,8 @@ impl Node {
                 self.relays.retain(|_, (listener, _)| *listener != listener_id);
                 None
             },
-            SwarmEvent::Behaviour(BehaviourEvent::Ping(ping::Event { connection, result: Err(_), .. })) => {
-                self.swarm.close_connection(connection);
+            SwarmEvent::Behaviour(BehaviourEvent::Ping(event)) => {
+                self.on_ping(&event)?;
                 None
             },
             SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(found))) => {

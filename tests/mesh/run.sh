@@ -496,6 +496,23 @@ scenario_whole() {
     done
 }
 
+# A fetch from the one member with a file, whose connection drops as it's
+# asked: what it left unanswered isn't taken for what it hasn't, and is
+# asked of it again once it's back, so the file's read whole
+scenario_rejoined() {
+    local cid sum before
+    sh_on one 'head -c 8000000 /dev/urandom > /tmp/away'
+    cid=$(sh_on one 'hk add -q --no-keep /tmp/away | tail -1')
+    sum=$(sh_on one 'sha256sum < /tmp/away')
+    before=$(sh_on two 'grep -c "went unanswered by" /tmp/node.log || true')
+    cut_off one
+    podman exec -d "$run-two" sh -c "hk cat $cid 2>/tmp/away.err | sha256sum > /tmp/away.sum; echo \$? > /tmp/away.exit"
+    timeout=90 wait_for "two to be left unanswered by one" sh_on two "[ \$(grep -c 'went unanswered by' /tmp/node.log) -gt $before ]"
+    put_back one
+    timeout=90 wait_for "two's read to end" on two test -s /tmp/away.exit
+    [ "$(on two cat /tmp/away.sum)" = "$sum" ] || fail "two didn't read it whole: $(on two cat /tmp/away.err)"
+}
+
 # A node joining later sees what the root names, and reads it
 scenario_late_joiner() {
     machine three
@@ -1696,7 +1713,7 @@ mount_up one
 mount_up two
 
 scenarios=("$@")
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned standing asking names served shell tunnel edits copies whole gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(write_read pinned standing asking names served shell tunnel edits copies whole rejoined gateway amino late_joiner fork_merge lost watch forget car passphrase recovery rotate split restore revoke shared accounts local client thin visitor expiry door several relayed quic cache shared_volume superblock)
 for scenario in "${scenarios[@]}"; do
     say "scenario: $scenario"
     "scenario_$scenario"
