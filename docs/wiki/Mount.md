@@ -671,7 +671,10 @@ anchor itself. `hk tag --anchor` tags the anchor instead, which stays the same t
 every edit, rather than the folder's current contents, which a tag would be left on
 after the next edit. Anything with a `/` in it is a path, since a CID never contains
 one, so `./<name>` names a file whose name could be read as a CID. A thin client has
-no soup of its own to look a path up in, so it takes CIDs only.
+no soup of its own to look a path up in, so it takes CIDs only. If nothing is found at
+a path, a command asks a running mount to commit what's written, as `hk fs` does
+(below), and looks again (since 0.22.9): so `hk tag add` of a file written a moment
+ago finds it, where before it said nothing was there.
 
 `hk fs` reads what's committed. So that it sees what the mount shows, it first asks a
 running mount to commit what's been written: it leaves a `.commit-now` marker in the

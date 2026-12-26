@@ -4458,13 +4458,14 @@ fn git_import(repo: Option<PathBuf>, git: &Path, no_keep: bool) -> anyhow::Resul
 /// to often is committed only every two minutes: asked of the mount, which
 /// takes it up at its next tick. Given up on after a while, as the mount may
 /// be of another repo, or what's written may still be open and unsynced.
-fn commit_whats_written(dir: &Path, repo: &Catalog) {
+/// Whether it did.
+fn commit_whats_written(dir: &Path, repo: &Catalog) -> bool {
     if holokeep::fs::mount_points().is_empty() || !repo.mounts().is_ok_and(|mounts| mounts.iter().any(|mount| mount.overlay)) {
-        return;
+        return false;
     }
     let asked = dir.join("work").join(holokeep::store::overlay::COMMIT_NOW);
     if std::fs::write(&asked, b"").is_err() {
-        return;
+        return false;
     }
     let started = std::time::Instant::now();
     while asked.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
@@ -4472,6 +4473,22 @@ fn commit_whats_written(dir: &Path, repo: &Catalog) {
     }
     if asked.exists() {
         eprintln!("the mount hasn't committed what's written yet, so this may not see it");
+        return false;
+    }
+    true
+}
+
+/// What's at a path of the soup, as `fs::find` finds it, looked for again
+/// once a running mount's committed what's written, if nothing was there:
+/// a file written just now may not be yet.
+fn find_as_written(repo: &Catalog, path: &Path) -> holokeep::store::Result<holokeep::fs::Found> {
+    let found = holokeep::fs::find(repo, path);
+    if found.as_ref().is_ok_and(|found| found.at.is_some()) {
+        return found;
+    }
+    match repo.repo_dir() {
+        Some(dir) if commit_whats_written(dir, repo) => holokeep::fs::find(repo, path),
+        _ => found,
     }
 }
 
@@ -5641,7 +5658,7 @@ fn short_named(repo: &Catalog, named: &Path, error: anyhow::Error) -> anyhow::Re
 /// anchor is.
 fn block_at(repo: &Catalog, path: &Path) -> anyhow::Result<Link> {
     let path = &holokeep::fs::soup_path(path);
-    let found = match holokeep::fs::find(repo, path) {
+    let found = match find_as_written(repo, path) {
         Ok(found) => found,
         Err(e) => {
             // Only looked for once there's nothing, so it's no slower
@@ -5669,7 +5686,9 @@ fn anchor_named(repo: &Catalog, named: &Path) -> anyhow::Result<Link> {
 
 /// The anchor at a path of the soup, or mounted there.
 fn anchor_at(repo: &Catalog, named: &Path) -> anyhow::Result<Link> {
-    let located = holokeep::fs::locate(repo, &holokeep::fs::soup_path(named))?;
+    let path = holokeep::fs::soup_path(named);
+    let found = find_as_written(repo, &path)?;
+    let located = holokeep::fs::Located { anchor: found.anchor.with_context(|| format!("{}: not of an anchor", named.display()))?, rel: found.rel, at: found.at, size: found.size };
     match located.at.as_ref().map(|at| holokeep::fs::mount_point(repo, at)).transpose()?.flatten() {
         Some(mounted) => Ok(mounted),
         None if located.rel.as_os_str().is_empty() => Ok(located.anchor),

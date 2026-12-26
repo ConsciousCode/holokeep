@@ -4242,6 +4242,12 @@ impl Catalog {
         Ok(rules.then(root))
     }
 
+    /// The directory the repo's in, as it was opened: none for one in
+    /// memory.
+    pub fn repo_dir(&self) -> Option<&Path> {
+        self.db.0.dirs.first().map(PathBuf::as_path)
+    }
+
     /// Record a mount, replacing whatever was at its path.
     pub fn mount(&self, mount: &Mount) -> Result<()> {
         self.db.conn()

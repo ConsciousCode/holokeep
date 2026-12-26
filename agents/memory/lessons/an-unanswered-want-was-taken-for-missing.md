@@ -25,7 +25,17 @@ the request timeout); blocks no one else has wait for it; a second
 unanswered want for a block counts as missing.
 
 Guards: `a_member_whose_connection_dropped_is_asked_again_once_it_s_back`
-(fails with the old rule) and `tests/mesh/run.sh rejoined`, which cuts the
-only holder off as a fetch starts (failed against 0.22.7 with "not found").
+(fails with the old rule) and `tests/mesh/run.sh rejoined`, which pauses
+the only holder as a fetch starts; run with 0.22.7's `blocks.rs` and
+`node.rs` it fails with "not found", one want unanswered.
+
+Two slips on the way, both worth not repeating. `run.sh` builds `hk` from
+the working tree itself, so a "red" run against an older `target/release`
+tests nothing old: put the old sources back in place, as `git checkout
+<commit> -- <files>`, run, then restore. And the scenario first cut one off
+with `podman network disconnect`, which the host can refuse at once, so
+two sometimes saw one gone before the fetch began and rightly asked no
+one: `podman pause` drops packets silently, as a hotspot does, and the
+scenario also waits for two to be connected first.
 The general rule, as with the job lesson: a failure of the network is not
 an answer about the data.

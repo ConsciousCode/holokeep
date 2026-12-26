@@ -365,6 +365,9 @@ sys.stdout.buffer.write(out.getvalue())' | podman exec -i "$run-one" sh -c 'cat 
     wait_for "the tar linked through it to as well" sh_on two '! test -e /soup/wiki/some.tar.bz2 && [ "$(tail -n 1 /soup/wiki/untarred/packed/numbers)" = 100000 ]'
     # What one says of a file, two hears, and says of what two saves over it
     sh_on one 'hk note /soup/wiki/other.md "said on one" && hk tag add said,aloud /soup/wiki/other.md && hk tag rm aloud /soup/wiki/other.md' >/dev/null || fail "one couldn't note a file"
+    # A file written just now is there for a command naming its path: the
+    # mount's asked to commit it first, if nothing's found
+    sh_on one 'echo just written > /soup/wiki/fresh.md && hk tag add fresh /soup/wiki/fresh.md' >/dev/null || fail "one couldn't tag a file written just now"
     local on_fail='for node in one two; do sh_on "$node" "hk tag ls /soup/wiki/other.md; ls -l /soup/tags/said; head /soup/tags/said/*; hk tag find said; hk claim ls"; done'
     wait_for "two to hear one's note" sh_on two 'hk attr get xdg.comment /soup/wiki/other.md | grep -qx "said on one"'
     sh_on two 'echo saved over > /soup/wiki/other.md'
@@ -496,19 +499,24 @@ scenario_whole() {
     done
 }
 
-# A fetch from the one member with a file, whose connection drops as it's
-# asked: what it left unanswered isn't taken for what it hasn't, and is
-# asked of it again once it's back, so the file's read whole
+# A fetch from the one member with a file, which stops answering as it's
+# asked, as a laptop on a dropping connection does: what it left
+# unanswered isn't taken for what it hasn't, and is asked of it again once
+# it's back, so the file's read whole. Paused, not cut off, as a network
+# taken away can be refused at once, so the fetch would find no member
+# connected, and give up as it should
 scenario_rejoined() {
-    local cid sum before
+    local cid sum before one_peer
     sh_on one 'head -c 8000000 /dev/urandom > /tmp/away'
     cid=$(sh_on one 'hk add -q --no-keep /tmp/away | tail -1')
     sum=$(sh_on one 'sha256sum < /tmp/away')
     before=$(sh_on two 'grep -c "went unanswered by" /tmp/node.log || true')
-    cut_off one
+    one_peer=$(on one hk node id)
+    wait_for "two to be connected to one" sh_on two "hk node peers | grep '^$one_peer' | grep -qv -- '	-	'"
+    podman pause "$run-one" >/dev/null
     podman exec -d "$run-two" sh -c "hk cat $cid 2>/tmp/away.err | sha256sum > /tmp/away.sum; echo \$? > /tmp/away.exit"
     timeout=90 wait_for "two to be left unanswered by one" sh_on two "[ \$(grep -c 'went unanswered by' /tmp/node.log) -gt $before ]"
-    put_back one
+    podman unpause "$run-one" >/dev/null
     timeout=90 wait_for "two's read to end" on two test -s /tmp/away.exit
     [ "$(on two cat /tmp/away.sum)" = "$sum" ] || fail "two didn't read it whole: $(on two cat /tmp/away.err)"
 }
