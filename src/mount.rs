@@ -4895,6 +4895,38 @@ mod tests {
         assert_eq!(read_only.set_xattr(dir, tags, b"more"), Err(Errno::EROFS));
     }
 
+    /// A file removed from under a tag of `tags/` is untagged of that
+    /// tag only, and stays where it is: so `rm tags/unreviewed/*` reviews
+    /// them all. A query's isn't one tag to take away, and a read-only
+    /// mount takes nothing away.
+    #[test]
+    fn removing_a_file_under_a_tag_untags_it() {
+        let scratch = Scratch::new("mount-untag");
+        let (soup, anchor, repo) = writable(&scratch);
+        let path = format!("anchors/{anchor}/a");
+        let block = crate::fs::find(&Catalog::open_repo(&repo).expect("catalog"), Path::new(&path)).expect("a").at.expect("there");
+        let a = ino(&soup, &path).expect("a").ino.0;
+        soup.set_xattr(a, OsStr::new("user.xdg.tags"), b"unreviewed,music").expect("tag");
+        let tagged = || -> Vec<String> {
+            let catalog = Catalog::open_repo(&repo).expect("catalog");
+            let mut names: Vec<String> = catalog.claims().expect("claims").tags(block.multihash()).expect("tags").iter().filter_map(|tag| crate::claim::tag_name(tag).map(str::to_owned)).collect();
+            names.sort();
+            names
+        };
+        let dir = |name: &str| ino(&soup, &format!("tags/{name}")).expect("tag").ino.0;
+        let opened = repo.clone();
+        let read_only = Soup::new(Box::new(move || Catalog::open_repo(&opened)), None);
+        let read_only_dir = ino(&read_only, "tags/unreviewed").expect("tag").ino.0;
+        assert_eq!(read_only.unlink(read_only_dir, OsStr::new("a")), Err(Errno::EROFS));
+        assert_eq!(soup.unlink(dir("music,unreviewed"), OsStr::new("a")), Err(Errno::EPERM), "a query");
+
+        soup.unlink(dir("unreviewed"), OsStr::new("a")).expect("untag");
+        assert_eq!(tagged(), ["music"], "only that tag");
+        assert!(ino(&soup, &path).is_ok(), "still where it was");
+        assert!(ino(&soup, "tags/unreviewed/a").is_err(), "gone from the tag");
+        assert_eq!(soup.unlink(dir("music"), OsStr::new("b")), Err(Errno::ENOENT), "nothing so named");
+    }
+
     /// Any other extended attribute is said of the contents: of each file
     /// with them, whatever mtime each was saved with, and of what's saved
     /// over one.

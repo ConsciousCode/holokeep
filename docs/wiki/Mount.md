@@ -95,6 +95,10 @@ name). Each tag is a directory of what has it.
 - **Saved searches** are symlinks: `ln -s ~/soup/tags/game,ngc ~/soup/Games/GameCube`
   puts that query in the soup, where it's kept, versioned and synced like any link.
 - `hk fs` takes the same paths: `hk fs stat ~/soup/tags/game,ngc/zelda.iso`.
+- **Removing untags.** `rm` of a file under a tag (since 0.22.10) takes that tag off
+  it, and nothing else: the file stays wherever it is, with its other tags. So
+  `rm ~/soup/tags/unreviewed/*` marks everything a job tagged as reviewed. Under a query
+  it's refused, as a query is no one tag, and a read-only mount refuses it too.
 
 ## Mount points
 

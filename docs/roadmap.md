@@ -54,6 +54,7 @@ What isn't done, under what it's part of.
 
 Each with how it's checked, where that's a test.
 
+- [x] `rm` of a file under a tag of `tags/` untags it of that tag only, so `rm ~/soup/tags/unreviewed/*` reviews what a job tagged; refused under a query or read-only (unit test `removing_a_file_under_a_tag_untags_it`)
 - [x] Kubo hash compatibility for imported files
   - [x] Small file with raw codec
   - [x] Multi-block file

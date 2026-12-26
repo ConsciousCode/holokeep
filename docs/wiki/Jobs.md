@@ -158,7 +158,7 @@ claims, so it's there under every name the file has, and `hk find` finds it:
   (see [[Importing#Extractors: what a file says of itself]]).
 - **`tags`**: a tag a line, each given to the file. A file first tagged so is
   tagged `unreviewed` too, so `tags/unreviewed/` lists what's yet to be looked
-  over. While it's there, tags the job gives in place of others (as when its guide
+  over, and `rm` of one there takes `unreviewed` away (see [[Mount#Tags and queries]]). While it's there, tags the job gives in place of others (as when its guide
   changes) take theirs, and a tag someone's taken away isn't given back; once
   `unreviewed` is taken away, the file's tags are left as they are. Which tags the
   job gave is said as `job.<name>.tags`, so a tag the file had before is never

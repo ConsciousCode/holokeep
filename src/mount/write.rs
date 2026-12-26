@@ -1893,11 +1893,16 @@ impl Soup {
         Ok(())
     }
 
-    /// Remove a file or symlink.
+    /// Remove a file or symlink: under a tag of `tags/`, untag what's
+    /// there of that tag, which stays wherever else it is.
     pub fn unlink(&self, parent: u64, name: &OsStr) -> Result<(), Errno> {
-        if self.inode(parent)? == Inode::Anchors {
-            let path = self.loose_path(name.as_bytes()).filter(|path| path.exists()).ok_or(Errno::EPERM)?;
-            return fs::remove_file(path).map_err(|e| io_errno(&e));
+        match self.inode(parent)? {
+            Inode::Anchors => {
+                let path = self.loose_path(name.as_bytes()).filter(|path| path.exists()).ok_or(Errno::EPERM)?;
+                return fs::remove_file(path).map_err(|e| io_errno(&e));
+            },
+            Inode::Tag(tag) => return self.untag_named(&tag, name),
+            _ => {},
         }
         let (anchor, rel) = self.overlay_of(parent)?;
         let rel = rel.join(name);
@@ -1920,6 +1925,25 @@ impl Soup {
         self.stirred(&catalog, &anchor, &rel)?;
         drop(catalog);
         self.committer.touched(&anchor);
+        Ok(())
+    }
+
+    /// Untag what's under a tag of `tags/` by this name of it, in a
+    /// writable mount. A query's entries are what several tags say, so
+    /// there's no one tag to take from them.
+    fn untag_named(&self, tag: &str, name: &OsStr) -> Result<(), Errno> {
+        if self.work.is_none() {
+            return Err(Errno::EROFS);
+        }
+        let _writing = self.writing();
+        let catalog = self.catalog()?;
+        let (tag_link, _) = crate::tags::whole_tag(&catalog, tag).map_err(store_errno)?.ok_or(Errno::EPERM)?;
+        let Inode::Node(block, _) = self.tagged_named(&catalog, tag, name)? else {
+            return Err(Errno::ENOENT);
+        };
+        catalog.untag(&block, &tag_link).map_err(store_errno)?;
+        // Every listing worked out of tags, queries too, may have had it
+        self.tag_entries.lock().unwrap_or_else(PoisonError::into_inner).clear();
         Ok(())
     }
 

@@ -150,17 +150,26 @@ pub fn is_there(catalog: &Catalog, name: &str) -> Result<bool> {
 /// What a whole name says as a tag, if it's one: one by that name that
 /// some block has, else a tag by its CID.
 fn tagged(catalog: &Catalog, name: &str) -> Result<Option<Vec<Link>>> {
+    Ok(whole_tag(catalog, name)?.map(|(_, has)| has))
+}
+
+/// The tag a whole name is, if it's one, as `tagged` finds it, with what
+/// has it: none for a query, which is no one tag.
+pub fn whole_tag(catalog: &Catalog, name: &str) -> Result<Option<(Link, Vec<Link>)>> {
     let Some(claims) = catalog.claims() else {
         return Ok(None);
     };
     if let Some(tag) = crate::claim::tag(name) {
         let has = claims.tagged(tag.multihash())?;
         if !has.is_empty() {
-            return Ok(Some(dedup(has)));
+            return Ok(Some((tag, dedup(has))));
         }
     }
     match name.parse::<Link>() {
-        Ok(tag) => Ok(Some(dedup(claims.tagged(tag.multihash())?))),
+        Ok(tag) => {
+            let has = dedup(claims.tagged(tag.multihash())?);
+            Ok(Some((tag, has)))
+        },
         Err(_) => Ok(None),
     }
 }
