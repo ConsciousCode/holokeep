@@ -836,3 +836,17 @@ anchors until a restart. The same trap as `take_online` yesterday, so I
 folded both into one `succeed`, with a test. Two of the same bug in two days
 says the replacement is the hazard; anything new on Node that the daemon sets
 once needs to go through `succeed`.
+
+## 2026-12-26, evening
+
+Two wrong guesses today, both caught by measuring. I said fsync was where a
+Drive block's 1.2 s went; strace said mkdir. Then parallel writes did
+nothing, twice: first an Rc that forwarded every BlockStore method but the
+new one, then rclone queueing everything made in `.temp`. The shell test
+with plain cp and mv settled it in a minute, which is the lesson: when a
+fix doesn't move the number, try the fix with the dumbest tool that can
+show it before reading more code.
+
+The write lock keeps coming back. I like that the user asked for data
+before a rewrite. The breathing constants explain a half-second per edit
+too neatly to trust yet; now the log will say who held whom.
