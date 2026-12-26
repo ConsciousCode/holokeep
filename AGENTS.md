@@ -36,6 +36,9 @@ snapshot of the one in the soup) says how each piece works.
   - `tests/mesh/kubo.sh`: hk against real Kubo (needs `ipfs` on the
     PATH); for anything touching Amino.
   - `scripts/kubo-compare.sh`: for anything touching the importer.
+  - `scripts/rclone-volume.sh`: for anything touching flatfs volumes
+    (`src/store/shards.rs`, catching up): two repos sharing one through
+    two rclone mounts (needs rclone from its `.deb`, not the snap).
   - `scripts/build-views.sh` for anything touching `views/`: the programs
     built are committed beside their sources, as tests run them.
   - `cargo install --path .` after each commit.
