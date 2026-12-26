@@ -59,6 +59,15 @@ folders) and a longer `--dir-cache-time` would cut them, the latter only
 with rclone's change polling working, which fails on this remote with a
 403 about `restrictToMyDrive` (an app-data-folder remote). Packs would
 still give fewer Drive files.
+
+Since 0.22.15 a copy writes 8 blocks at once, and since 0.22.16 each is
+written first in its own shard, not `.temp`, where rclone made them wait
+on each other. With every shard made, 100 MB into the mount: 13.3 s,
+against 26 to 40 s for 0.22.14. On a fresh volume, 92 s against 113 s,
+as rclone makes new folders one at a time. Making all 1024 at setup
+wasn't taken up: it costs the same (some 13 minutes on Drive, made one at
+a time whoever asks), all at `hk volume add` instead of spread over the
+first blocks.
 Packs, if built, are named by their contents, list their blocks at their
 end, are repacked by rendezvous among the machines that open the volume, and
 old ones go after a grace period (no compare-and-swap on such storage).
