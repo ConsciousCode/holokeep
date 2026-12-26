@@ -2648,6 +2648,61 @@ fn volumes_on_one_disk_risk_it_together() {
     assert!(router.add_volume("again", &scratch.path().join("a")).is_err());
 }
 
+/// Counts the batches it's asked to put, taking nothing.
+struct Batches(std::cell::Cell<usize>);
+impl BlockStore for Batches {
+    fn put(&self, _: &Block) -> Result<Put> { Ok(Put::Declined) }
+    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
+        self.0.set(self.0.get().saturating_add(1));
+        blocks.iter().map(|_| Ok(Put::Declined)).collect()
+    }
+}
+
+#[test]
+fn a_store_shared_by_rc_puts_its_own_batches() {
+    // A flatfs volume holds its store in an Rc, which once put a batch
+    // a block at a time, never reaching the store's own
+    let store = Rc::new(Batches(std::cell::Cell::new(0)));
+    let block = raw(b"one");
+    assert_eq!(store.put_many(&[&block, &block]).len(), 2);
+    assert_eq!(store.0.get(), 1);
+}
+
+#[test]
+fn a_flatfs_store_writes_several_blocks_at_once() {
+    let scratch = Scratch::new("volumes-put-many");
+    let mut shards = ShardStore::open(Db::memory().expect("db"), &scratch.path().join("shards")).expect("shards");
+    shards.threshold = Some(4);
+    let blocks: Vec<Block> = (0..40_u32).map(|i| raw(format!("block {i}").as_bytes())).collect();
+    let (held, tiny) = (blocks.first().expect("first"), raw(b"tiny"));
+    shards.put(held).expect("put");
+    // One there already, one twice, one too small for it
+    let mut putting: Vec<&Block> = blocks.iter().collect();
+    putting.extend([blocks.get(1).expect("second"), &tiny]);
+    let puts: Vec<Put> = shards.put_many(&putting).into_iter().collect::<Result<_>>().expect("puts");
+    assert_eq!(puts.len(), putting.len());
+    assert_eq!(puts.last(), Some(&Put::Declined));
+    assert!(puts.iter().rev().skip(1).all(|put| *put == Put::Stored));
+    for block in &blocks {
+        assert_eq!(shards.get(block.cid().multihash()).expect("get").as_deref(), Some(block.data()), "{}", block.cid());
+        let shard = shards.path(block.cid().multihash()).parent().and_then(std::path::Path::file_name).map(|name| name.to_string_lossy().into_owned()).expect("shard");
+        assert!(shards.dir().join(".stamps").join(shard).exists());
+    }
+    assert!(!shards.has(tiny.cid().multihash()).expect("has"));
+    assert_eq!(std::fs::read_dir(shards.dir().join(".temp")).expect("temp").count(), 0);
+
+    // A copy to a volume puts them in batches, and records each
+    let (shared, mut a, mut b) = (scratch.path().join("shared"), router(), router());
+    a.add_volume("shared", &shared).expect("add");
+    for block in &blocks {
+        a.put_block(block, CidVersion::V1).expect("put");
+    }
+    assert_eq!(a.copy_to("shared", &[]).expect("copy").copied, blocks.len());
+    assert_eq!(a.copy_to("shared", &[]).expect("copy again").copied, 0);
+    b.add_volume("shared", &shared).expect("add");
+    assert!(blocks.iter().all(|block| b.has(block.cid().multihash()).expect("has")));
+}
+
 #[test]
 fn shared_volumes_are_caught_up_with() {
     let scratch = Scratch::new("volumes-shared");

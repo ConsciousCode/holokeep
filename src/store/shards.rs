@@ -50,6 +50,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -67,6 +68,12 @@ use super::volume::{Label, dir_label, read_dir_label};
 use super::{BlockIndex, BlockSource, BlockStore, Changes, Db, Error, Id, Key, Put, Result, Store};
 
 const NAME: &str = "flatfs";
+
+/// How many blocks `put_many` writes at once. Through rclone a block's
+/// time is mostly waiting on the remote, a lookup of its shard's listing,
+/// which others in other shards needn't wait behind; rclone itself moved
+/// 1 MiB files to Drive some 8 times faster eight at a time than one.
+const WRITERS: usize = 8;
 
 /// Blobs larger than this are kept here rather than in `SQLite`, which is
 /// faster for smaller ones at its default 4 KiB pages
@@ -167,6 +174,88 @@ pub struct ShardStore {
     stamped: Mutex<HashMap<String, Instant>>,
 }
 
+/// A store's directory, apart from its index, which isn't to be shared
+/// between threads: what's needed to write blobs into it, which several
+/// threads can do at once.
+#[derive(Clone, Copy)]
+struct Files<'a> {
+    dir: &'a Path,
+    stamped: &'a Mutex<HashMap<String, Instant>>,
+}
+
+impl Files<'_> {
+    /// Where the blob with this multihash is kept.
+    fn path(self, blob: Key<'_>) -> PathBuf {
+        self.dir.join(home(blob)).join(format!("{}.data", filed_as(blob)))
+    }
+
+    /// Where a shard's stamp is.
+    fn stamp_path(self, shard: &str) -> PathBuf {
+        self.dir.join(STAMPS).join(shard.replace('/', "-"))
+    }
+
+    /// Say a shard's changed, for those whose filesystem doesn't change
+    /// its mtime: rewrite its stamp, with what's in it different, so it's
+    /// a new file to anything that copies files.
+    fn stamp(self, shard: &str) -> Result<()> {
+        let now = Instant::now();
+        {
+            let mut stamped = self.stamped.lock().unwrap_or_else(PoisonError::into_inner);
+            if stamped.get(shard).is_some_and(|&when| now.duration_since(when) < RESTAMP) {
+                return Ok(());
+            }
+            stamped.insert(shard.to_owned(), now);
+        }
+        fs::create_dir_all(self.dir.join(STAMPS))?;
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        fs::write(self.stamp_path(shard), nanos.to_string())?;
+        Ok(())
+    }
+
+    /// A temporary file in the directory, to become a blob.
+    fn temp(self) -> Result<NamedTempFile> {
+        Ok(tempfile::Builder::new().prefix("put-").tempfile_in(self.dir.join(".temp"))?)
+    }
+
+    /// Make a temporary file the blob with this multihash, unless it's
+    /// already here. Returns its size.
+    fn persist(self, file: NamedTempFile, blob: Key<'_>) -> Result<u64> {
+        let size = file.as_file().metadata()?.len();
+        file.as_file().set_permissions(fs::Permissions::from_mode(MODE))?;
+        file.as_file().sync_all()?;
+        let dest = self.path(blob);
+        let shard = dest.parent().unwrap_or(self.dir);
+        fs::create_dir_all(shard)?;
+        match file.persist_noclobber(&dest) {
+            Ok(_) => self.persisted(shard, blob)?,
+            // The temporary file is removed as it's dropped
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {},
+            // Not persisted without a hard link, which some filesystems
+            // haven't, as rclone's: a blob's bytes are what its name says,
+            // so one renamed over another of the same name changes nothing
+            Err(e) if unlinkable(&e.error) => {
+                e.file.persist(&dest).map_err(|e| e.error)?;
+                self.persisted(shard, blob)?;
+            },
+            Err(e) => return Err(e.error.into()),
+        }
+        Ok(size)
+    }
+
+    /// A blob's there for good, in its shard, and the shard's stamped.
+    fn persisted(self, shard: &Path, blob: Key<'_>) -> Result<()> {
+        File::open(shard)?.sync_all()?;
+        self.stamp(&home(blob))
+    }
+
+    /// Write a block's bytes in as its blob. Returns their size.
+    fn write(self, block: &Block) -> Result<u64> {
+        let mut file = self.temp()?;
+        io::Write::write_all(&mut file, block.data())?;
+        self.persist(file, block.cid().multihash())
+    }
+}
+
 /// A blob's name in the directory.
 fn key(blob: Key<'_>) -> String {
     Base::Base32Upper.encode(blob.to_bytes())
@@ -252,30 +341,20 @@ impl ShardStore {
 
     /// Where the blob with this multihash is kept.
     pub fn path(&self, blob: Key<'_>) -> PathBuf {
-        self.dir.join(home(blob)).join(format!("{}.data", filed_as(blob)))
+        self.files().path(blob)
     }
 
-    /// Where a shard's stamp is.
+    /// The directory's files, apart from its index, for threads to write.
+    fn files(&self) -> Files<'_> {
+        Files { dir: &self.dir, stamped: &self.stamped }
+    }
+
     fn stamp_path(&self, shard: &str) -> PathBuf {
-        self.dir.join(STAMPS).join(shard.replace('/', "-"))
+        self.files().stamp_path(shard)
     }
 
-    /// Say a shard's changed, for those whose filesystem doesn't change
-    /// its mtime: rewrite its stamp, with what's in it different, so it's
-    /// a new file to anything that copies files.
     fn stamp(&self, shard: &str) -> Result<()> {
-        let now = Instant::now();
-        {
-            let mut stamped = self.stamped.lock().unwrap_or_else(PoisonError::into_inner);
-            if stamped.get(shard).is_some_and(|&when| now.duration_since(when) < RESTAMP) {
-                return Ok(());
-            }
-            stamped.insert(shard.to_owned(), now);
-        }
-        fs::create_dir_all(self.dir.join(STAMPS))?;
-        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        fs::write(self.stamp_path(shard), nanos.to_string())?;
-        Ok(())
+        self.files().stamp(shard)
     }
 
     /// What says whether a shard's changed: its mtime and its stamp's,
@@ -299,38 +378,14 @@ impl ShardStore {
 
     /// A temporary file in the directory, to become a blob.
     pub fn temp(&self) -> Result<NamedTempFile> {
-        Ok(tempfile::Builder::new().prefix("put-").tempfile_in(self.dir.join(".temp"))?)
+        self.files().temp()
     }
 
     /// Make a temporary file the blob with this multihash, unless it's
     /// already here.
     pub fn persist(&self, file: NamedTempFile, blob: Key<'_>) -> Result<()> {
-        let size = file.as_file().metadata()?.len();
-        file.as_file().set_permissions(fs::Permissions::from_mode(MODE))?;
-        file.as_file().sync_all()?;
-        let dest = self.path(blob);
-        let shard = dest.parent().unwrap_or(&self.dir);
-        fs::create_dir_all(shard)?;
-        match file.persist_noclobber(&dest) {
-            Ok(_) => self.persisted(shard, blob)?,
-            // The temporary file is removed as it's dropped
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {},
-            // Not persisted without a hard link, which some filesystems
-            // haven't, as rclone's: a blob's bytes are what its name says,
-            // so one renamed over another of the same name changes nothing
-            Err(e) if unlinkable(&e.error) => {
-                e.file.persist(&dest).map_err(|e| e.error)?;
-                self.persisted(shard, blob)?;
-            },
-            Err(e) => return Err(e.error.into()),
-        }
+        let size = self.files().persist(file, blob)?;
         self.cache(blob, size)
-    }
-
-    /// A blob's there for good, in its shard, and the shard's stamped.
-    fn persisted(&self, shard: &Path, blob: Key<'_>) -> Result<()> {
-        File::open(shard)?.sync_all()?;
-        self.stamp(&home(blob))
     }
 
     /// Make a file the blob with this multihash, kept whole, by moving it
@@ -714,10 +769,46 @@ impl BlockStore for ShardStore {
         }
         let blob = block.cid().multihash();
         if !self.has(blob)? {
-            let mut file = self.temp()?;
-            io::Write::write_all(&mut file, block.data())?;
-            self.persist(file, blob)?;
+            let size = self.files().write(block)?;
+            self.cache(blob, size)?;
         }
         Ok(Put::Stored)
+    }
+
+    /// Several written at once, as where each waits on a remote, through
+    /// rclone, most of a block's time is waiting.
+    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
+        let mut puts: Vec<Option<Result<Put>>> = Vec::with_capacity(blocks.len());
+        let mut writing = Vec::new();
+        for (i, &block) in blocks.iter().enumerate() {
+            if self.threshold.is_some_and(|threshold| block.data().len() <= threshold) {
+                puts.push(Some(Ok(Put::Declined)));
+                continue;
+            }
+            match self.has(block.cid().multihash()) {
+                Ok(false) => {
+                    writing.push((i, block));
+                    puts.push(None);
+                },
+                had => puts.push(Some(had.map(|_| Put::Stored))),
+            }
+        }
+        let (files, next) = (self.files(), AtomicUsize::new(0));
+        let written: Vec<(usize, Result<u64>)> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS.min(writing.len())).map(|_| scope.spawn(|| {
+                let mut done = Vec::new();
+                while let Some(&(i, block)) = writing.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    done.push((i, files.write(block)));
+                }
+                done
+            })).collect();
+            writers.into_iter().flat_map(|writer| writer.join().unwrap_or_default()).collect()
+        });
+        for (i, size) in written {
+            if let (Some(block), Some(slot)) = (blocks.get(i), puts.get_mut(i)) {
+                *slot = Some(size.and_then(|size| self.cache(block.cid().multihash(), size)).map(|()| Put::Stored));
+            }
+        }
+        puts.into_iter().map(|put| put.unwrap_or_else(|| Err(Error::Io(io::Error::other("a writer thread was lost"))))).collect()
     }
 }

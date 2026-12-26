@@ -381,6 +381,13 @@ needs of the mount:
   machine then no longer recognizes the volume and won't attach it, so nothing
   is written to the wrong one, but it has to be added again.
 
+What a block costs there, as measured on Drive: about 0.6 s to make its
+shard's folder, once per shard, which rclone does one at a time; then
+some 0.2 s to look up its shard's listing, which rclone keeps only for
+`--dir-cache-time`; the `fsync`s nothing. So a copy to a flatfs volume
+writes 8 blocks at once (since 0.22.15), as most of the time is waiting,
+and blocks in other shards needn't wait behind each other.
+
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,
 or a remote named.

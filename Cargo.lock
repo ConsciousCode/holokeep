@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "holokeep"
-version = "0.22.14"
+version = "0.22.15"
 dependencies = [
  "anyhow",
  "argon2",

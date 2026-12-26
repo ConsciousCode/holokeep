@@ -183,6 +183,12 @@ pub trait BlockStore {
         let _ = provenance;
         self.put(block)
     }
+
+    /// Put several blocks, each as `put` would, as fast as the store can:
+    /// one at a time, unless it can do better.
+    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
+        blocks.iter().map(|block| self.put(block)).collect()
+    }
 }
 
 /// Knows which blocks link to a block.
@@ -314,6 +320,11 @@ const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(250)
 /// claims are a few hundred bytes, leaves up to a megabyte, so this spares
 /// reading every leaf another node writes to a shared volume.
 const FOUND_CLAIM_MAX: u64 = 64 * 1024;
+
+/// How many blocks a copy to a volume puts at a time, for a store that
+/// writes several at once: a few times as many as it does (8, for flatfs),
+/// so a slow one holds the rest up seldom, and some tens of MiB.
+const COPY_BATCH: usize = 32;
 
 /// A shared `SQLite` connection, so stores in the same file can share a
 /// transaction.
@@ -3467,7 +3478,13 @@ impl Catalog {
         let v = self.volumes.iter().position(|volume| volume.name == name)
             .ok_or_else(|| Error::Volume(format!("no volume called {name:?} is attached")))?;
         let mut report = CopyReport::default();
-        let mut copy = |key: Multihash| -> Result<Option<Block>> {
+        // Put a batch at a time, for a store that writes several at once
+        let mut batch: Vec<(Id, Block)> = Vec::new();
+        let mut copy = |key: Option<Multihash>| -> Result<Option<Block>> {
+            let Some(key) = key else {
+                report.copied = report.copied.saturating_add(self.copy_many(v, &std::mem::take(&mut batch))?);
+                return Ok(None);
+            };
             let Some(id) = self.db.lookup(key.as_ref())? else {
                 report.unreadable.push(key);
                 return Ok(None);
@@ -3476,15 +3493,19 @@ impl Catalog {
                 report.unreadable.push(key);
                 return Ok(None);
             };
-            if !self.placements(key.as_ref())?.iter().any(|&(held, _)| held == v) && self.copy_into(v, id, &block)? {
-                report.copied = report.copied.saturating_add(1);
+            if !self.placements(key.as_ref())?.iter().any(|&(held, _)| held == v) {
+                batch.push((id, block.clone()));
+                if batch.len() >= COPY_BATCH {
+                    report.copied = report.copied.saturating_add(self.copy_many(v, &std::mem::take(&mut batch))?);
+                }
             }
             Ok(Some(block))
         };
         if roots.is_empty() {
             for key in self.keys()? {
-                copy(key)?;
+                copy(Some(key))?;
             }
+            copy(None)?;
             let dissolved = self.claims.as_ref().map_or_else(|| Ok(Vec::new()), |claims| claims.dissolved())?;
             report.claims = self.copy_dissolved(v, &dissolved)?;
             return Ok(report);
@@ -3498,14 +3519,15 @@ impl Catalog {
             }
             let key = owned(cid.multihash())?;
             claims.extend(self.claims_about(key.as_ref())?);
-            if let Some(block) = copy(key)? {
+            if let Some(block) = copy(Some(key))? {
                 stack.extend(crate::links::links(cid.codec(), block.data()).unwrap_or_default());
             }
         }
         let (precipitated, dissolved) = self.claims_following(&mut seen, claims, true)?;
         for key in precipitated {
-            copy(key)?;
+            copy(Some(key))?;
         }
+        copy(None)?;
         report.claims = self.copy_dissolved(v, &dissolved)?;
         Ok(report)
     }
@@ -3588,6 +3610,35 @@ impl Catalog {
         }
         claims.sort_by_key(|(cid, _)| cid.to_bytes());
         Ok(claims)
+    }
+
+    /// Put blocks in the first of a volume's stores which takes each, all
+    /// those a store's to take at once. Returns how many were taken.
+    /// Should one fail, those taken are recorded, and its error returned.
+    fn copy_many(&self, v: usize, blocks: &[(Id, Block)]) -> Result<usize> {
+        let Some(volume) = self.volumes.get(v) else {
+            return Ok(0);
+        };
+        let (mut left, mut taken, mut failed) = (blocks.iter().collect::<Vec<_>>(), 0_usize, None);
+        for store in volume.stores() {
+            if left.is_empty() {
+                break;
+            }
+            let puts = store.put_many(&left.iter().map(|(_, block)| block).collect::<Vec<_>>());
+            let mut declined = Vec::new();
+            for (&pair, put) in left.iter().zip(puts) {
+                match put {
+                    Ok(Put::Stored) => {
+                        self.record(pair.0, &(v, store.name().to_owned()))?;
+                        taken = taken.saturating_add(1);
+                    },
+                    Ok(Put::Declined) => declined.push(pair),
+                    Err(e) => failed = failed.or(Some(e)),
+                }
+            }
+            left = declined;
+        }
+        failed.map_or(Ok(taken), Err)
     }
 
     /// Put a block in the first of a volume's stores which takes it.
@@ -5552,6 +5603,7 @@ impl<T: BlockStore + ?Sized> BlockStore for Rc<T> {
     fn put_from(&self, block: &Block, provenance: Provenance<'_>) -> Result<Put> {
         (**self).put_from(block, provenance)
     }
+    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> { (**self).put_many(blocks) }
 }
 
 /// What a UnixFS symlink's followed to, if it's one that is: the anchor a
