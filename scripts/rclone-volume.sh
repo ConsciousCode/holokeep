@@ -14,7 +14,9 @@
 # config, and leaves a folder `trial-<time>` there to delete after.
 # BULK_MB=<n> adds a file of n MB, then times its upload, till the other
 # mount has every block, and a read of it back through the other mount.
-# Uses ./target/release/hk, or $HK. The trial's folder is left in /tmp.
+# Uses ./target/release/hk, or $HK. The trial's folder is left in $TMPDIR,
+# else /tmp, which a bulk run needs three times its size of: a tmpfs may not
+# have it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +24,7 @@ hk=${HK:-$PWD/target/release/hk}
 [ -x "$hk" ] || { echo "build first: cargo build --release" >&2; exit 1; }
 command -v rclone >/dev/null || { echo "needs rclone on the PATH" >&2; exit 1; }
 timeout=${TIMEOUT:-60}
-work=$(mktemp -d /tmp/hk-rclone.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/hk-rclone.XXXXXX")
 export HK_PASSPHRASE=throwaway
 
 if [ $# -ge 1 ]; then
