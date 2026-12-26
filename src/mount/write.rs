@@ -1935,7 +1935,7 @@ impl Soup {
         if self.work.is_none() {
             return Err(Errno::EROFS);
         }
-        let _writing = self.writing();
+        // The write lock is the caller's, as for every unlink
         let catalog = self.catalog()?;
         let (tag_link, _) = crate::tags::whole_tag(&catalog, tag).map_err(store_errno)?.ok_or(Errno::EPERM)?;
         let Inode::Node(block, _) = self.tagged_named(&catalog, tag, name)? else {

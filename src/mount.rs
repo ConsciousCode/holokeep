@@ -4903,6 +4903,7 @@ mod tests {
     fn removing_a_file_under_a_tag_untags_it() {
         let scratch = Scratch::new("mount-untag");
         let (soup, anchor, repo) = writable(&scratch);
+        let soup = std::sync::Arc::new(soup);
         let path = format!("anchors/{anchor}/a");
         let block = crate::fs::find(&Catalog::open_repo(&repo).expect("catalog"), Path::new(&path)).expect("a").at.expect("there");
         let a = ino(&soup, &path).expect("a").ino.0;
@@ -4920,7 +4921,15 @@ mod tests {
         assert_eq!(read_only.unlink(read_only_dir, OsStr::new("a")), Err(Errno::EROFS));
         assert_eq!(soup.unlink(dir("music,unreviewed"), OsStr::new("a")), Err(Errno::EPERM), "a query");
 
-        soup.unlink(dir("unreviewed"), OsStr::new("a")).expect("untag");
+        // As the filesystem asks it, holding the write lock, which it
+        // mustn't take again: that waited on itself forever
+        let (done, untagged) = std::sync::mpsc::channel();
+        let (asking, unreviewed) = (std::sync::Arc::clone(&soup), dir("unreviewed"));
+        std::thread::spawn(move || {
+            let _writing = asking.writing();
+            done.send(asking.unlink(unreviewed, OsStr::new("a"))).expect("send");
+        });
+        untagged.recv_timeout(std::time::Duration::from_secs(10)).expect("not waiting on itself").expect("untag");
         assert_eq!(tagged(), ["music"], "only that tag");
         assert!(ino(&soup, &path).is_ok(), "still where it was");
         assert!(ino(&soup, "tags/unreviewed/a").is_err(), "gone from the tag");
