@@ -145,6 +145,11 @@ fn blob_of(name: &str) -> Option<Multihash> {
     (self::key(blob.as_ref()) == key).then_some(blob)
 }
 
+/// Whether an error says the filesystem can't make hard links.
+fn unlinkable(error: &io::Error) -> bool {
+    [rustix::io::Errno::PERM, rustix::io::Errno::NOTSUP, rustix::io::Errno::NOSYS, rustix::io::Errno::XDEV].iter().any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
+}
+
 /// A file's mtime in nanoseconds, or zero if it's too recent to trust.
 fn mtime(path: &Path) -> Result<i64> {
     let modified = fs::metadata(path)?.modified()?;
@@ -266,15 +271,25 @@ impl ShardStore {
         let shard = dest.parent().unwrap_or(&self.dir);
         fs::create_dir_all(shard)?;
         match file.persist_noclobber(&dest) {
-            Ok(_) => {
-                File::open(shard)?.sync_all()?;
-                self.stamp(&home(blob))?;
-            },
+            Ok(_) => self.persisted(shard, blob)?,
             // The temporary file is removed as it's dropped
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {},
+            // Not persisted without a hard link, which some filesystems
+            // haven't, as rclone's: a blob's bytes are what its name says,
+            // so one renamed over another of the same name changes nothing
+            Err(e) if unlinkable(&e.error) => {
+                e.file.persist(&dest).map_err(|e| e.error)?;
+                self.persisted(shard, blob)?;
+            },
             Err(e) => return Err(e.error.into()),
         }
         self.cache(blob, size)
+    }
+
+    /// A blob's there for good, in its shard, and the shard's stamped.
+    fn persisted(&self, shard: &Path, blob: Key<'_>) -> Result<()> {
+        File::open(shard)?.sync_all()?;
+        self.stamp(&home(blob))
     }
 
     /// Make a file the blob with this multihash, kept whole, by moving it
