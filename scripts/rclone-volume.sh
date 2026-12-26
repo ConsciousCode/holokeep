@@ -12,11 +12,13 @@
 # needs nothing but rclone (not the snap, which can't mount) and FUSE.
 # Given one, such as `gdrive-crypt:hk-trial`, it uses the user's own rclone
 # config, and leaves a folder `trial-<time>` there to delete after.
-# Uses ./target/release/hk. The trial's folder is left in /tmp, printed.
+# BULK_MB=<n> adds a file of n MB, then times its upload, till the other
+# mount has every block, and a read of it back through the other mount.
+# Uses ./target/release/hk, or $HK. The trial's folder is left in /tmp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-hk=$PWD/target/release/hk
+hk=${HK:-$PWD/target/release/hk}
 [ -x "$hk" ] || { echo "build first: cargo build --release" >&2; exit 1; }
 command -v rclone >/dev/null || { echo "needs rclone on the PATH" >&2; exit 1; }
 timeout=${TIMEOUT:-60}
@@ -99,6 +101,27 @@ as b volume copy drive >/dev/null
 wait $! || fail "a couldn't copy alongside b"
 wait_for "a and b don't see the same blocks after copying at once" same
 say "both copied at once, and each sees $(held a) blocks"
+
+if [ -n "${BULK_MB:-}" ]; then
+    now() { date +%s.%N; }
+    since() { awk -v from="$1" -v to="$(now)" 'BEGIN { printf "%.1f", to - from }'; }
+    rate() { awk -v n="$1" -v s="$2" 'BEGIN { printf "%.2f", n / s }'; }
+    head -c "${BULK_MB}M" /dev/urandom > "$work/bulk"
+    bulk=$(as a add -q "$work/bulk")
+    before=$(held a)
+    start=$(now)
+    as a volume copy drive >/dev/null
+    blocks=$(( $(held a) - before ))
+    say "a copied $BULK_MB MB, $blocks blocks, into its mount's cache in $(since "$start")s"
+    timeout=$((60 + BULK_MB * 6)) wait_for "b didn't see all of the bulk" same
+    up=$(since "$start")
+    say "b saw all of it after ${up}s: $(rate "$BULK_MB" "$up") MB/s, $(rate "$blocks" "$up") blocks/s"
+    as b keep add "$bulk" >/dev/null
+    start=$(now)
+    as b cat "$bulk" | cmp -s - "$work/bulk" || fail "b couldn't read the bulk back"
+    down=$(since "$start")
+    say "b read it back in ${down}s: $(rate "$BULK_MB" "$down") MB/s"
+fi
 
 find "$work/mnt-a/vol/.identity" -name '*.data' | grep -q . || fail "no dissolved claim filed in .identity"
 if grep -h 'ERROR' "$work"/rclone-*.log; then
