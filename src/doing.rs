@@ -113,6 +113,51 @@ pub fn tally(kind: &'static str, took: Duration, of: impl FnOnce() -> String) {
     }
 }
 
+/// A task's steps, timed: if it takes long enough to be logged, how long
+/// each took is said too, so what to look at next is plain.
+pub struct Steps {
+    what: &'static str,
+    began: Instant,
+    last: Instant,
+    took: Vec<(&'static str, Duration)>,
+}
+
+impl Steps {
+    #[must_use]
+    pub fn new(what: &'static str) -> Self {
+        let now = Instant::now();
+        Self { what, began: now, last: now, took: Vec::new() }
+    }
+
+    /// A step's done: what it was.
+    pub fn done(&mut self, step: &'static str) {
+        let now = Instant::now();
+        self.took.push((step, now.saturating_duration_since(self.last)));
+        self.last = now;
+    }
+
+    /// It said, if it took long enough: each step that took a tenth of the
+    /// whole or more, the slowest first.
+    fn said(&self) -> Option<String> {
+        let whole = self.last.saturating_duration_since(self.began);
+        if whole < SLOW {
+            return None;
+        }
+        let mut took: Vec<_> = self.took.iter().filter(|(_, took)| took.saturating_mul(10) >= whole).collect();
+        took.sort_by_key(|(_, took)| std::cmp::Reverse(*took));
+        let steps: Vec<String> = took.iter().map(|(step, took)| format!("{step} {} ms", took.as_millis())).collect();
+        Some(format!("{}'s steps took {} ms: {}", self.what, whole.as_millis(), steps.join(", ")))
+    }
+}
+
+impl Drop for Steps {
+    fn drop(&mut self) {
+        if let Some(said) = self.said() {
+            eprintln!("{said}");
+        }
+    }
+}
+
 /// What's been tallied, said as a line and cleared, if anything has.
 fn tallied() -> Option<String> {
     let tally = TALLY.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -610,6 +655,20 @@ mod tests {
             tally.said().as_deref(),
             Some("4 requests of the mount's took over 50 ms each, 420 ms in all: 3 lookup (220 ms), 1 opendir (200 ms), the slowest opendir of out, 200 ms"),
         );
+    }
+
+    /// A slow task's steps are said, those that mattered, the slowest first;
+    /// a quick one's aren't.
+    #[test]
+    fn a_slow_tasks_steps_are_said() {
+        let mut steps = Steps::new("trimming");
+        steps.done("quick");
+        assert_eq!(steps.said(), None);
+        let start = steps.began;
+        steps.took = vec![("measuring", Duration::from_millis(300)), ("a little", Duration::from_millis(50)), ("walking", Duration::from_millis(900))];
+        steps.last = start.checked_add(Duration::from_millis(1250)).expect("later");
+        assert_eq!(steps.said().as_deref(), Some("trimming's steps took 1250 ms: walking 900 ms, measuring 300 ms"));
+        steps.last = start;
     }
 
     #[test]

@@ -47,6 +47,9 @@ What's waited for shows in each process's log too (since 0.22.17), for what held
 it up is gone by the time anyone looks:
 
 - A task that took a second or more: `committing <anchor> took 11265 ms`.
+  Auditing and trimming, and looking for what's lost, also say how long each of their
+  steps took that was a tenth of the whole or more (since 0.22.23): `auditing and
+  trimming's steps took 1319 ms: the least used 800 ms, trimming 400 ms`.
 - Requests of the mount's that each took 50 ms or more, once a minute if there were
   any (since 0.22.20): thousands each a little slow, as a big folder's listing makes,
   are as long a wait as one very slow, but none would be logged alone. Looking up,

@@ -1835,13 +1835,17 @@ impl Node {
     pub fn trickle(&mut self, copies: usize) -> Result<Option<AuditId>> {
         // Files imported in place are the user's to change, and nothing may
         // read them to notice
+        let mut steps = crate::doing::Steps::new("auditing and trimming");
         let files = self.catalog.external_files(Some(durability::EXTERNAL))?;
         self.forget_changed(&files)?;
+        steps.done("forgetting changed files");
         self.look_at_members()?;
+        steps.done("looking at members");
         if self.connected().is_empty() {
             return Ok(None);
         }
         self.compare_some()?;
+        steps.done("comparing");
         let trim_due = !self.trimming() && Instant::now() >= self.trickle_trim.due;
         let auditing = self.auditing();
         if auditing && !trim_due {
@@ -1850,17 +1854,21 @@ impl Node {
         // What members newly took copies of first, up to half a batch
         let spare = if trim_due { self.sightings.spare(trim::BATCH / 2) } else { Vec::new() };
         let size = if trim_due { trim::BATCH.saturating_sub(spare.len()) } else { Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()) };
+        steps.done("choosing the spare");
         let mut walk = self.sightings.walk()?;
         let page = self.catalog.least_used(&mut walk, size)?;
         self.sightings.set_walk(walk)?;
+        steps.done("the least used");
         if trim_due {
             self.measure()?;
+            steps.done("measuring");
             let spare_bytes: HashSet<Vec<u8>> = spare.iter().map(Multihash::to_bytes).collect();
             let mut trimming = spare;
             trimming.extend(page.iter().filter(|key| !spare_bytes.contains(&key.to_bytes())).cloned());
             // Before it starts, since one with nothing to ask finishes at once
             self.trickle_trim.started = Some((self.next_trim, Instant::now()));
             self.trim(copies, &trimming, true)?;
+            steps.done("trimming");
         }
         if auditing {
             return Ok(None);
@@ -1868,15 +1876,20 @@ impl Node {
         let cursor = self.sightings.fresh_cursor()?;
         let (mut keys, latest) = self.catalog.fresh_since(cursor, durability::FRESH)?;
         self.sightings.set_fresh_cursor(latest)?;
+        steps.done("what's fresh");
         let (suspects, more_suspects) = self.sightings.suspects(durability::FRESH)?;
+        steps.done("suspects");
         let more = keys.len() >= durability::FRESH || more_suspects;
         keys.extend(suspects.iter().cloned());
         keys.extend(self.reported_lost_here()?);
+        steps.done("what's reported lost");
         keys.extend(page);
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
         let id = self.audit_of_keys(copies, keys)?;
+        steps.done("starting the audit");
         self.sightings.cleared(&suspects)?;
+        steps.done("clearing suspects");
         Ok(Some(id))
     }
 
@@ -1943,7 +1956,9 @@ impl Node {
         if let Some(scan) = &self.lost_scan {
             return Ok(format!("already scanning, with {} blocks asked about", scan.asked));
         }
+        let mut steps = crate::doing::Steps::new("looking for what's lost");
         let (members, away) = self.members_away()?;
+        steps.done("who's away");
         let said = if members.is_empty() {
             let blocks = self.catalog.lost_to_ask()?;
             let (reported, taken_back) = self.settle_lost(&blocks, &crate::health::Known::default())?;
@@ -1952,10 +1967,13 @@ impl Node {
             "what may be lost may be with the members, all away".to_owned()
         } else {
             let reported: Vec<Link> = self.catalog.lost_blocks()?.into_iter().map(|(cid, _)| cid).collect();
+            steps.done("what's reported lost");
             let said = format!("asking {} members about {} blocks reported lost and any more that may be, {} at a time", members.len().saturating_sub(away.len()), reported.len(), durability::ADVERT_BATCH);
             self.lost_scan = Some(LostScan { check: 0, batch: Vec::new(), rest: reported, after: Some(0), asked: 0, reported: 0, taken_back: 0 });
             self.next_lost_batch()?;
+            steps.done("the first batch");
             let gone = self.presence.gone()?;
+            steps.done("who's gone");
             let (gone, waited): (Vec<PeerId>, Vec<PeerId>) = away.iter().partition(|peer| gone.contains(peer));
             let named = |peers: &[PeerId]| format!("{} away: {}", peers.len(), peers.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "));
             let said = if gone.is_empty() { said } else { format!("{said}, not waiting for those gone for {}, {}", crate::config::duration_text(self.ttl()), named(&gone)) };
