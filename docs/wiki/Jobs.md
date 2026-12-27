@@ -96,6 +96,24 @@ the mount, set by `hk anchor set`, or arriving from another machine. While an an
 it reads is nothing yet, or a path in one isn't there, it waits. What goes wrong is
 said in the node's log once, until it's something else.
 
+### Its folder
+
+Beside each job's file, the mount shows `jobs/<name>/` (since 0.22.19), worked out
+from the file each time it's looked at, so what a job reads and makes is found by
+what it's for, mounted anywhere else or not:
+
+| | |
+|---|---|
+| `program` | The program, if it's an anchor or a block (not one named by its name alone, which is `jobs/<name>.wasm` beside it). |
+| `in/<name>` | Each input, and the folder `--each` runs it on each file of: the anchor, or what's at the path in it. `--every`'s time isn't shown. |
+| `out` | The anchor `--out` names. |
+
+What's in it is the anchors themselves, so a file saved in `jobs/tag-movies/out/` is
+saved in that anchor, and a folder made at the soup's top for `--out` can be taken
+away with `rmdir` (which takes away only the mount point) while it stays reachable
+here. The folder itself is read-only, and shown only where nothing real in `jobs/`
+has that name. It's the mount's alone: `hk fs` commands don't know it.
+
 ### Which machine runs it
 
 Every machine of the account sees the soup's `jobs/`, and each works out which of them

@@ -55,6 +55,7 @@ use crate::store::Catalog;
 use crate::store::overlay;
 
 use crate::rules;
+mod jobs;
 mod parents;
 mod seen;
 mod served;
@@ -140,6 +141,9 @@ enum Inode {
     /// A path in a view of a file: what its name with `@` and the view's
     /// after it names, and what's under that.
     View(crate::view::through::Source, crate::view::Inside, Vec<u8>, Via),
+    /// A standing job's folder, by the job's name, beside its file in
+    /// `jobs/` (see `jobs`).
+    Job(String, jobs::Part, Via),
 }
 
 /// What's under a name of `tags/`, by the names it's shown with.
@@ -192,7 +196,7 @@ impl Inodes {
     /// replaced there, which the kernel may yet ask after.
     fn is_current(&self, ino: u64) -> bool {
         match self.get(ino) {
-            Some(inode @ (Inode::Path(..) | Inode::Node(..) | Inode::Tag(_) | Inode::Loose(_) | Inode::Versions(..))) => self.by_key.get(&Self::key(&inode)) == Some(&ino),
+            Some(inode @ (Inode::Path(..) | Inode::Node(..) | Inode::Tag(_) | Inode::Loose(_) | Inode::Versions(..) | Inode::Job(..))) => self.by_key.get(&Self::key(&inode)) == Some(&ino),
             _ => true,
         }
     }
@@ -264,7 +268,7 @@ impl Inodes {
             Some(Inode::Loose(_)) => 3,
             Some(Inode::Node(_, via)) => via.map_or(2, |(dir, _)| dir),
             Some(Inode::Versions(_, _, via)) => via.map_or(3, |(dir, _)| dir),
-            Some(Inode::Parents(_, via) | Inode::Views(_, via)) => via.map_or(ROOT, |(dir, _)| dir),
+            Some(Inode::Parents(_, via) | Inode::Views(_, via) | Inode::Job(_, _, via)) => via.map_or(ROOT, |(dir, _)| dir),
             Some(Inode::View(source, inside, path, via)) => match path.iter().rposition(|&byte| byte == b'/') {
                 Some(end) => self.of(Inode::View(source, inside, path.get(..end).unwrap_or_default().to_vec(), via)),
                 None if path.is_empty() => via.map_or(ROOT, |(dir, _)| dir),
@@ -297,6 +301,7 @@ impl Inodes {
             Inode::Versions(anchor, rel, via) => [b"v".as_slice(), &anchor.to_bytes(), &Self::via_key(via), &[0], rel.as_os_str().as_bytes()].concat(),
             Inode::Parents(block, via) => [b"e".as_slice(), &block.to_bytes(), &Self::via_key(via)].concat(),
             Inode::Pointer(target) => [b"y".as_slice(), target].concat(),
+            Inode::Job(name, part, via) => [b"j".as_slice(), &[u8::from(*part == jobs::Part::In)], &Self::via_key(via), name.as_bytes()].concat(),
             Inode::Views(source, via) => [b"w".as_slice(), &source.key(), &Self::via_key(via)].concat(),
             Inode::View(source, inside, path, via) => [b"i".as_slice(), &source.within(inside.clone(), path.clone()).key(), &Self::via_key(via)].concat(),
             Inode::Served(anchor, service, rel, via) => {
@@ -316,7 +321,7 @@ impl Inodes {
 
     fn of(&mut self, inode: Inode) -> u64 {
         let key = match &inode {
-            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Parents(..) | Inode::Pointer(_) | Inode::Views(..) | Inode::View(..) => Self::key(&inode),
+            Inode::Tag(_) | Inode::Node(..) | Inode::Path(..) | Inode::Loose(_) | Inode::Served(..) | Inode::Versions(..) | Inode::Parents(..) | Inode::Pointer(_) | Inode::Views(..) | Inode::View(..) | Inode::Job(..) => Self::key(&inode),
             Inode::Root => return 1,
             Inode::Cids => return 2,
             Inode::Anchors => return 3,
@@ -1428,7 +1433,7 @@ impl Soup {
         };
         match here {
             Err(Errno::ENOENT) if name.as_bytes().ends_with(parents::PARENTS) => self.parents_named(parent, name).map_err(|_| Errno::ENOENT),
-            Err(Errno::ENOENT) => self.views_named(parent, name),
+            Err(Errno::ENOENT) => self.job_named(parent, name).or_else(|_| self.views_named(parent, name)),
             resolved => resolved,
         }
     }
@@ -1498,11 +1503,7 @@ impl Soup {
             },
             Inode::Loose(_) | Inode::Pointer(_) => return Err(Errno::ENOTDIR),
             Inode::Served(..) | Inode::Views(..) | Inode::View(..) => return Err(Errno::EIO),
-            Inode::Parents(block, _) => {
-                let parents = self.parents_of(&catalog, dir, &block)?;
-                let (_, target) = parents.iter().find(|(named, _)| named.as_slice() == name.as_bytes()).ok_or(Errno::ENOENT)?;
-                Inode::Pointer(target.clone())
-            },
+            Inode::Parents(block, _) => self.parent_entry(&catalog, dir, &block, name)?,
             Inode::Path(anchor, rel, via) => {
                 let (inode, kind) = self.path_named(&catalog, (anchor, rel, via), (dir, name))?;
                 known = kind;
@@ -1515,6 +1516,7 @@ impl Soup {
             },
             Inode::Tags => Self::tag_named(&catalog, name)?,
             Inode::Tag(tag) => self.tagged_named(&catalog, &tag, name)?,
+            Inode::Job(job, part, _) => self.job_entry(&catalog, dir, (&job, part), name)?,
             Inode::Node(dir, _) => {
                 let entries = export::list(&*catalog, &dir).map_err(|e| errno(&e))?;
                 self.note_sizes(&entries);
@@ -1604,8 +1606,9 @@ impl Soup {
             },
             Inode::Path(anchor, rel, via) => {
                 let entries = self.overlay_entries(&catalog, &anchor, &rel, &via)?;
-                with_kinds(entries)?
+                self.with_job_folders(&catalog, (ino, &anchor, &rel), with_kinds(entries)?)?
             },
+            Inode::Job(job, part, _) => with_kinds(self.job_entries(&catalog, ino, &job, part)?)?,
             // By number: what's counted back from now is only looked up
             Inode::Versions(anchor, rel, _) => {
                 let versions = crate::fs::numbered(&crate::fs::log(&catalog, &anchor, &rel).map_err(store_errno)?);
@@ -5096,6 +5099,70 @@ mod tests {
         let mut big = vec![3u8; 3_000_000];
         big[10] = b'x';
         assert_eq!(content(&repo, &anchor), expect_tree(&scratch, &[("a", b"first"), ("big", &big), ("dir/b", b"bee"), ("dir/deep/c", b"sea")]));
+    }
+
+    /// `jobs/<name>/` shows a standing job's program, inputs and output,
+    /// as the anchors and blocks they are, beside its file; only where
+    /// nothing real's named so, and read-only itself.
+    #[test]
+    fn a_standing_jobs_folder_shows_what_it_reads_and_makes() {
+        use crate::job::standing::{Given, Standing};
+        let scratch = Scratch::new("mount-jobs");
+        let (soup, anchor, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        // Directories made at the top are anchors: jobs/ a mount point too
+        let made = |name: &str| -> Link {
+            soup.mkdir(ROOT, OsStr::new(name)).expect("mkdir");
+            let link = soup.resolve_kept(ROOT, OsStr::new(name)).expect("link");
+            String::from_utf8(soup.link(link.ino.0).expect("readlink")).expect("utf-8").strip_prefix("/mnt/soup/anchors/").expect("an anchor").parse().expect("anchor")
+        };
+        made("jobs");
+        let (facts, out) = (made("facts"), made("made"));
+        let program = value(&repo, &anchor);
+        let program = export::list(&Catalog::open_repo(&repo).expect("catalog"), &program).expect("list").into_iter().find(|entry| entry.name == b"a").expect("a").cid;
+        let job = Standing {
+            program: Given::Cid(program),
+            args: Vec::new(),
+            inputs: [("facts", Given::Cid(facts)), ("page", Given::At { anchor: anchor.clone(), path: "dir/b".to_owned() }), ("time", Given::Every(3600))]
+                .into_iter().map(|(name, given)| (name.to_owned(), given)).collect(),
+            each: Some(("movie".to_owned(), Given::At { anchor, path: "dir".to_owned() })),
+            out: Some(out.clone()),
+        };
+        let (_, fh) = soup.create(ino(&soup, "jobs").expect("jobs").ino.0, OsStr::new("tag.job")).expect("create");
+        soup.write(fh, 0, &job.text().expect("text")).expect("write");
+        soup.release(fh);
+        soup.commit();
+
+        let sorted = |path: &str| {
+            let mut names = names(&soup, path);
+            names.sort();
+            names
+        };
+        assert_eq!(sorted("jobs"), ["tag", "tag.job"]);
+        assert_eq!(sorted("jobs/tag"), ["in", "out", "program"]);
+        assert_eq!(read(&soup, "jobs/tag/program"), b"first", "a block as itself");
+        assert_eq!(sorted("jobs/tag/in"), ["facts", "movie", "page"], "the time's no folder's");
+        assert_eq!(read(&soup, "jobs/tag/in/page"), b"bee", "a path in an anchor");
+        assert_eq!(sorted("jobs/tag/in/movie"), ["b", "deep"], "what it's run on each file of");
+        assert!(names(&soup, "jobs/tag/in/facts").is_empty(), "an anchor that's nothing yet");
+        assert_eq!(ino(&soup, "jobs/nothing").err(), Some(Errno::ENOENT));
+
+        // What's there is the anchor itself: written to as it
+        let (_, fh) = soup.create(ino(&soup, "jobs/tag/out").expect("out").ino.0, OsStr::new("seen")).expect("create");
+        soup.write(fh, 0, b"by hand").expect("write");
+        soup.release(fh);
+        soup.commit();
+        assert_eq!(content(&repo, &out), expect_tree(&scratch, &[("seen", b"by hand")]));
+        assert_eq!(read(&soup, "made/seen"), b"by hand");
+        // The folder itself isn't written to
+        let folder = ino(&soup, "jobs/tag").expect("folder").ino.0;
+        assert_eq!(soup.mkdir(folder, OsStr::new("more")).err(), Some(Errno::EROFS));
+        assert_eq!(ino(&soup, "jobs/tag").expect("folder").perm & 0o222, 0, "read-only");
+
+        // A real folder of the name is what's there
+        soup.mkdir(ino(&soup, "jobs").expect("jobs").ino.0, OsStr::new("tag")).expect("mkdir");
+        assert_eq!(sorted("jobs"), ["tag", "tag.job"]);
+        assert!(names(&soup, "jobs/tag").is_empty());
     }
 
     #[test]

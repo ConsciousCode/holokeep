@@ -62,6 +62,14 @@ impl Soup {
         Ok(self.attr_of(ino, &Kind::Directory(Meta::default())))
     }
 
+    /// What a name in the `name@^/` of this inode number is: a symlink to
+    /// where it says.
+    pub(super) fn parent_entry(&self, catalog: &Catalog, ino: u64, block: &Link, name: &OsStr) -> Result<Inode, Errno> {
+        let parents = self.parents_of(catalog, ino, block)?;
+        let (_, target) = parents.iter().find(|(named, _)| named.as_slice() == name.as_bytes()).ok_or(Errno::ENOENT)?;
+        Ok(Inode::Pointer(target.clone()))
+    }
+
     /// What's in the `name@^/` of this inode number, of this block: as
     /// worked out at most `PARENTS_LIFE` ago.
     pub(super) fn parents_of(&self, catalog: &Catalog, ino: u64, block: &Link) -> Result<Parents, Errno> {
