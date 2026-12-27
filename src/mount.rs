@@ -55,6 +55,7 @@ use crate::store::Catalog;
 use crate::store::overlay;
 
 use crate::rules;
+mod filtered;
 mod jobs;
 mod parents;
 mod seen;
@@ -233,12 +234,12 @@ impl Inodes {
             let (Inode::Path(_, _, via) | Inode::Node(_, via) | Inode::View(_, _, _, via)) = &*inode else {
                 continue;
             };
-            if via.as_ref() != Some(from) {
+            let Some(now) = filtered::moved(via, (from, to)) else {
                 continue;
-            }
+            };
             let mut moved = inode.clone();
             if let Inode::Path(_, _, via) | Inode::Node(_, via) | Inode::View(_, _, _, via) = &mut moved {
-                *via = Some(to.clone());
+                *via = Some(now);
             }
             self.by_key.remove(&Self::key(inode));
             self.by_key.insert(Self::key(&moved), u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1));
@@ -882,7 +883,7 @@ impl Soup {
             below = rel.join(&below);
             match via {
                 Some((up, point)) if !point.is_empty() => {
-                    below = Path::new(OsStr::from_bytes(&point)).join(&below);
+                    below = Path::new(OsStr::from_bytes(filtered::named(&point))).join(&below);
                     at = up;
                 },
                 // The root anchor, at the top
@@ -1433,7 +1434,7 @@ impl Soup {
         };
         match here {
             Err(Errno::ENOENT) if name.as_bytes().ends_with(parents::PARENTS) => self.parents_named(parent, name).map_err(|_| Errno::ENOENT),
-            Err(Errno::ENOENT) => self.job_named(parent, name).or_else(|_| self.views_named(parent, name)),
+            Err(Errno::ENOENT) => self.job_named(parent, name).or_else(|_| self.filtered_named(parent, name)).or_else(|_| self.views_named(parent, name)),
             resolved => resolved,
         }
     }
@@ -1529,7 +1530,8 @@ impl Soup {
             None => self.kind_kept(&catalog, &inode)?,
         };
         let (inode, kind) = if place {
-            self.placed_as(&catalog, (dir, name.as_bytes()), inode, kind, false)?
+            let (inode, kind) = self.placed_as(&catalog, (dir, name.as_bytes()), inode, kind, false)?;
+            (self.unless_tagged(&catalog, dir, name.as_bytes(), inode)?, kind)
         } else {
             let shown = match kind {
                 Kind::Symlink(target) => Kind::Symlink(self.shown(target)),
@@ -1606,7 +1608,7 @@ impl Soup {
             },
             Inode::Path(anchor, rel, via) => {
                 let entries = self.overlay_entries(&catalog, &anchor, &rel, &via)?;
-                self.with_job_folders(&catalog, (ino, &anchor, &rel), with_kinds(entries)?)?
+                self.without_tagged(&catalog, ino, self.with_job_folders(&catalog, (ino, &anchor, &rel), with_kinds(entries)?)?)?
             },
             Inode::Job(job, part, _) => with_kinds(self.job_entries(&catalog, ino, &job, part)?)?,
             // By number: what's counted back from now is only looked up
@@ -5207,6 +5209,76 @@ mod tests {
         soup.mkdir(ino(&soup, "jobs").expect("jobs").ino.0, OsStr::new("tag")).expect("mkdir");
         assert_eq!(sorted("jobs"), ["tag", "tag.job"]);
         assert!(names(&soup, "jobs/tag").is_empty());
+    }
+
+    /// `name@-tag/` is an anchor without what's tagged so, at any depth and
+    /// through mount points under it; written to as the anchor itself; and
+    /// only looked up, of an anchor's top.
+    #[test]
+    fn a_folder_without_a_tag_leaves_out_whats_tagged() {
+        let scratch = Scratch::new("mount-without");
+        let (soup, _, repo) = writable(&scratch);
+        let soup = soup.at_dir(PathBuf::from("/mnt/soup"));
+        let personal = soup.mkdir(ROOT, OsStr::new("personal")).expect("mkdir").ino.0;
+        let humon = soup.mkdir(ROOT, OsStr::new("humon")).expect("mkdir").ino.0;
+        let made = |dir: u64, name: &str, text: &[u8]| {
+            let (_, fh) = soup.create(dir, OsStr::new(name)).expect("create");
+            soup.write(fh, 0, text).expect("write");
+            soup.release(fh);
+        };
+        made(humon, "world.md", b"a world");
+        made(personal, "a.md", b"aye");
+        made(personal, "b.md", b"bee");
+        for dir in ["Formative", "keep"] {
+            let dir = soup.mkdir(personal, OsStr::new(dir)).expect("mkdir").ino.0;
+            made(dir, "x.md", b"ex");
+            made(dir, "old.md", b"old");
+        }
+        let link = soup.resolve_kept(ROOT, OsStr::new("humon")).expect("link");
+        let target = soup.link(link.ino.0).expect("readlink");
+        soup.symlink(personal, OsStr::new("humon"), Path::new(OsStr::from_bytes(target.strip_prefix(b"/mnt/soup").expect("in the soup")))).expect("mount point");
+        soup.commit();
+        // A folder, a file in another, and a mount point's anchor
+        let tag = |path: &str| soup.set_xattr(ino(&soup, path).expect("path").ino.0, OsStr::new(XATTR_TAGS), b"attic").expect("tagged");
+        for path in ["personal/Formative", "personal/keep/old.md", "personal/humon"] {
+            tag(path);
+        }
+        let sorted = |path: &str| {
+            let mut names = names(&soup, path);
+            names.sort();
+            names
+        };
+        assert_eq!(sorted("personal"), ["Formative", "a.md", "b.md", "humon", "keep"], "all, reached as itself");
+        assert_eq!(sorted("personal@-attic"), ["a.md", "b.md", "keep"]);
+        assert_eq!(sorted("personal@-attic/keep"), ["x.md"], "at any depth");
+        assert_eq!(ino(&soup, "personal@-attic/Formative").err(), Some(Errno::ENOENT), "not looked up either");
+        assert_eq!(ino(&soup, "personal@-attic/keep/old.md").err(), Some(Errno::ENOENT));
+        assert_eq!(sorted("personal@-other,-attic"), ["a.md", "b.md", "keep"], "several left out");
+        assert_eq!(sorted("personal@-other"), ["Formative", "a.md", "b.md", "humon", "keep"]);
+        assert!(!names(&soup, "").iter().any(|name| name.contains('@')), "never listed");
+        // Only an anchor's top
+        assert_eq!(ino(&soup, "personal/keep@-attic").err(), Some(Errno::ENOENT));
+        assert_eq!(ino(&soup, "nothing@-attic").err(), Some(Errno::ENOENT));
+
+        // The anchor itself, written to as it is, through the mount points
+        // under it too, which leave out the same
+        made(ino(&soup, "personal@-attic/keep").expect("keep").ino.0, "new.md", b"new");
+        soup.commit();
+        assert_eq!(read(&soup, "personal/keep/new.md"), b"new");
+        let games = soup.mkdir(ROOT, OsStr::new("games")).expect("mkdir").ino.0;
+        made(games, "played.txt", b"done");
+        made(games, "next.txt", b"soon");
+        let link = soup.resolve_kept(ROOT, OsStr::new("games")).expect("link");
+        let target = soup.link(link.ino.0).expect("readlink");
+        soup.symlink(personal, OsStr::new("games"), Path::new(OsStr::from_bytes(target.strip_prefix(b"/mnt/soup").expect("in the soup")))).expect("mount point");
+        soup.commit();
+        tag("games/played.txt");
+        assert_eq!(sorted("personal@-attic/games"), ["next.txt"], "through a mount point under it");
+        assert_eq!(sorted("personal/games"), ["next.txt", "played.txt"]);
+        made(ino(&soup, "personal@-attic/games").expect("games").ino.0, "more.txt", b"more");
+        soup.commit();
+        let games: Link = std::str::from_utf8(&target).expect("utf-8").strip_prefix("/mnt/soup/anchors/").expect("an anchor").parse().expect("anchor");
+        assert_eq!(content(&repo, &games), expect_tree(&scratch, &[("more.txt", b"more"), ("next.txt", b"soon"), ("played.txt", b"done")]));
     }
 
     #[test]

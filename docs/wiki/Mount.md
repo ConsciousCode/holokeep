@@ -95,6 +95,17 @@ name). Each tag is a directory of what has it.
 - **Saved searches** are symlinks: `ln -s ~/soup/tags/game,ngc ~/soup/Games/GameCube`
   puts that query in the soup, where it's kept, versioned and synced like any link.
 - `hk fs` takes the same paths: `hk fs stat ~/soup/tags/game,ngc/zelda.iso`.
+- **Without a tag** (since 0.22.21): `name@-tag/` is a folder that's an
+  anchor (as each made at the soup's top is) without what's tagged `tag`:
+  `~/soup/personal@-attic/` is `personal` without anything tagged `attic`, at any depth
+  and through mount points under it, so a program pointed there, as Obsidian at a
+  vault, sees only the rest. Several are left out with commas: `personal@-attic,-big`.
+  Tagging a folder leaves out all that's in it, so one tag hides a whole tree; a mount
+  point is left out if its anchor's tagged (`hk tag add --anchor`) or what it is now.
+  What's shown is the anchor itself, written to as it is: only looking up and listing
+  leave things out. It's only looked up where nothing has that name, never listed,
+  like `name@@`, and it's the mount's alone: `hk fs` doesn't know it. A mount point
+  whose own name has `@-` in it is taken as one, so don't name one so.
 - **Removing untags.** `rm` of a file under a tag (since 0.22.10) takes that tag off
   it, and nothing else: the file stays wherever it is, with its other tags. So
   `rm ~/soup/tags/unreviewed/*` marks everything a job tagged as reviewed. Under a query

@@ -242,6 +242,15 @@ Wiki: [Anchors and Names](wiki/Anchors%20and%20Names.md), [Mount](wiki/Mount.md)
 - **Forks are merged as they're read, never settled by a machine.** Every machine works
   the same merge out of the same claims, so two that notice a fork don't race to fix
   it.
+- **What's found by what it's for is worked out, not filed.** A standing job's
+  `jobs/<name>/` is made from its file, and `name@-tag/` from a tag, each time they're
+  looked at, so nothing has to be kept in step with them, and moving or unmounting
+  what they show loses nothing.
+- **A filtered folder is carried by how it's reached.** Everything under a mount point
+  already knows the name it was reached through, so `personal@-attic` puts what to
+  leave out in that name. Then it's the anchor itself, written to like any path of it,
+  and only looking up and listing need to know: no second kind of path for the rest of
+  the mount to handle.
 - **An anchor can be a server.** Then its path is only where to find it, as with 9P.
   [Solaris doors](https://en.wikipedia.org/wiki/Doors_(computing)) are a good picture
   of it: a process attaches a door to a path, whoever opens the path calls straight
