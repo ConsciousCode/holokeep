@@ -47,6 +47,12 @@ What's waited for shows in each process's log too (since 0.22.17), for what held
 it up is gone by the time anyone looks:
 
 - A task that took a second or more: `committing <anchor> took 11265 ms`.
+- Requests of the mount's that each took 50 ms or more, once a minute if there were
+  any (since 0.22.20): thousands each a little slow, as a big folder's listing makes,
+  are as long a wait as one very slow, but none would be logged alone. Looking up,
+  listing, opening and reading attributes are counted, by kind, with the slowest and
+  what it was of: `1004 requests of the mount's took over 50 ms each, 81240 ms in all:
+  1004 lookup (81240 ms), the slowest lookup of Alien.md in anchors/bafy…/, 310 ms`.
 - A wait for the database's write lock, once it's gone on 100 ms, while it's
   still waited on: by the thread waiting, with who holds the lock (from
   `/proc/locks`) and what that process says it's doing: `fuser-3 has waited 100 ms

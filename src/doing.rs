@@ -59,6 +59,66 @@ const SLOW: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a wait for a lock may be before it's logged, with on whom.
 const WAITED: Duration = Duration::from_millis(100);
 
+/// How long a request of the mount's may take before it's counted slow.
+///
+/// Thousands each a little slow, as a listing's are, are as long a
+/// wait as one very slow, and no one of them is logged alone; so they're
+/// tallied, and said once a minute (see `tallied`).
+pub const SLOW_REQUEST: Duration = Duration::from_millis(50);
+
+/// How often the tally of slow requests is said, if there were any.
+const TALLIED: Duration = Duration::from_mins(1);
+
+/// The slow requests since the tally was last said: of each kind, how many
+/// and how long in all, and the slowest, with what it was of.
+#[derive(Default)]
+struct Tally {
+    by_kind: BTreeMap<&'static str, (u64, Duration)>,
+    slowest: Option<(Duration, &'static str, String)>,
+}
+
+impl Tally {
+    /// Count a request, if it took long enough to be slow; what it was of
+    /// is worked out only if it's the slowest yet.
+    fn add(&mut self, kind: &'static str, took: Duration, of: impl FnOnce() -> String) {
+        if took < SLOW_REQUEST {
+            return;
+        }
+        let (count, total) = self.by_kind.entry(kind).or_default();
+        *count = count.saturating_add(1);
+        *total = total.saturating_add(took);
+        if self.slowest.as_ref().is_none_or(|(slowest, ..)| took > *slowest) {
+            self.slowest = Some((took, kind, of()));
+        }
+    }
+
+    /// It said as a line, if anything's been counted.
+    fn said(self) -> Option<String> {
+        if self.by_kind.is_empty() {
+            return None;
+        }
+        let (count, total) = self.by_kind.values().fold((0u64, Duration::ZERO), |(count, total), (n, took)| (count.saturating_add(*n), total.saturating_add(*took)));
+        let kinds: Vec<String> = self.by_kind.iter().map(|(kind, (n, took))| format!("{n} {kind} ({} ms)", took.as_millis())).collect();
+        let slowest = self.slowest.map(|(took, kind, of)| format!(", the slowest {kind} of {of}, {} ms", took.as_millis())).unwrap_or_default();
+        Some(format!("{count} requests of the mount's took over {} ms each, {} ms in all: {}{slowest}", SLOW_REQUEST.as_millis(), total.as_millis(), kinds.join(", ")))
+    }
+}
+
+static TALLY: Mutex<Option<Tally>> = Mutex::new(None);
+
+/// Count a request of the mount's, if it was slow (see `Tally::add`).
+pub fn tally(kind: &'static str, took: Duration, of: impl FnOnce() -> String) {
+    if took >= SLOW_REQUEST {
+        TALLY.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Tally::default).add(kind, took, of);
+    }
+}
+
+/// What's been tallied, said as a line and cleared, if anything has.
+fn tallied() -> Option<String> {
+    let tally = TALLY.lock().unwrap_or_else(PoisonError::into_inner).take();
+    tally?.said()
+}
+
 /// This thread, as a log line names it.
 fn this_thread() -> String {
     std::thread::current().name().unwrap_or("a thread").to_owned()
@@ -293,8 +353,15 @@ pub fn report(repo: &Path) {
     said().changed = true;
     let spawned = std::thread::Builder::new().name("doing".into()).spawn(move || {
         let temp = file.with_extension("new");
+        let mut last_tally = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            if last_tally.elapsed() >= TALLIED {
+                last_tally = Instant::now();
+                if let Some(line) = tallied() {
+                    eprintln!("{line}");
+                }
+            }
             let mut said = said();
             if !said.changed {
                 continue;
@@ -526,6 +593,23 @@ mod tests {
         // As long as it says now, from the first try of the next wait
         wait.store(0, std::sync::atomic::Ordering::Relaxed);
         assert!(!handler(0));
+    }
+
+    /// Slow requests are counted by kind, the slowest said with what it
+    /// was of, and quick ones aren't.
+    #[test]
+    fn slow_requests_are_tallied() {
+        let mut tally = Tally::default();
+        tally.add("lookup", Duration::from_millis(10), || "quick".to_owned());
+        assert_eq!(std::mem::take(&mut tally).said(), None, "nothing slow");
+        tally.add("lookup", Duration::from_millis(60), || "a".to_owned());
+        tally.add("lookup", Duration::from_millis(70), || "b".to_owned());
+        tally.add("opendir", Duration::from_millis(200), || "out".to_owned());
+        tally.add("lookup", Duration::from_millis(90), || "c".to_owned());
+        assert_eq!(
+            tally.said().as_deref(),
+            Some("4 requests of the mount's took over 50 ms each, 420 ms in all: 3 lookup (220 ms), 1 opendir (200 ms), the slowest opendir of out, 200 ms"),
+        );
     }
 
     #[test]

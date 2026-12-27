@@ -1705,8 +1705,46 @@ fn reply_xattr(reply: ReplyXattr, size: u32, value: &[u8]) {
     }
 }
 
+/// A request being answered, timed: a slow one's tallied, with what it
+/// was of (see `doing::tally`).
+struct Timed<'a> {
+    soup: &'a Soup,
+    kind: &'static str,
+    ino: u64,
+    name: Option<&'a OsStr>,
+    since: std::time::Instant,
+}
+
+impl Soup {
+    fn request_timed<'a>(&'a self, kind: &'static str, ino: u64, name: Option<&'a OsStr>) -> Timed<'a> {
+        Timed { soup: self, kind, ino, name, since: std::time::Instant::now() }
+    }
+
+    /// What an inode is, for people, as a log says it.
+    fn for_log(&self, ino: u64) -> String {
+        match self.inode(ino) {
+            Ok(Inode::Path(anchor, rel, _) | Inode::Versions(anchor, rel, _)) => format!("anchors/{anchor}/{}", rel.display()),
+            Ok(Inode::Node(cid, _)) => format!("cid/{cid}"),
+            Ok(Inode::Tag(tag)) => format!("tags/{tag}"),
+            Ok(Inode::Job(job, ..)) => format!("jobs/{job}"),
+            Ok(inode) => format!("{:?}", std::mem::discriminant(&inode)).replace("Discriminant", "inode "),
+            Err(_) => format!("inode {ino}"),
+        }
+    }
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        crate::doing::tally(self.kind, self.since.elapsed(), || match self.name {
+            Some(name) => format!("{} in {}", name.to_string_lossy(), self.soup.for_log(self.ino)),
+            None => self.soup.for_log(self.ino),
+        });
+    }
+}
+
 impl Filesystem for Soup {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        let _timed = self.request_timed("lookup", parent.0, Some(name));
         if let Some(ctx) = self.served_ctx_for(parent.0) {
             let name = name.to_owned();
             self.pool.run(move || match ctx.lookup(parent.0, &name) {
@@ -1722,6 +1760,7 @@ impl Filesystem for Soup {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        let _timed = self.request_timed("getattr", ino.0, None);
         if let Some(ctx) = self.served_ctx_for(ino.0) {
             self.pool.run(move || match ctx.attr(ino.0) {
                 Ok(attr) => reply.attr(&Duration::ZERO, &attr),
@@ -1736,6 +1775,7 @@ impl Filesystem for Soup {
     }
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
+        let _timed = self.request_timed("getxattr", ino.0, None);
         if self.served_ctx_for(ino.0).is_some() {
             return reply.error(Errno::ENODATA);
         }
@@ -1746,6 +1786,7 @@ impl Filesystem for Soup {
     }
 
     fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+        let _timed = self.request_timed("listxattr", ino.0, None);
         if self.served_ctx_for(ino.0).is_some() {
             return reply_xattr(reply, size, &[]);
         }
@@ -1776,6 +1817,7 @@ impl Filesystem for Soup {
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+        let _timed = self.request_timed("readlink", ino.0, None);
         if let Some(ctx) = self.served_ctx_for(ino.0) {
             self.pool.run(move || match ctx.readlink(ino.0) {
                 Ok(target) => reply.data(&target),
@@ -1804,6 +1846,7 @@ impl Filesystem for Soup {
     }
 
     fn open(&self, req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+        let _timed = self.request_timed("open", ino.0, None);
         // What's served is read as it is, never from the kernel's cache
         if let Some(ctx) = self.served_ctx_for(ino.0) {
             self.pool.run(move || match ctx.open(ino.0, flags.0) {
@@ -2093,6 +2136,7 @@ impl Filesystem for Soup {
     }
 
     fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        let _timed = self.request_timed("opendir", ino.0, None);
         if let Some(ctx) = self.served_ctx_for(ino.0) {
             let (listings, handle) = (Arc::clone(&self.listings), self.next_handle.fetch_add(1, Ordering::Relaxed));
             self.pool.run(move || match ctx.list(ino.0) {
