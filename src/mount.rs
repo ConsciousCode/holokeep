@@ -1729,7 +1729,16 @@ impl Soup {
             Ok(Inode::Node(cid, _)) => format!("cid/{cid}"),
             Ok(Inode::Tag(tag)) => format!("tags/{tag}"),
             Ok(Inode::Job(job, ..)) => format!("jobs/{job}"),
-            Ok(inode) => format!("{:?}", std::mem::discriminant(&inode)).replace("Discriminant", "inode "),
+            Ok(Inode::Root) => "the top".to_owned(),
+            Ok(Inode::Cids) => "cid/".to_owned(),
+            Ok(Inode::Anchors) => "anchors/".to_owned(),
+            Ok(Inode::Tags) => "tags/".to_owned(),
+            Ok(Inode::Machines) => "machines/".to_owned(),
+            Ok(Inode::Loose(name)) => format!("anchors/{}", String::from_utf8_lossy(&name)),
+            Ok(Inode::Served(anchor, _, rel, _)) => format!("anchors/{anchor}/{} (served)", rel.display()),
+            Ok(Inode::Parents(block, _)) => format!("{block}@^"),
+            Ok(Inode::Pointer(target)) => String::from_utf8_lossy(&target).into_owned(),
+            Ok(Inode::Views(..) | Inode::View(..)) => format!("a view (inode {ino})"),
             Err(_) => format!("inode {ino}"),
         }
     }
