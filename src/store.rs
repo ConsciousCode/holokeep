@@ -4198,7 +4198,7 @@ impl Catalog {
     /// A raw block's size as a UnixFS link to it says, if one does: a
     /// file's link to its chunk says it as its block size, a directory's to
     /// a file of one block as its `Tsize`, all there is under it.
-    fn linked_size(&self, key: Key<'_>) -> Result<Option<u64>> {
+    pub(crate) fn linked_size(&self, key: Key<'_>) -> Result<Option<u64>> {
         let Some(id) = self.db.lookup(key)? else {
             return Ok(None);
         };

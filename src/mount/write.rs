@@ -1804,8 +1804,11 @@ impl Soup {
     /// them after, so each still counts one link: to share writes, a file
     /// is made an anchor first, as a file anchor is linked as itself.
     pub fn hard_link(&self, ino: u64, new_parent: u64, new_name: &OsStr) -> Result<FileAttr, Errno> {
-        let Inode::Path(anchor, from, _) = self.inode(ino)? else {
-            return Err(Errno::EPERM);
+        let (anchor, from) = match self.inode(ino)? {
+            Inode::Path(anchor, from, _) => (anchor, from),
+            // A file of `cid/` or `tags/`, which is a block and no more
+            Inode::Node(block, _) => return self.link_block(&block, new_parent, new_name),
+            _ => return Err(Errno::EPERM),
         };
         // As it is now, set elsewhere or not
         self.catch_up(&anchor)?;
@@ -1831,6 +1834,30 @@ impl Soup {
         self.keep_committed(&catalog, &other, &to, true)?;
         catalog.clear_overlay_marks(&other, &to).map_err(store_errno)?;
         self.graft(&catalog, (&anchor, &from), (&other, &to), false)?;
+        self.stirred(&catalog, &other, &to)?;
+        drop(catalog);
+        self.committer.touched(&other);
+        self.resolve_kept(new_parent, new_name)
+    }
+
+    /// A file reached by its block, as under `cid/` or `tags/`, linked into
+    /// an anchor: named there by a mark, as what an anchor had is, so
+    /// nothing's copied.
+    fn link_block(&self, block: &Link, new_parent: u64, new_name: &OsStr) -> Result<FileAttr, Errno> {
+        let (other, to) = self.overlay_of(new_parent)?;
+        let to = to.join(new_name);
+        let catalog = self.catalog()?;
+        if self.at(&catalog, &other, &to)?.is_some() {
+            return Err(Errno::EEXIST);
+        }
+        if !matches!(export::stat(&*catalog, block).map_err(|e| errno(&e))?, Kind::File(..)) {
+            return Err(Errno::EPERM);
+        }
+        let tsize = catalog.linked_size(block.multihash()).map_err(store_errno)?.unwrap_or_default();
+        self.prepare(&catalog, &other)?;
+        self.keep_committed(&catalog, &other, &to, true)?;
+        catalog.clear_overlay_marks(&other, &to).map_err(store_errno)?;
+        catalog.set_overlay_mark(&other, &to, &Some((block.clone(), tsize))).map_err(store_errno)?;
         self.stirred(&catalog, &other, &to)?;
         drop(catalog);
         self.committer.touched(&other);

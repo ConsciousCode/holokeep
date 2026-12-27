@@ -165,6 +165,12 @@ and kept folders that are mounted nowhere. Every word must match, and at least
 one must match the thing itself rather than only a folder above it. What
 matches by a note is listed first.
 
+What's kept loose is found too, under `cid/<cid>`, by what's said of it, but not
+a kept older version of something, as an edit leaves: that would list every file
+once for each time it was saved. Something taken out of the soup and kept itself,
+all of whose names are gone, is no older version of anything, so it's found, by
+what it was called as well (since 0.22.18): `cid/bafk… (was personal/old.md)`.
+
 After those come text files that have every word in their first 64 KiB, marked
 `(in its text)`: the hundred that have them most, best first. In text a word must match
 whole, so `rhub` doesn't find `rhubarb`, though it does in a name. Each machine finds

@@ -5239,10 +5239,12 @@ fn find(repo: Option<PathBuf>, words: &[String]) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     for found in repo.find_words(words)? {
         let note = repo.attrs_of(found.is.multihash())?.remove(Attr::NOTE).unwrap_or_default();
+        // Taken out of the soup but kept: by its CID, and what it was called
+        let path = found.was.as_ref().map_or_else(|| found.path.display().to_string(), |was| format!("{} (was {})", found.path.display(), was.display()));
         match note.first().and_then(|(_, attr)| attr.value()) {
-            Some(note) => writeln!(out, "{}\t{}", found.path.display(), one_line(&note.to_string()))?,
-            None if found.in_text.is_some() => writeln!(out, "{}\t(in its text)", found.path.display())?,
-            None => writeln!(out, "{}", found.path.display())?,
+            Some(note) => writeln!(out, "{path}\t{}", one_line(&note.to_string()))?,
+            None if found.in_text.is_some() => writeln!(out, "{path}\t(in its text)")?,
+            None => writeln!(out, "{path}")?,
         }
     }
     Ok(out.flush()?)

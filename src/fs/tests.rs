@@ -571,10 +571,16 @@ fn words_are_found_in_names_notes_and_tags() {
     // kept, as `hk add` keeps what it adds
     let before = catalog.anchor_value(&vault).expect("value").expect("set");
     catalog.keep(&before).expect("keep");
+    let z = at(&catalog, "vault/School/z.txt");
     std::fs::remove_file(files.join("School/z.txt")).expect("remove");
     let value = add(&mut catalog, &files);
     catalog.set_anchor(&vault, &value).expect("set");
     assert!(found(&catalog, &["webtoon"]).is_empty());
+    // ...but what's taken out and kept itself is, by what it was called
+    let gone = |catalog: &Catalog| catalog.find_words(&["z.txt".to_owned()]).expect("found").into_iter().map(|found| (found.path.to_string_lossy().into_owned(), found.was)).collect::<Vec<_>>();
+    assert!(gone(&catalog).is_empty());
+    catalog.keep(&z).expect("keep");
+    assert_eq!(gone(&catalog), [(format!("cid/{z}"), Some(PathBuf::from("vault/School/z.txt")))]);
 }
 
 /// What's at a path through a view is read and written out without a

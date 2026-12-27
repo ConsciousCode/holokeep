@@ -413,7 +413,9 @@ the soup).
   the file is now: a mark naming its block if the anchor had it, or if it's a file in
   the work directory still just what it was committed as (its fingerprint unchanged,
   and not open to write); otherwise a copy, after any part still to be copied from the
-  anchor.
+  anchor. A file under `cid/` or `tags/`, which is a block and nothing more, is linked
+  by a mark naming that block too (since 0.22.18; before, `ln` from there failed with
+  `EPERM`, and only `cp` worked).
 - **Copies** with `cp` name blocks the same way. `cp` asks the kernel to copy a file
   (`copy_file_range`), and the mount answers a copy of all of a file the soup has, as
   above, to a new empty file, by marking the new path with its block: nothing is read

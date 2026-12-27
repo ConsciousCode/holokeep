@@ -3941,10 +3941,17 @@ mod tests {
 
         assert_eq!(soup.hard_link(dir, top, OsStr::new("dir2")).err(), Some(Errno::EPERM), "directories aren't linked");
         assert_eq!(soup.hard_link(at("a").expect("a").ino.0, top, OsStr::new("b")).err(), Some(Errno::EEXIST));
+        // A file under cid/ is a block, named again as one, copying nothing;
+        // not a directory there either
+        let root = value(&repo, &anchor);
+        soup.hard_link(ino(&soup, &format!("cid/{root}/a")).expect("by cid").ino.0, dir, OsStr::new("from-cid")).expect("link");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/dir/from-cid")), b"first");
+        assert!(!work.join("dir/from-cid").exists(), "linked by a mark alone");
+        assert_eq!(soup.hard_link(ino(&soup, &format!("cid/{root}/dir")).expect("by cid").ino.0, top, OsStr::new("dir3")).err(), Some(Errno::EPERM));
         soup.commit();
         assert_eq!(
             content(&repo, &anchor),
-            expect_tree(&scratch, &[("a", b"first"), ("b", b"bee"), ("big", &changed), ("dir/b", b"bee"), ("dir/big", &changed), ("dir/deep/c", b"sea"), ("dir/new", b"New"), ("new", b"new")]),
+            expect_tree(&scratch, &[("a", b"first"), ("b", b"bee"), ("big", &changed), ("dir/b", b"bee"), ("dir/big", &changed), ("dir/deep/c", b"sea"), ("dir/from-cid", b"first"), ("dir/new", b"New"), ("new", b"new")]),
         );
     }
 

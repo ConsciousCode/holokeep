@@ -28,6 +28,9 @@ pub struct Found {
     /// Where it came among those that have the words only in their text,
     /// the best 0.
     pub in_text: Option<usize>,
+    /// What it was called, for what's been taken out of the soup but kept,
+    /// found by that name.
+    pub was: Option<PathBuf>,
 }
 
 /// How many files are found by their text alone: those that have the words
@@ -143,7 +146,7 @@ impl Search<'_> {
                         Some(anchor) => Some(anchor),
                         None => self.cid(&prefix, target)?,
                     };
-                    self.found.extend(is.map(|is| Found { path: PathBuf::from(OsStr::from_bytes(&at)), is, noted, in_text }));
+                    self.found.extend(is.map(|is| Found { path: PathBuf::from(OsStr::from_bytes(&at)), is, noted, in_text, was: None }));
                 }
                 self.seen.insert(target);
                 match to {
@@ -168,7 +171,7 @@ impl Search<'_> {
     }
 
     /// Look at something mounted nowhere, and under it.
-    fn loose(&mut self, is: &Link, value: &Link, path: String) -> Result<()> {
+    fn loose(&mut self, is: &Link, value: &Link, path: String, was: Option<PathBuf>) -> Result<()> {
         let (Some(id), Some(top)) = (self.catalog.db.lookup(is.multihash())?, self.catalog.db.lookup(value.multihash())?) else {
             return Ok(());
         };
@@ -176,9 +179,10 @@ impl Search<'_> {
             return Ok(());
         }
         let path = path.into_bytes();
-        // Its CID isn't a name anyone gave it
-        if let Some((noted, in_text)) = self.matches(b"", b"", &[id, top]) {
-            self.found.push(Found { path: PathBuf::from(OsStr::from_bytes(&path)), is: is.clone(), noted, in_text });
+        // Its CID isn't a name anyone gave it, but what it was called is
+        let (at, name) = was.as_deref().map_or((&b""[..], &b""[..]), |was| (was.as_os_str().as_bytes(), was.file_name().map_or(&b""[..], OsStr::as_bytes)));
+        if let Some((noted, in_text)) = self.matches(at, name, &[id, top]) {
+            self.found.push(Found { path: PathBuf::from(OsStr::from_bytes(&path)), is: is.clone(), noted, in_text, was });
         }
         self.under(top, path, if is == value { Vec::new() } else { vec![id] })
     }
@@ -230,7 +234,7 @@ impl Catalog {
         search.found.sort_by(|a, b| a.path.cmp(&b.path));
         let mounted = search.found.len();
         for (anchor, value) in claims.anchors()? {
-            search.loose(&anchor, &value, format!("anchors/{anchor}"))?;
+            search.loose(&anchor, &value, format!("anchors/{anchor}"), None)?;
         }
         let mut tops = Vec::new();
         for top in claims.keeps()?.into_iter().filter(|top| !crate::claim::is_anchor(top)) {
@@ -238,10 +242,16 @@ impl Catalog {
                 tops.push(top);
             }
         }
-        // What's kept that's had a name is an older version of what has it
+        // What's kept that's had a name is an older version of what has it,
+        // unless every name it had is gone: then it was taken out of the
+        // soup, and kept, so it's found by what it was called
         let named = self.names_of(tops.iter().map(|top| top.multihash()))?;
-        for (top, _) in tops.iter().zip(named).filter(|(_, names)| names::may_be_now(names)) {
-            search.loose(top, top, format!("cid/{top}"))?;
+        for (top, names) in tops.iter().zip(named) {
+            if names::may_be_now(&names) {
+                search.loose(top, top, format!("cid/{top}"), None)?;
+            } else if names.values().all(|standing| *standing == names::Standing::Gone) {
+                search.loose(top, top, format!("cid/{top}"), names.into_keys().next())?;
+            }
         }
         if let Some(loose) = search.found.get_mut(mounted..) {
             loose.sort_by(|a, b| a.path.cmp(&b.path));
