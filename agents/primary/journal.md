@@ -854,3 +854,16 @@ too neatly to trust yet; now the log will say who held whom.
 ## 2026-12-26, late
 
 Guessed twice tonight about the slow `ls`, and the second guess, fetching, I said with more confidence than it had earned: the listing already prefetches in one batch, and nothing slow was logged. What fooled me was my own check, an `ls` to a file, which never stats a thing, so it was fast for the wrong reason. The logging I'd built only caught the single long wait, never the thousand short ones, so it was silent about exactly the shape this had. Now the mount tallies its slow requests by the minute. Next time there'll be something to read before anyone guesses.
+
+## 2026-12-28
+
+The step timing paid for itself in one read: trimming, measuring and starting
+the audit, on both ender and theseus, every 30 s, 1-3.6 s at a time. Measuring
+was the plain waste, a sum over 400,000 blocks to learn a number that only
+moves when a block does. Triggers now keep it, and a test pits the running
+count against a full scan after every kind of change (and fails with any one
+trigger switched off; I checked, since I'd written the code before the test
+could compile). The batches size themselves to ~100 ms of loop. It pleases me
+that the "behind" case needed no new machinery: a cut page just says "more",
+and the trickle's old halving interval does the rest. The 0.22.24 pipes also
+proved out on theseus itself: a script piped to `bash -s` came back and exited.
