@@ -714,7 +714,11 @@ A block sent to a member, fetched or pushed as a copy, takes the
 structure linking to it along: the folder it's in, the claims about it,
 and the claims about those, such as their signatures. What's served to
 each member is gathered for 250 ms, then noticed to it once, so a
-folder read one file at a time is noticed once, not once per file. Each
+folder read one file at a time is noticed once, not once per file.
+What links to them is looked up for as many blocks at once as fit in
+about 100 ms, at most 256, and the rest straight after, once what
+members ask meanwhile has been answered (since 0.23.1), as the
+trickle's batches are sized (see [[Replication and Retention]]). Each
 block in these notices is sent with only the blocks it was reached
 from, the ones the member just took, as what it links to; the blocks
 aren't read. A signature can sign every claim one import made, hundreds

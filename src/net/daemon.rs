@@ -1012,10 +1012,15 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
             },
             () = tokio::time::sleep_until(lost_scan), if scanning && place.is_main() => {
                 let _doing = crate::doing::now("looking for what's lost");
+                let mut steps = crate::doing::Steps::new("looking for what's lost, with what's missed");
                 walk_missed_holders(&node)?;
+                steps.done("walking what keeps and anchors hold");
                 eprint!("{}", forget_gone_kept(&mut node)?);
+                steps.done("forgetting kept files gone");
                 unless_busy(node.scan_lost().map(drop), "looking for what's lost")?;
+                steps.done("starting the scan");
                 unless_busy(node.ask_what_links().map(drop), "asking what links to what's here")?;
+                steps.done("asking what links to what's here");
                 lost_scan = later(LOST_SCAN);
             },
             Some(path) = changes.recv() => notice_change(&mut node, &mut remounts, path, &mut changed_again)?,

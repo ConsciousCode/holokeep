@@ -3402,3 +3402,23 @@ async fn a_slow_trims_next_takes_fewer_blocks() {
     // Half the spare, half the least used, which may be the same blocks
     assert!((1..=16).contains(&reports[0].considered), "{reports:?}");
 }
+
+/// What members took is looked at for what links to it as many blocks at
+/// a time as fit in the time it may hold the loop, the rest straight after.
+#[tokio::test]
+async fn whats_noticed_is_looked_at_a_paced_few_at_a_time() {
+    let (mut a, mut b, blocks) = Box::pin(holding()).await;
+    one_user(&mut [&mut a, &mut b]);
+    let id = b.fetch_blocks(vec![link(&blocks[2])]).expect("fetch");
+    assert_eq!(fetched(&mut a, &mut b, id).await, (1, vec![]));
+    let pending = a.to_notice.keys.values_mut().next().expect("pending");
+    pending.extend((0..39u8).map(|i| raw(&[i, 0xd2]).cid().multihash().to_bytes()));
+    a.paces.notice.took(10, Duration::from_secs(10));
+    let left = |a: &Node| a.to_notice.keys.values().map(BTreeSet::len).sum::<usize>();
+    a.notice_pending().expect("notice");
+    assert_eq!(left(&a), 24, "16 looked at");
+    assert!(a.to_notice.at.is_some(), "the rest straight after");
+    a.notice_pending().expect("notice");
+    a.notice_pending().expect("notice");
+    assert_eq!((left(&a), a.to_notice.at), (0, None));
+}

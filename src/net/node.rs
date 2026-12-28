@@ -426,11 +426,13 @@ impl Default for TrickleTrim {
 struct Paces {
     trim: Pace,
     audit: Pace,
+    /// Of blocks members took, whose structure here is noticed to them.
+    notice: Pace,
 }
 
 impl Default for Paces {
     fn default() -> Self {
-        Self { trim: Pace::new(trim::BATCH), audit: Pace::new(durability::FRESH) }
+        Self { trim: Pace::new(trim::BATCH), audit: Pace::new(durability::FRESH), notice: Pace::new(structure::BATCH) }
     }
 }
 
@@ -1680,26 +1682,46 @@ impl Node {
 
     /// Notice each member of the structure linking to what it's been
     /// served or has kept since this was last done (see `to_notice`). One
-    /// that's gone meanwhile is noticed when it's back.
+    /// that's gone meanwhile is noticed when it's back. As many blocks are
+    /// looked at as fit in the time it may hold the loop (`pace`), and the
+    /// rest straight after, once what members ask has been answered.
     fn notice_pending(&mut self) -> Result<()> {
         self.to_notice.at = None;
         let connected = self.connected();
         let ready: Vec<(PeerId, u32)> = self.to_notice.keys.keys().filter(|(peer, _)| connected.contains(peer)).copied().collect();
+        let (began, mut left) = (Instant::now(), self.paces.notice.size());
+        let mut looked = 0_usize;
         for (peer, uid) in ready {
+            if left == 0 {
+                break;
+            }
             let local = self.local(uid)?;
-            let Some(keys) = self.to_notice.keys.get(&(peer, uid)) else {
+            let Some(pending) = self.to_notice.keys.get(&(peer, uid)) else {
                 continue;
             };
+            let keys: BTreeSet<Vec<u8>> = pending.iter().take(left).cloned().collect();
             // Taken only once they're read: the database may be busy
             let notices = self.catalog.viewing(local.uid, |catalog| {
                 let linking = structure::backrefs_via(catalog, keys.iter().map(Vec::as_slice))?;
                 structure::notices_via(catalog, &linking)
             })??;
-            let keys = Rc::new(self.to_notice.keys.remove(&(peer, uid)).unwrap_or_default());
+            if let Some(pending) = self.to_notice.keys.get_mut(&(peer, uid)) {
+                pending.retain(|key| !keys.contains(key));
+                if pending.is_empty() {
+                    self.to_notice.keys.remove(&(peer, uid));
+                }
+            }
+            left = left.saturating_sub(keys.len());
+            looked = looked.saturating_add(keys.len());
+            let keys = Rc::new(keys);
             for notice in notices {
                 let request = self.swarm.behaviour_mut().notices.send_request(&peer, notice.for_user(local.user_bytes().as_deref()));
                 self.notices.insert(request, (peer, local.uid, Settles::Took(Rc::clone(&keys))));
             }
+        }
+        self.paces.notice.took(looked, began.elapsed());
+        if self.to_notice.keys.keys().any(|(peer, _)| connected.contains(peer)) {
+            self.to_notice.at = Some(tokio::time::Instant::now());
         }
         Ok(())
     }
