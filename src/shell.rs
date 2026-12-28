@@ -11,9 +11,11 @@
 //! - `clone`: opening it starts a session, and the file opened is then
 //!   that session's `ctl`;
 //! - `<n>/ctl`: reading it gives the session's number. Lines written to
-//!   it, of a shell, say `term <TERM>`, `size <rows> <cols>`, `start` or
-//!   `start <command>` (a login shell, or the shell running the command);
-//!   of a tunnel, `connect <port>`, and `eof`, which ends what's sent but
+//!   it, of a shell, say `term <TERM>`, `size <rows> <cols>`, `pipes`
+//!   (pipes in place of a terminal, for input from none), `start` or
+//!   `start <command>` (a login shell, or the shell running the command,
+//!   which is the rest of what's written, over as many lines as it takes),
+//!   and `eof`, which ends what's sent to it; of a tunnel, `connect <port>`, and `eof`, which ends what's sent but
 //!   not what's heard; and of either, `hangup`;
 //! - `<n>/data`: what the far end says, read, and what's written is sent
 //!   to it. A read waits up to `HOLD` for something to say, then answers
@@ -211,12 +213,11 @@ impl Shells {
             eprintln!("shell for {}: {e}", login.name);
             e.raw_os_error().unwrap_or(crate::ninep::client::libc_errno::EIO)
         })?;
-        let reader = started.pty.try_clone().map_err(|_| crate::ninep::client::libc_errno::EIO)?;
         state.pid = rustix::process::Pid::from_raw(i32::try_from(started.child.id()).unwrap_or(0));
-        state.io = Some(started.pty);
+        state.io = Some(started.io);
         state.status = None;
         drop(state);
-        pump(Arc::clone(session), reader);
+        pump(Arc::clone(session), started.out);
         wait(Arc::clone(session), started.child);
         Ok(())
     }
@@ -593,8 +594,17 @@ impl Conn {
             },
             (Node::Ctl(n), true) => {
                 let session = self.session(n)?;
-                for line in String::from_utf8_lossy(data).lines() {
+                let text = String::from_utf8_lossy(data);
+                let mut left = text.as_ref();
+                while !left.is_empty() {
+                    // A shell's command is all that's left, of however many lines
+                    let (line, rest) = match left.split_once('\n') {
+                        _ if self.shells.kind == Kind::Shell && left.starts_with("start ") => (left.trim_end(), ""),
+                        Some((line, rest)) => (line, rest),
+                        None => (left, ""),
+                    };
                     self.ctl(&session, line.trim())?;
+                    left = rest;
                 }
                 Ok(Rmsg::Write { count })
             },
@@ -637,7 +647,23 @@ impl Conn {
                 drop(state);
                 resized.transpose().map(drop).map_err(|_| EINVAL)
             },
+            "pipes" => {
+                lock(&session.state).asked.pipes = true;
+                Ok(())
+            },
             "start" => self.shells.start(session, (!rest.is_empty()).then(|| rest.to_owned())),
+            "eof" => {
+                let mut state = lock(&session.state);
+                if state.asked.pipes {
+                    // Its input's pipe closed, the shell reads its end
+                    state.io = None;
+                    return Ok(());
+                }
+                let io = state.io.as_ref().map(File::try_clone).ok_or(EINVAL)?.map_err(|_| EINVAL)?;
+                drop(state);
+                // ^D, an end of input to a terminal as it's set
+                (&io).write_all(&[4]).map_err(|e| e.raw_os_error().unwrap_or(EINVAL))
+            },
             _ => Err(EINVAL),
         }
     }

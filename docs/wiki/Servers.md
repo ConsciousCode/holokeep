@@ -332,7 +332,7 @@ Sessions are in the style of the clone files in Plan 9's `/net`:
 | File       | What it does                                                                     |
 | ---------- | -------------------------------------------------------------------------------- |
 | `clone`    | Opening it starts a session, and the opened file is then that session's `ctl`.   |
-| `<n>/ctl`  | Reading it gives the session's number. Written lines: `term <TERM>`, `size <rows> <cols>`, `start` or `start <command>`, `hangup`. |
+| `<n>/ctl`  | Reading it gives the session's number. Written lines: `term <TERM>`, `size <rows> <cols>`, `pipes`, `start` or `start <command>`, `eof`, `hangup`. A command is everything written after `start `, over as many lines as it takes. |
 | `<n>/data` | Reading it gives what the shell writes; writing to it types at the shell.        |
 | `<n>/status` | `not started`, `running`, `exited <code>` or `killed <signal>`.                |
 
@@ -351,13 +351,22 @@ as its controlling terminal, so job control and `^C` work. With no `term` said, 
 terminal neither echoes nor turns newlines into `\r\n`, so a command's output comes back
 as it was written.
 
+With `pipes` said before `start`, the shell gets pipes instead of a terminal: one for its
+input, and one for its output, which its errors share. Nothing it's given is taken as
+typing, so lines may be any length and programs such as `bash -s` or `python3 -` don't
+take themselves to be interactive. `eof` closes its input. Without pipes, `eof` sends
+`^D`, which a terminal takes as the end of input only at the start of a line.
+
 ### `hk shell`
 
 `hk shell` reaches the anchor as the mount does: directly if this node serves it, or
 otherwise through this node's `serve.sock`. With no command, and a terminal on both stdin
 and stdout, it asks for a terminal of the local one's type and size, puts the local one
 in raw mode while the shell runs, and passes size changes on (looked at every 250 ms).
-Given a command, it asks for no terminal, as ssh does. When its stdin ends it sends `^D`.
+Given a command, it asks for no terminal, as ssh does. When its stdin isn't a terminal, as
+when a script is piped in, it asks for `pipes`, and when its stdin ends it sends `eof`.
+A machine on a build older than 0.22.24 refuses both, so then it falls back to a terminal
+that doesn't echo, and sends `^D`.
 It exits as the shell did: its exit code, or 128 plus the signal that killed it. With a
 terminal, it takes ssh's escapes, typed at the start of a line: `~.` leaves at once,
 ending its connection to the node, for when a dropped connection has left the shell

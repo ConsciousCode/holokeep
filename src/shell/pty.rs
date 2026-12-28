@@ -1,4 +1,5 @@
-//! Starting a shell on a pseudo-terminal, as one of the host's users.
+//! Starting a shell on a pseudo-terminal, as one of the host's users, or
+//! on pipes, when what it's given comes from no terminal.
 //!
 //! The shell leads a session of its own, with the terminal as its
 //! controlling one, so job control and `^C` work as in any login. A node
@@ -23,11 +24,13 @@ use crate::runas::Login;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// A shell started: the terminal's other end, to talk to it through, and
-/// the shell.
+/// A shell started: what's written to it (the terminal's other end, or
+/// its input's pipe), what it says (the same terminal, or its output's
+/// pipe, which its errors share), and the shell.
 #[derive(Debug)]
 pub struct Started {
-    pub pty: File,
+    pub io: File,
+    pub out: File,
     pub child: Child,
 }
 
@@ -41,6 +44,9 @@ pub struct Asked {
     pub size: (u16, u16),
     /// A command for the shell to run, `-c`, in place of a login shell.
     pub command: Option<String>,
+    /// Pipes in place of a terminal, for input from no terminal: what's
+    /// written is taken as it is, lines of any length, till it's ended.
+    pub pipes: bool,
 }
 
 /// Where the user's runtime directories are, each by uid, as systemd makes
@@ -65,9 +71,29 @@ pub const fn winsize((rows, cols): (u16, u16)) -> Winsize {
     Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
 }
 
-/// Start `login`'s shell on a new terminal, becoming them first if
-/// `become_them` (which takes root).
+/// Start `login`'s shell on a new terminal, or pipes if asked, becoming
+/// them first if `become_them` (which takes root).
 pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Started> {
+    let mut command = Command::new(&login.shell);
+    let (io, out) = if asked.pipes {
+        let (out, said) = io::pipe()?;
+        command.stdin(Stdio::piped()).stdout(said.try_clone()?).stderr(said);
+        (None, File::from(OwnedFd::from(out)))
+    } else {
+        let (pty, tty) = terminal(asked)?;
+        command.stdin(Stdio::from(tty.try_clone()?)).stdout(Stdio::from(tty.try_clone()?)).stderr(Stdio::from(tty));
+        (Some(pty.try_clone()?), pty)
+    };
+    let mut child = shell(command, login, become_them, asked)?;
+    let io = match io {
+        Some(pty) => pty,
+        None => File::from(OwnedFd::from(child.stdin.take().ok_or_else(|| io::Error::other("no pipe to the shell's input"))?)),
+    };
+    Ok(Started { io, out, child })
+}
+
+/// A new terminal, as asked: its other end, and the terminal itself.
+fn terminal(asked: &Asked) -> io::Result<(File, OwnedFd)> {
     let pty = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     rustix::pty::grantpt(&pty)?;
     rustix::pty::unlockpt(&pty)?;
@@ -82,7 +108,12 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
         modes.output_modes.remove(OutputModes::OPOST);
         rustix::termios::tcsetattr(&tty, OptionalActions::Now, &modes)?;
     }
-    let mut command = Command::new(&login.shell);
+    Ok((File::from(pty), tty))
+}
+
+/// Start `login`'s shell as `command`, its input and output already said.
+fn shell(mut command: Command, login: &Login, become_them: bool, asked: &Asked) -> io::Result<Child> {
+    let terminal = !asked.pipes;
     match &asked.command {
         Some(line) => command.arg("-c").arg(line),
         // A leading `-` makes it a login shell
@@ -95,10 +126,7 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
         .env("USER", &login.name)
         .env("LOGNAME", &login.name)
         .env("SHELL", &login.shell)
-        .env("PATH", if login.uid == 0 { ROOT_PATH } else { PATH })
-        .stdin(Stdio::from(tty.try_clone()?))
-        .stdout(Stdio::from(tty.try_clone()?))
-        .stderr(Stdio::from(tty));
+        .env("PATH", if login.uid == 0 { ROOT_PATH } else { PATH });
     if let Some(term) = &asked.term {
         command.env("TERM", term);
     }
@@ -113,8 +141,10 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
     unsafe {
         command.pre_exec(move || {
             rustix::process::setsid()?;
-            // SAFETY: stdin is the terminal, put there before this runs
-            rustix::process::ioctl_tiocsctty(BorrowedFd::borrow_raw(0))?;
+            if terminal {
+                // SAFETY: stdin is the terminal, put there before this runs
+                rustix::process::ioctl_tiocsctty(BorrowedFd::borrow_raw(0))?;
+            }
             if become_them {
                 rustix::thread::set_thread_groups(&groups)?;
                 rustix::thread::set_thread_res_gid(gid, gid, gid)?;
@@ -127,8 +157,7 @@ pub fn start(login: &Login, become_them: bool, asked: &Asked) -> io::Result<Star
             Ok(())
         });
     }
-    let child = command.spawn()?;
-    Ok(Started { pty: File::from(pty), child })
+    command.spawn()
 }
 
 /// Set a terminal's window.

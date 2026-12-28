@@ -286,3 +286,34 @@ fn hk_tunnel_carries_connections_both_ways() {
     a.read_to_end(&mut rest).expect("read");
     assert!(rest.is_empty(), "{rest:?}");
 }
+
+/// A command may run over lines: the rest of what's written after
+/// `start` is the command, newlines and all.
+#[test]
+fn a_command_of_many_lines_is_one_command() {
+    let client = connected(HOLD);
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let (n, ctl) = session(&client, root);
+    let data = open(&client, root, &[n.as_bytes(), b"data"], 2);
+    client.write(ctl, 0, b"start echo a\nfor x in b c; do\n  echo $x\ndone\n").expect("start");
+    assert_eq!(said(&client, data), b"a\nb\nc\n");
+}
+
+/// Asked for `pipes`, a shell's input and output are pipes, not a
+/// terminal: nothing's taken as a terminal's, however long its lines,
+/// and `eof` ends its input.
+#[test]
+fn a_piped_shell_has_no_terminal_and_eof_ends_its_input() {
+    let client = connected(HOLD);
+    let (root, _) = client.attach(b"someone", b"", me()).expect("attach");
+    let (n, ctl) = session(&client, root);
+    let data = open(&client, root, &[n.as_bytes(), b"data"], 2);
+    let status = open(&client, root, &[n.as_bytes(), b"status"], 0);
+    client.write(ctl, 0, b"pipes\nstart test -t 0 || echo piped; wc -c; echo to stderr >&2\n").expect("start");
+    let line = [vec![b'x'; 10_000], vec![4, b'\n']].concat();
+    client.write(data, 0, &line).expect("send");
+    client.write(ctl, 0, b"eof\n").expect("eof");
+    let out = String::from_utf8(said(&client, data)).expect("utf-8");
+    assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["piped", "10002", "to", "stderr"]);
+    assert_eq!(client.read(status, 0, 64).expect("status"), b"exited 0\n");
+}

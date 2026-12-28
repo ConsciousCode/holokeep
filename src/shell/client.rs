@@ -120,6 +120,11 @@ fn size() -> Option<(u16, u16)> {
 pub fn run(client: &Arc<Client>, root: u32, command: Option<&str>, out: &mut impl io::Write) -> io::Result<i32> {
     let session = opened(client, root)?;
     let terminal = command.is_none() && io::stdin().is_terminal() && io::stdout().is_terminal();
+    // Input from no terminal goes through pipes, if the far end's new
+    // enough to have them; else a terminal that echoes nothing, as before
+    if !io::stdin().is_terminal() {
+        let _ = client.write(session.ctl, 0, b"pipes");
+    }
     let mut asked = Vec::new();
     if terminal {
         asked.push(format!("term {}", std::env::var("TERM").unwrap_or_else(|_| "dumb".into())));
@@ -130,7 +135,7 @@ pub fn run(client: &Arc<Client>, root: u32, command: Option<&str>, out: &mut imp
     client.write(session.ctl, 0, asked.as_bytes())?;
     let raw = if terminal { Some(Raw::new()?) } else { None };
     let left = Arc::new(AtomicBool::new(false));
-    typed(Arc::clone(client), session.data, terminal.then(|| Arc::clone(&left)));
+    typed(Arc::clone(client), (session.ctl, session.data), terminal.then(|| Arc::clone(&left)));
     if terminal {
         resized(Arc::clone(client), session.ctl);
     }
@@ -167,7 +172,7 @@ fn said(client: &Client, data: u32, out: &mut impl io::Write) -> io::Result<()> 
 /// Send what's typed here to the shell, and at its end, an end of input.
 /// Given `left`, a terminal's escapes are heeded: leaving says so there,
 /// and hangs up.
-fn typed(client: Arc<Client>, data: u32, left: Option<Arc<AtomicBool>>) {
+fn typed(client: Arc<Client>, (ctl, data): (u32, u32), left: Option<Arc<AtomicBool>>) {
     let spawned = std::thread::Builder::new().name("shell-typed".into()).spawn(move || {
         let mut buf = vec![0; 4096];
         let mut stdin = io::stdin();
@@ -187,8 +192,11 @@ fn typed(client: Arc<Client>, data: u32, left: Option<Arc<AtomicBool>>) {
                 return;
             }
         }
-        // ^D, an end of input to a terminal as it's set
-        let _ = client.write(data, 0, &[4]);
+        // A far end too old to know `eof` is sent ^D, an end of input to
+        // a terminal as it's set
+        if client.write(ctl, 0, b"eof").is_err() {
+            let _ = client.write(data, 0, &[4]);
+        }
     });
     if spawned.is_err() {
         eprintln!("shell: no thread to send what's typed");
