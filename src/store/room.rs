@@ -30,6 +30,38 @@ use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
 /// repo too, and let go of what's in it.
 const MEASURED: std::time::Duration = std::time::Duration::from_mins(1);
 
+/// What's stored on each volume, in bytes: each block there counts as the
+/// most any account's holding of it says it is, as `count_stored` would
+/// find, but kept as blocks come and go and holdings change, by whatever
+/// build or process changes them, so it's never counted by looking at
+/// every block. And the few blocks held for the public, indexed.
+const STORED: &str = "
+    CREATE TABLE IF NOT EXISTS stored (
+        volume INTEGER PRIMARY KEY,
+        bytes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TRIGGER IF NOT EXISTS stored_added AFTER INSERT ON blocks BEGIN
+        INSERT OR IGNORE INTO stored (volume) VALUES (NEW.volume);
+        UPDATE stored SET bytes = bytes + coalesce((SELECT max(size) FROM holdings WHERE block = NEW.block), 0) WHERE volume = NEW.volume;
+    END;
+    CREATE TRIGGER IF NOT EXISTS stored_removed AFTER DELETE ON blocks BEGIN
+        UPDATE stored SET bytes = bytes - coalesce((SELECT max(size) FROM holdings WHERE block = OLD.block), 0) WHERE volume = OLD.volume;
+    END;
+    -- A holding changes what its block counts as only if it's the biggest
+    CREATE TRIGGER IF NOT EXISTS stored_held AFTER INSERT ON holdings BEGIN
+        UPDATE stored SET bytes = bytes + (SELECT max(NEW.size, m) - m FROM (SELECT coalesce(max(size), 0) AS m FROM holdings WHERE block = NEW.block AND uid != NEW.uid))
+            WHERE volume IN (SELECT volume FROM blocks WHERE block = NEW.block);
+    END;
+    CREATE TRIGGER IF NOT EXISTS stored_resized AFTER UPDATE OF size ON holdings WHEN NEW.size != OLD.size BEGIN
+        UPDATE stored SET bytes = bytes + (SELECT max(NEW.size, m) - max(OLD.size, m) FROM (SELECT coalesce(max(size), 0) AS m FROM holdings WHERE block = NEW.block AND uid != NEW.uid))
+            WHERE volume IN (SELECT volume FROM blocks WHERE block = NEW.block);
+    END;
+    CREATE TRIGGER IF NOT EXISTS stored_unheld AFTER DELETE ON holdings BEGIN
+        UPDATE stored SET bytes = bytes + (SELECT m - max(OLD.size, m) FROM (SELECT coalesce(max(size), 0) AS m FROM holdings WHERE block = OLD.block AND uid != OLD.uid))
+            WHERE volume IN (SELECT volume FROM blocks WHERE block = OLD.block);
+    END;
+    CREATE INDEX IF NOT EXISTS uses_public ON uses (lease) WHERE public;";
+
 /// The capacities stated: the repo's own volumes', its database and its
 /// shards, as one, and each other volume's, by name.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -202,19 +234,36 @@ impl Catalog {
         own
     }
 
-    /// Measure what's stored on each filesystem again, and what of it's
-    /// held for the public, as trim last found.
+    /// Keep count of what's stored on each volume (`STORED`), counted
+    /// first from scratch.
+    pub(super) fn keep_count_of_stored(&self) -> Result<()> {
+        self.db.conn().execute_batch(STORED)?;
+        self.migrate("what's stored on each volume is counted", Self::count_stored)
+    }
+
+    /// Count what's stored on each volume from scratch, by looking at
+    /// every block: once, when the count's first kept (`STORED`), and when
+    /// everything's looked at anyway, as `hk node trim` does.
+    pub fn count_stored(&self) -> Result<()> {
+        self.db.conn().execute_batch(
+            "DELETE FROM stored;
+             INSERT INTO stored (volume, bytes)
+                 SELECT b.volume, coalesce(sum((SELECT max(size) FROM holdings h WHERE h.block = b.block)), 0) FROM blocks b GROUP BY b.volume;",
+        )?;
+        Ok(())
+    }
+
+    /// Measure what's stored on each filesystem again, as counted, and
+    /// what of it's held for the public, as trim last found.
     pub fn measure(&self) -> Result<()> {
         for filesystem in &self.filesystems {
             let ids: Vec<String> = filesystem.volumes.iter().filter_map(|&v| self.ids.get(v)).map(ToString::to_string).collect();
-            let on = format!("SELECT block FROM blocks WHERE volume IN ({})", ids.join(", "));
-            let stored: i64 = self.db.conn()
-                .prepare_cached(&format!("SELECT coalesce(sum(size), 0) FROM (SELECT max(size) AS size FROM holdings WHERE block IN ({on}) GROUP BY block)"))?
-                .query_row([], |row| row.get(0))?;
+            let ids = ids.join(", ");
+            let stored: i64 = self.db.conn().prepare_cached(&format!("SELECT coalesce(sum(bytes), 0) FROM stored WHERE volume IN ({ids})"))?.query_row([], |row| row.get(0))?;
             let public: i64 = self.db.conn()
                 .prepare_cached(&format!(
-                    "SELECT coalesce(sum(size), 0) FROM (SELECT max(h.size) AS size FROM uses u JOIN holdings h ON h.block = u.block
-                     WHERE u.public AND u.lease > ?1 AND u.block IN ({on}) GROUP BY u.block)"
+                    "SELECT coalesce(sum((SELECT max(size) FROM holdings h WHERE h.block = u.block)), 0) FROM uses u
+                     WHERE u.public AND u.lease > ?1 AND EXISTS (SELECT 1 FROM blocks b WHERE b.block = u.block AND b.volume IN ({ids}))"
                 ))?
                 .query_row([i64::try_from(super::now()).unwrap_or(i64::MAX)], |row| row.get(0))?;
             let stored = u64::try_from(stored).unwrap_or_default();

@@ -186,8 +186,18 @@ audited for a page at a time, and none are lost to a restart.
 The walk is a check on what no event says, such as a copy lost by a member that
 stayed connected without its saying. Its page is sized so that every block comes
 up once in a sighting's life, about once a week by default, and a tick a trim is
-due takes a whole trim's batch of 512 instead. Where the walk has got to is
+due takes a whole trim's batch instead. Where the walk has got to is
 kept in the database, so a restart carries on from there.
+
+A tick runs on the loop that answers members, so while it runs, what they ask
+waits. So a batch is only as big as fits in about 100 ms (since 0.23.0): a
+trim's, at most 512, and an audit's arrivals, suspects and page, at most 256
+each, are sized by how long a block took in the ticks before, half from the
+last and half from those before it, and never fewer than 16. A slow disk or a
+big database gets smaller batches, a fast machine bigger ones, with nothing to
+tune. A page cut short of what the walk needs counts as leaving work for the
+next tick, which then comes sooner, as below, so the walk still comes round in
+time.
 
 The time between ticks adapts:
 

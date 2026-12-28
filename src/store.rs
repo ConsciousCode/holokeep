@@ -269,7 +269,7 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
 /// making it over as it knows it, its views say, would break what the newer
 /// build reads them with, where that's still running. Raise it with any
 /// change to them (and make a repo fixture, `scripts/make-repo-fixture.sh`).
-pub const SCHEMA: i64 = 29;
+pub const SCHEMA: i64 = 30;
 
 /// What a holder reaches, and so on down, in bytes and blocks (see
 /// `Catalog::reach_size`).
@@ -2012,6 +2012,7 @@ impl Catalog {
              );",
         )?;
         catalog.migrate("mount points link to their anchors", Self::index_mount_points)?;
+        catalog.keep_count_of_stored()?;
         catalog.db.conn().execute_batch(
             "-- Files and directories imported in place, by the anchor each is
              -- mounted on, and how they were imported, to import them again
@@ -2059,12 +2060,7 @@ impl Catalog {
                  PRIMARY KEY (anchor, path)
              ) WITHOUT ROWID;",
         )?;
-        let has_overlay: bool = catalog.db.conn().query_row(
-            "SELECT count(*) FROM pragma_table_info('mounts') WHERE name = 'overlay'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )? > 0;
-        if !has_overlay {
+        if !catalog.db.conn().prepare("SELECT 1 FROM pragma_table_info('mounts') WHERE name = 'overlay'")?.exists([])? {
             catalog.db.conn().execute_batch("ALTER TABLE mounts ADD COLUMN overlay INTEGER NOT NULL DEFAULT 0")?;
         }
         catalog.offsets = Some(offsets);

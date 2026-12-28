@@ -100,7 +100,10 @@ copies.
 
 A **capacity** is either a size, such as `"200G"`, or a share of the room on the
 volume's filesystem, such as `"50%"`. The room is what holokeep keeps on that
-filesystem plus what's free there, measured at most once a minute. Each byte
+filesystem plus what's free there, measured at most once a minute. What it keeps
+is counted as blocks come and go, by triggers in the database, so measuring
+never looks at every block (since 0.23.0); `hk node trim`, which looks at
+everything anyway, counts it again from scratch. Each byte
 holokeep keeps takes a byte from free space, so the room stays the same as the
 volume fills. It changes only when something else on the filesystem grows or
 shrinks, so a share shrinks when other programs need the disk. `"100%"` lets

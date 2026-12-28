@@ -65,6 +65,7 @@ use super::hosts::{self, Host, Hosts};
 use crate::multihash::Multihash;
 use crate::store::BlockIndex;
 use super::mesh::{Error, Members, Result, unless_busy};
+use super::pace::Pace;
 use super::quic::Over;
 use super::structure::{self, Cursors, Notice, Wants};
 use super::trim::{self, Ack, Dropped, Grant, Intent, Trim};
@@ -419,6 +420,20 @@ impl Default for TrickleTrim {
     }
 }
 
+/// How many blocks the trickle's trims and audits each take at once, by
+/// how long they've held the loop (see `pace`).
+#[derive(Debug)]
+struct Paces {
+    trim: Pace,
+    audit: Pace,
+}
+
+impl Default for Paces {
+    fn default() -> Self {
+        Self { trim: Pace::new(trim::BATCH), audit: Pace::new(durability::FRESH) }
+    }
+}
+
 pub struct Node {
     swarm: Swarm<Behaviour>,
     members: Members,
@@ -440,6 +455,8 @@ pub struct Node {
     trims: BTreeMap<TrimId, (u32, Trim)>,
     trim_groups: BTreeMap<TrimId, Group<trim::Report>>,
     trickle_trim: TrickleTrim,
+    /// How many blocks the trickle's trims and audits each take at once.
+    paces: Paces,
     next_trim: TrimId,
     weighing: Weighing,
     lost_scan: Option<LostScan>,
@@ -811,6 +828,7 @@ impl Node {
             trims: BTreeMap::new(),
             trim_groups: BTreeMap::new(),
             trickle_trim: TrickleTrim::default(),
+            paces: Paces::default(),
             next_trim: 0,
             weighing: Weighing::default(),
             lost_scan: None, written_fetch: None, pins: Pins::default(), online: crate::job::standing::Online::default(),
@@ -1852,8 +1870,12 @@ impl Node {
             return Ok(None);
         }
         // What members newly took copies of first, up to half a batch
-        let spare = if trim_due { self.sightings.spare(trim::BATCH / 2) } else { Vec::new() };
-        let size = if trim_due { trim::BATCH.saturating_sub(spare.len()) } else { Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl()) };
+        let (trimmed, audited) = (self.paces.trim.size(), self.paces.audit.size());
+        let spare = if trim_due { self.sightings.spare(trimmed / 2) } else { Vec::new() };
+        let sample = Trickle::sample_size(self.catalog.block_count()?, self.sightings.ttl());
+        let size = if trim_due { trimmed.saturating_sub(spare.len()) } else { sample.min(audited) };
+        // A sample cut short is taken up by ticks that come sooner for it
+        let behind = !trim_due && size < sample;
         steps.done("choosing the spare");
         let mut walk = self.sightings.walk()?;
         let page = self.catalog.least_used(&mut walk, size)?;
@@ -1867,26 +1889,30 @@ impl Node {
             trimming.extend(page.iter().filter(|key| !spare_bytes.contains(&key.to_bytes())).cloned());
             // Before it starts, since one with nothing to ask finishes at once
             self.trickle_trim.started = Some((self.next_trim, Instant::now()));
+            let began = Instant::now();
             self.trim(copies, &trimming, true)?;
+            self.paces.trim.took(trimming.len(), began.elapsed());
             steps.done("trimming");
         }
         if auditing {
             return Ok(None);
         }
         let cursor = self.sightings.fresh_cursor()?;
-        let (mut keys, latest) = self.catalog.fresh_since(cursor, durability::FRESH)?;
+        let (mut keys, latest) = self.catalog.fresh_since(cursor, audited)?;
         self.sightings.set_fresh_cursor(latest)?;
         steps.done("what's fresh");
-        let (suspects, more_suspects) = self.sightings.suspects(durability::FRESH)?;
+        let (suspects, more_suspects) = self.sightings.suspects(audited)?;
         steps.done("suspects");
-        let more = keys.len() >= durability::FRESH || more_suspects;
+        let more = keys.len() >= audited || more_suspects || behind;
         keys.extend(suspects.iter().cloned());
         keys.extend(self.reported_lost_here()?);
         steps.done("what's reported lost");
         keys.extend(page);
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
+        let (began, auditing) = (Instant::now(), keys.len());
         let id = self.audit_of_keys(copies, keys)?;
+        self.paces.audit.took(auditing, began.elapsed());
         steps.done("starting the audit");
         self.sightings.cleared(&suspects)?;
         steps.done("clearing suspects");
@@ -2345,6 +2371,8 @@ impl Node {
     /// as `hk node trim` asks. Weighed by what's stored now. The trickle
     /// trims the rest of the time, a page at a time (`trickle`).
     pub fn trim_all(&mut self, copies: usize) -> Result<TrimId> {
+        // Everything's looked at anyway, so what's stored is counted afresh
+        self.catalog.count_stored()?;
         self.measure()?;
         let keys = self.catalog.keys()?;
         self.trim(copies, &keys, false)

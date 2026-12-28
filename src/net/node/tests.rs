@@ -61,7 +61,7 @@ async fn wired_node(swarm_key: PreSharedKey) -> Node {
 #[tokio::test]
 async fn a_member_is_reached_at_the_last_of_many_addresses() {
     let swarm_key = mesh::fresh_swarm_key().expect("key");
-    let (mut a, mut b) = (wired_node(swarm_key).await, wired_node(swarm_key).await);
+    let (mut a, mut b) = (Box::pin(wired_node(swarm_key)).await, Box::pin(wired_node(swarm_key)).await);
     let (from, to) = (a.peer_id(), b.peer_id());
     for (node, other) in [(&mut a, to), (&mut b, from)] {
         node.members().add(&other).expect("add");
@@ -83,7 +83,7 @@ async fn a_member_is_reached_at_the_last_of_many_addresses() {
 async fn near_by_tcp_takes_over_from_quic() {
     use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
     let swarm_key = mesh::fresh_swarm_key().expect("key");
-    let (mut a, mut b) = (wired_node(swarm_key).await, wired_node(swarm_key).await);
+    let (mut a, mut b) = (Box::pin(wired_node(swarm_key)).await, Box::pin(wired_node(swarm_key)).await);
     for (node, other) in [(&a, b.peer_id()), (&b, a.peer_id())] {
         node.members().add(&other).expect("add");
     }
@@ -3374,4 +3374,31 @@ async fn a_node_taking_over_keeps_what_was_told_of_the_one_before() {
     assert!(std::sync::Arc::ptr_eq(&joined.online(), &online), "the thread told of the alone node's set hears of this one's");
     assert!(online.lock().expect("lock").is_empty());
     assert_eq!(joined.repo.as_deref(), Some(std::path::Path::new("/repo")));
+}
+
+/// A trickle whose trims have been slow takes fewer blocks at once, as
+/// many as fit in the time it may hold the loop, and the rest later.
+#[tokio::test]
+async fn a_slow_trims_next_takes_fewer_blocks() {
+    let (mut a, mut b, mut c) = Box::pin(three()).await;
+    let leaves: Vec<Block> = (0..40u8).map(|i| raw(&[i, 0xd1])).collect();
+    let root = cbor(&Ipld::List(leaves.iter().map(|leaf| Ipld::Link(link(leaf))).collect()));
+    let blocks: Vec<Block> = leaves.into_iter().chain([root]).collect();
+    for node in [&a, &b, &c] {
+        for block in &blocks {
+            node.catalog().put_block(block, CidVersion::V1).expect("put");
+        }
+        keep_roots(node, &blocks);
+    }
+    let audits = [(0, a.audit(2).expect("audit")), (1, b.audit(2).expect("audit")), (2, c.audit(2).expect("audit"))];
+    audited(&mut [&mut a, &mut b, &mut c], &audits).await;
+    let stored = a.catalog().stored().expect("stored");
+    capacity(&mut a, stored.saturating_mul(4));
+    // A second a block: as few as may be taken fit in a tenth of one
+    a.paces.trim.took(10, Duration::from_secs(10));
+    a.trickle(2).expect("trickle").expect("connected");
+    let (id, _) = a.trickle_trim.started.expect("a trim");
+    let reports = trimmed(&mut [&mut a, &mut b, &mut c], &[(0, id)]).await;
+    // Half the spare, half the least used, which may be the same blocks
+    assert!((1..=16).contains(&reports[0].considered), "{reports:?}");
 }

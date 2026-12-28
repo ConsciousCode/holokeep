@@ -266,3 +266,53 @@ fn a_volume_another_member_holds_copies_on_is_no_longer_this_nodes_to_let_go_on(
     router.drop_copies(leaf.cid().multihash()).expect("drop");
     assert_eq!(on(&router, &leaf), ["shared"]);
 }
+
+/// Each volume's bytes as counted as blocks come and go.
+fn counted(router: &Catalog) -> Vec<(i64, i64)> {
+    let mut stmt = router.db.conn().prepare("SELECT volume, bytes FROM stored WHERE bytes != 0 ORDER BY volume").expect("prepare");
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).expect("query").collect::<rusqlite::Result<_>>().expect("rows")
+}
+
+/// Each volume's bytes, found by looking at every block.
+fn scanned(router: &Catalog) -> Vec<(i64, i64)> {
+    let mut stmt = router.db.conn()
+        .prepare("SELECT volume, sum(size) AS bytes FROM (SELECT b.volume, (SELECT max(size) FROM holdings h WHERE h.block = b.block) AS size FROM blocks b) GROUP BY volume HAVING bytes != 0 ORDER BY volume")
+        .expect("prepare");
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).expect("query").collect::<rusqlite::Result<_>>().expect("rows")
+}
+
+/// What's stored on each volume is a running total, kept as blocks are
+/// put and lost and as accounts' holdings of them change, so it's never
+/// counted by looking at every block; it comes to what such a look finds.
+#[test]
+fn whats_stored_is_counted_as_it_changes() {
+    let mut router = router();
+    extra(&mut router, "usb");
+    router.load_volumes(&capacities(Some(1000), &[("usb", 1000)]));
+    let leaves: Vec<Block> = (0..6u8).map(|i| raw(&vec![i; 40 + usize::from(i)])).collect();
+    for leaf in &leaves {
+        put(&router, leaf);
+    }
+    assert_eq!(counted(&router), scanned(&router));
+    assert_eq!(counted(&router).iter().map(|&(_, bytes)| bytes).sum::<i64>(), (40..46).sum::<i64>());
+    router.lose(leaves[0].cid().multihash()).expect("lose");
+    assert_eq!(counted(&router), scanned(&router), "lost");
+    let id: i64 = router.db.conn().query_row("SELECT id FROM multihashes WHERE multihash = ?1", [leaves[1].cid().multihash().to_bytes()], |row| row.get(0)).expect("id");
+    let conn = router.db.conn();
+    conn.execute("INSERT INTO holdings (uid, block, since, size) VALUES (4242, ?1, 0, 500)", [id]).expect("another's, said bigger");
+    assert_eq!(counted(&router), scanned(&router), "another's holding");
+    conn.execute("UPDATE holdings SET size = 7 WHERE uid = 4242 AND block = ?1", [id]).expect("smaller");
+    assert_eq!(counted(&router), scanned(&router), "changed");
+    conn.execute("UPDATE holdings SET size = 900 WHERE uid = 4242 AND block = ?1", [id]).expect("bigger");
+    conn.execute("DELETE FROM holdings WHERE uid != 4242 AND block = ?1", [id]).expect("ours gone");
+    assert_eq!(counted(&router), scanned(&router), "ours gone");
+    conn.execute("DELETE FROM holdings WHERE block = ?1", [id]).expect("all gone");
+    assert_eq!(counted(&router), scanned(&router), "all gone");
+    // Counted again from scratch, it's the same
+    let before = counted(&router);
+    router.count_stored().expect("count");
+    assert_eq!(counted(&router), before);
+    router.measure().expect("measure");
+    let stored: u64 = router.filesystems().expect("filesystems").iter().map(Filesystem::stored).sum();
+    assert_eq!(i64::try_from(stored).ok(), Some(before.iter().map(|&(_, bytes)| bytes).sum()));
+}

@@ -330,6 +330,14 @@ Wiki: [Replication and Retention](wiki/Replication%20and%20Retention.md),
   of one's own. Before a copy is dropped, the others are asked again.
 - **Auditing and trimming are one trickle**, whose pace answers to what it finds. The
   mesh murmurs rather than running in bursts.
+- **Upkeep gives way to members by its own clock.** It runs on the loop that answers
+  them, so each batch is as big as fits in about 100 ms, by how long blocks have taken:
+  a slow disk gets smaller batches and a faster machine bigger ones, with nothing to
+  tune. Giving upkeep a thread of its own would free the loop outright, but the catalog
+  isn't made to be shared between threads, and timed batches were enough.
+- **What's stored is counted, not looked up.** Database triggers keep each volume's
+  bytes as blocks come and go, whichever process or build changes them, so weighing a
+  trim doesn't sum every block, which took up to a second on a 400,000-block repo.
 - **Asking members in turn suits a small mesh.** Provider records in a DHT, and gossip,
   are for one too big to be fully connected.
 - **Distance could count for more.** Today, risks are shared or they aren't. Tags such

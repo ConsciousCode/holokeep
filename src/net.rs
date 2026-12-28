@@ -19,6 +19,7 @@ pub mod hosts;
 pub mod local;
 pub mod mesh;
 pub mod node;
+pub mod pace;
 pub mod presence;
 pub mod quic;
 pub mod serve;
