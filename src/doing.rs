@@ -129,10 +129,15 @@ impl Steps {
         Self { what, began: now, last: now, took: Vec::new() }
     }
 
-    /// A step's done: what it was.
+    /// A step's done: what it was. One done again, as for each of many
+    /// blocks, adds to what it took before.
     pub fn done(&mut self, step: &'static str) {
         let now = Instant::now();
-        self.took.push((step, now.saturating_duration_since(self.last)));
+        let took = now.saturating_duration_since(self.last);
+        match self.took.iter_mut().find(|(done, _)| *done == step) {
+            Some((_, before)) => *before = before.saturating_add(took),
+            None => self.took.push((step, took)),
+        }
         self.last = now;
     }
 
@@ -669,6 +674,11 @@ mod tests {
         steps.last = start.checked_add(Duration::from_millis(1250)).expect("later");
         assert_eq!(steps.said().as_deref(), Some("trimming's steps took 1250 ms: walking 900 ms, measuring 300 ms"));
         steps.last = start;
+        // A step done again adds to it
+        steps.took.clear();
+        steps.done("writing");
+        steps.done("writing");
+        assert_eq!(steps.took.len(), 1);
     }
 
     #[test]

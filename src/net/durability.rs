@@ -789,6 +789,7 @@ pub fn offered(catalog: &Catalog) -> Result<Offer> {
 /// Keep what's pushed, if there's room and each block matches its CID,
 /// noting the sender's copies of what's kept.
 pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push: Push) -> Result<Kept> {
+    let mut steps = crate::doing::Steps::new("answering a push");
     let size = push.room_needed();
     if catalog.room()?.is_some_and(|room| size > room) {
         return Ok(Kept::default());
@@ -797,6 +798,7 @@ pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push
     if catalog.quota_left()?.is_some_and(|(_, left)| size > left) {
         return Ok(Kept::default());
     }
+    steps.done("looking at the room left");
     let mut kept = Vec::new();
     let mut copies = push.copies.into_iter();
     for (cid, data) in push.blocks {
@@ -807,13 +809,17 @@ pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push
         let Ok(block) = Block::verify(link.clone().into(), data.into_vec().into_boxed_slice()) else {
             continue;
         };
+        steps.done("verifying");
         catalog.put_block(&block, link.version())?;
+        steps.done("putting blocks");
         if link.hashcode() != IDENTITY {
             for replica in &theirs {
                 sightings.see(link.multihash(), peer, replica)?;
             }
         }
+        steps.done("noting the sender's copies");
         kept.push((ByteBuf::from(link.multihash().to_bytes()), catalog.replicas(link.multihash())?));
+        steps.done("counting copies here");
     }
     Ok(Kept { kept })
 }
