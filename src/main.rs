@@ -1036,6 +1036,22 @@ enum FsCommand {
     /// Make what's at a path an anchor of its own, mounted where it was,
     /// so it's versioned, kept and shared on its own; print the anchor
     Anchor { path: PathBuf },
+    /// Give what's at a path another name, as `ln` does, a directory too,
+    /// and from anywhere: an anchor's, or under `cid/` or `tags/`. Into a
+    /// directory that's there, it's named by its own name. An anchor or
+    /// mount point is linked by a mount point of its anchor, so changes
+    /// show through both names; anything else as it is now, nothing
+    /// copied, the two apart from then on, as copies are (what an anchor
+    /// is now, by its CID: `hk fs ln cid/<cid> <to>`). Prints what's
+    /// named, a CID or an anchor
+    Ln {
+        from: PathBuf,
+        to: PathBuf,
+        /// Link a folder by anchor too: it's made an anchor of its own
+        /// first, mounted where it was as well
+        #[arg(long)]
+        anchor: bool,
+    },
     /// List each version of what's at a path, oldest first: each set of
     /// the anchor naming it that changed it, when, by whom, and what it
     /// was then, which `hk cat` reads. A mount point's is its anchor's
@@ -5399,6 +5415,13 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
         FsCommand::Anchor { path } => {
             let located = locate(&repo, &path)?;
             out!("{}", fs::promote(&mut repo, &located)?);
+        },
+        FsCommand::Ln { from, to, anchor } => {
+            let linked = fs::link(&mut repo, &fs::soup_path(&from), &fs::soup_path(&to), anchor)?;
+            if linked.anchored {
+                eprintln!("{} is an anchor of its own now, mounted at {} and at {}", from.display(), from.display(), linked.at.display());
+            }
+            out!("{}", linked.what);
         },
         FsCommand::Log { path } => fs_log(&dir, &repo, &path)?,
     }

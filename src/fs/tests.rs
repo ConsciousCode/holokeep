@@ -178,6 +178,73 @@ fn a_directory_promoted_is_an_anchor_mounted_where_it_was() {
     assert!(promote(&mut catalog, &point).is_err(), "a mount point already");
 }
 
+/// A directory, a file or a whole anchor is linked as it is now, from
+/// anywhere it's found: named again by its block, nothing copied, and
+/// the two names apart from then on.
+#[test]
+fn a_link_names_what_s_there_now_from_anywhere() {
+    let scratch = Scratch::new("fs-link");
+    let (mut catalog, vault, _) = soup(&scratch);
+    let at = |catalog: &Catalog, path: &str| find(catalog, Path::new(path)).expect("found").at.expect("there");
+    let notes = at(&catalog, "vault/notes");
+    let linked = link(&mut catalog, Path::new("vault/notes"), Path::new("vault/School/notes"), false).expect("linked");
+    assert_eq!((linked.what.clone(), linked.at.as_path(), linked.by_anchor, linked.anchored), (notes.clone(), Path::new("vault/School/notes"), false, false));
+    assert_eq!(at(&catalog, "vault/School/notes"), notes);
+    // Apart from then on
+    let a = locate(&catalog, Path::new("vault/notes/a.md")).expect("locate");
+    remove(&mut catalog, &[a]).expect("remove");
+    assert!(find(&catalog, Path::new("vault/School/notes/a.md")).is_ok(), "the link's as it was");
+
+    // From under cid/, and into a directory that's there, by its name
+    let school = at(&catalog, "vault/School");
+    let from = Path::new("cid").join(school.to_string()).join("x");
+    let linked = link(&mut catalog, &from, Path::new("vault/notes"), false).expect("linked");
+    assert_eq!((linked.at.as_path(), linked.by_anchor), (Path::new("vault/notes/x"), false));
+    assert_eq!(find(&catalog, Path::new("vault/notes/x/y.txt")).expect("found").at, find(&catalog, Path::new("vault/School/x/y.txt")).expect("found").at);
+    // What an anchor is now, by its CID
+    let value = catalog.anchor_value(&vault).expect("value").expect("set");
+    let linked = link(&mut catalog, &Path::new("cid").join(value.to_string()), Path::new("then"), false).expect("linked");
+    assert_eq!((linked.what, linked.by_anchor), (value.clone(), false));
+    assert_eq!(at(&catalog, "then"), value);
+
+    for (from, to) in [("vault/notes/b.md", "vault/School/z.txt"), ("vault/nothing", "vault/elsewhere"), ("vault/notes", "vault/nowhere/notes")] {
+        assert!(link(&mut catalog, Path::new(from), Path::new(to), false).is_err(), "{from} to {to}");
+    }
+}
+
+/// Linked by its anchor, what's there is the same through both names: a
+/// mount point of the anchor it is, as an anchor always is, or of one
+/// it's made into.
+#[test]
+fn a_link_by_anchor_is_a_mount_point_of_one() {
+    let scratch = Scratch::new("fs-link-anchor");
+    let (mut catalog, vault, _) = soup(&scratch);
+    let point = |catalog: &Catalog, path: &str| mount_point(catalog, &find(catalog, Path::new(path)).expect("found").at.expect("there")).expect("stat");
+    // A mount point's anchor, or an anchor itself, is linked as it is,
+    // asked to or not
+    for (from, to, asked) in [(PathBuf::from("vault"), "again", false), (PathBuf::from("vault"), "too", true), (Path::new("anchors").join(vault.to_string()), "third", false)] {
+        let linked = link(&mut catalog, &from, Path::new(to), asked).expect("linked");
+        assert_eq!((&linked.what, linked.by_anchor, linked.anchored), (&vault, true, false), "{to}");
+        assert_eq!(point(&catalog, to), Some(vault.clone()), "{to}");
+    }
+
+    // A folder's made an anchor, mounted where it was and where it's linked
+    let notes = find(&catalog, Path::new("vault/notes")).expect("found").at;
+    let linked = link(&mut catalog, Path::new("vault/notes"), Path::new("vault/School/notes"), true).expect("linked");
+    assert!(linked.by_anchor && linked.anchored);
+    assert_eq!(catalog.anchor_value(&linked.what).expect("value"), notes);
+    assert_eq!((point(&catalog, "vault/notes"), point(&catalog, "vault/School/notes")), (Some(linked.what.clone()), Some(linked.what.clone())));
+    let a = locate(&catalog, Path::new("vault/School/notes/a.md")).expect("locate");
+    assert_eq!(a.anchor, linked.what);
+    remove(&mut catalog, &[a]).expect("remove");
+    assert!(find(&catalog, Path::new("vault/notes/a.md")).is_err(), "gone through both names");
+
+    // What's under cid/ has no anchor to follow
+    let school = find(&catalog, Path::new("vault/School")).expect("found").at.expect("there");
+    assert!(link(&mut catalog, &Path::new("cid").join(school.to_string()), Path::new("vault/s"), true).is_err());
+    assert!(find(&catalog, Path::new("vault/s")).is_err());
+}
+
 /// A path under a mount is what's below it, once each `..` has taken off
 /// the name before it, wherever that leads.
 #[test]

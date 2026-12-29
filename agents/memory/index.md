@@ -100,6 +100,7 @@ become. Add a line to the right index for each new note.
 - [user-named-by-inception](decisions/user-named-by-inception.md): accepted, built in 0.5.0: a user named by their first event's hash; root keys stand for their user, so naming moves nothing; no witnesses; next key committed by hidden name
 - [bootstrap-peers-to-join-only](decisions/bootstrap-peers-to-join-only.md): Amino joins by kept peers, bootstrap peers only while too few, dropped once 20 others; hashed (RSA/ECDSA) peers never kept
 - [hard-links-are-second-names](decisions/hard-links-are-second-names.md): accepted, built in 0.5.1: a hard link is a second name for what a file is now, by block or copy, writes not shared; moves between anchors are renames (0.5.3)
+- [links-name-blocks-or-anchors](decisions/links-name-blocks-or-anchors.md): accepted, built in 0.23.2: `hk fs ln` links directories and cid/ too; anchors by mount point, else by block; `--anchor` makes a folder one first
 - [bittorrent-bridging](decisions/bittorrent-bridging.md): proposed, very low priority: what bridging BitTorrent would run into
 - [modes-in-unixfs](decisions/modes-in-unixfs.md): accepted, built in 0.6.0: modes and mtimes kept on each committed file's root in UnixFS, not beside the DAG; owner rw always kept
 - [friends-hold-vaults-opaquely](decisions/friends-hold-vaults-opaquely.md): accepted, built in 0.6.1–0.6.2: unkept blocks aren't audited (`hk add --copies`); a friend's vault is opaque blobs its holder never audits; the owner fetches door writes

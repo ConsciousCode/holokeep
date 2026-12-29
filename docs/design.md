@@ -251,6 +251,13 @@ Wiki: [Anchors and Names](wiki/Anchors%20and%20Names.md), [Mount](wiki/Mount.md)
   leave out in that name. Then it's the anchor itself, written to like any path of it,
   and only looking up and listing need to know: no second kind of path for the rest of
   the mount to handle.
+- **A link names what's there now, or names its anchor.** Only an anchor is the same
+  thing as it changes, so a link to one is a mount point, and a second name for
+  anything else (a file, a directory, what's under `cid/`) is a mark naming its block:
+  nothing copied, and the names apart from then on. To link a folder live, say so
+  (`hk fs ln --anchor`), and it's made an anchor of its own first. The flag names the
+  anchor rather than "live", because making one gives the folder its own history and
+  sharing, which the person should agree to knowingly.
 - **An anchor can be a server.** Then its path is only where to find it, as with 9P.
   [Solaris doors](https://en.wikipedia.org/wiki/Doors_(computing)) are a good picture
   of it: a process attaches a door to a path, whoever opens the path calls straight

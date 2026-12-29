@@ -438,8 +438,9 @@ the soup).
   To share writes, make the file an anchor first (`hk fs anchor`): a hard link to a
   file anchor is a mount point, so whatever the anchor is set to shows under both
   names. (A directory anchor is linked live with a symlink to `/anchors/<anchor>`,
-  as the kernel takes no hard links to directories.) A link in a served anchor fails
-  with `EPERM`.
+  as the kernel takes no hard links to directories, or with `hk fs ln --anchor`,
+  below.) A directory is linked with `hk fs ln`, as the kernel won't pass `ln` of one
+  to the mount. A link in a served anchor fails with `EPERM`.
 - **Committing.** When a commit is due (see [[#Committing]]), the overlay is imported:
   the work directory is imported in place, like any mount, rebuilding only the
   directories above what changed, exactly as the importer builds them. The anchor's new
@@ -726,6 +727,21 @@ yet synced isn't whole, so it waits.
 - `hk fs anchor <path>` turns the item at a path into an anchor of its own, set to that
   item, and puts a mount point to it where the item was. The item is then versioned, kept
   and shared separately. The command prints the new anchor.
+- `hk fs ln <from> <to>` gives the item at a path another name, as `ln` does for a file,
+  but for a directory too, and from anywhere: a path of an anchor, `anchors/<anchor>`, or
+  `cid/<cid>/…` and `tags/<tag>/<name>/…`. If `<to>` is a directory already there, the
+  item is named inside it by its own name. It makes one set of the anchor `<to>` is in,
+  and prints what it named. (Since 0.23.2.)
+  - An anchor, or a mount point, is linked by its anchor, as a hard link to one is
+    (above): a mount point of it, so a change through either name shows through both.
+  - Anything else is named as it is now, by a mark naming its block: nothing is read or
+    copied, however big. From then on the two names are apart, as two copies are, the
+    meaning a hard link has in the soup (above). What an anchor is now is linked this way
+    by its CID, from `hk fs stat`: `hk fs ln cid/<cid> <to>`.
+  - With `--anchor`, a folder within an anchor is linked by anchor too: it's first made an
+    anchor of its own, as `hk fs anchor` does, mounted where it was as well, and
+    `hk fs ln` says so on stderr. Something under `cid/` or `tags/` has no anchor to
+    follow, so `--anchor` refuses it.
 - `hk fs log <path>` lists each version of the item at a path, oldest first. Each entry
   is a set of the naming anchor that added, changed or removed the item, with the time,
   the keys that signed the set, what the item was then (a CID that `hk cat` can read) and

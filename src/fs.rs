@@ -532,10 +532,112 @@ pub fn promote(catalog: &mut Catalog, located: &Located) -> Result<Link> {
     }
     let anchor = catalog.new_anchor()?;
     catalog.set_anchor(&anchor, &at)?;
-    let link = crate::dag::symlink_node(format!("/anchors/{anchor}").as_bytes(), catalog)?;
-    let marks = Marks::from([(located.rel.clone(), Some((link.cid.into(), link.tsize)))]);
+    let marks = Marks::from([(located.rel.clone(), Some(mount_point_of(catalog, &anchor)?))]);
     edit(catalog, BTreeMap::from([(located.anchor.to_bytes(), (located.anchor.clone(), marks))]))?;
     Ok(anchor)
+}
+
+/// A mount point of an anchor, as a mark names it: a symlink to
+/// `/anchors/<anchor>`.
+fn mount_point_of(catalog: &mut Catalog, anchor: &Link) -> Result<(Link, u64)> {
+    let link = crate::dag::symlink_node(format!("/anchors/{anchor}").as_bytes(), catalog)?;
+    Ok((link.cid.into(), link.tsize))
+}
+
+/// Where a new name goes: the anchor whose directory it'd be in, through
+/// a mount point, and where in it. Refused if something's there already.
+fn new_name(catalog: &Catalog, name: &Path) -> Result<(Link, PathBuf)> {
+    let (Some(parent), Some(entry)) = (name.parent(), name.file_name()) else {
+        return Err(user(format!("{}: not a name to link at", name.display())));
+    };
+    let dir = locate(catalog, parent)?;
+    let mounted = dir.at.as_ref().map(|at| mount_point(catalog, at)).transpose()?.flatten();
+    let (within, rel, value) = match mounted {
+        Some(mounted) => (mounted.clone(), PathBuf::new(), catalog.anchor_value(&mounted)?),
+        None => (dir.anchor, dir.rel, dir.at),
+    };
+    if let Some(value) = value
+        && catalog.entry(&value, entry.as_bytes()).map_err(|e| user(format!("{}: {e}", parent.display())))?.is_some()
+    {
+        return Err(user(format!("{}: there already", name.display())));
+    }
+    Ok((within, rel.join(entry)))
+}
+
+/// What `link` did: where it named what, how, and whether it made an
+/// anchor of it to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The path named: the one given, or under it, by the name of what's
+    /// linked, if it's a directory that's there
+    pub at: PathBuf,
+    /// The block named, or the anchor a mount point names
+    pub what: Link,
+    /// Whether it's named by a mount point of its anchor
+    pub by_anchor: bool,
+    /// Whether the anchor was made now, of a folder
+    pub anchored: bool,
+}
+
+/// Name what's at a path at another, as `ln` would, but a directory too.
+///
+/// It's taken from anywhere it's found: under `cid/` or `tags/` as well
+/// as an anchor's. If the other's a directory, it's named in it by its
+/// own name.
+///
+/// An anchor, or a mount point, is named by a mount point of its anchor,
+/// as the mount's `ln` names one, so what's there is the same through
+/// either name. Anything else is named as it is now, by its block,
+/// nothing copied, and the two are apart from then on, as two copies are;
+/// or, `by_anchor`, a folder within an anchor is made an anchor of its
+/// own first, mounted where it was too, as `promote` does, and named as
+/// one. What's under `cid/` or `tags/` has no anchor to follow, so it's
+/// refused by anchor; one of an anchor is linked as it is now that way.
+pub fn link(catalog: &mut Catalog, from: &Path, to: &Path, by_anchor: bool) -> Result<Linked> {
+    let found = find(catalog, from)?;
+    let mounted = found.at.as_ref().map(|at| mount_point(catalog, at)).transpose()?.flatten();
+    let anchor_itself = mounted.or_else(|| found.anchor.clone().filter(|_| found.rel.as_os_str().is_empty()));
+    let to = match (find(catalog, to), from.file_name()) {
+        (Ok(there), Some(name)) if is_dir(catalog, there.at.as_ref())? => to.join(name),
+        _ => to.to_path_buf(),
+    };
+    new_name(catalog, &to)?;
+    let (what, by_anchor, anchored) = match (anchor_itself, found.anchor, by_anchor) {
+        (Some(anchor), ..) => (anchor, true, false),
+        (None, Some(anchor), true) => (promote(catalog, &Located { anchor, rel: found.rel, at: found.at, size: found.size })?, true, true),
+        (None, None, true) => return Err(user(format!("{}: of no anchor, so what's there won't change: link it as it is, without --anchor", from.display()))),
+        (None, _, false) => (found.at.clone().ok_or_else(|| user(format!("{}: nothing yet", from.display())))?, false, false),
+    };
+    let mark = if by_anchor {
+        mount_point_of(catalog, &what)?
+    } else {
+        // The size the directory naming it says, else any other link's
+        let size = match found.size {
+            Some(size) => size,
+            None => catalog.linked_size(what.multihash())?.unwrap_or_default(),
+        };
+        (what.clone(), size)
+    };
+    // Found again, as making an anchor may have moved where it goes
+    let (within, rel) = new_name(catalog, &to)?;
+    edit(catalog, BTreeMap::from([(within.to_bytes(), (within, Marks::from([(rel, Some(mark))])))]))?;
+    Ok(Linked { at: to, what, by_anchor, anchored })
+}
+
+/// Whether what's there is a directory, through a mount point.
+fn is_dir(catalog: &Catalog, at: Option<&Link>) -> Result<bool> {
+    let Some(at) = at else {
+        return Ok(false);
+    };
+    let at = match mount_point(catalog, at)? {
+        Some(mounted) => match catalog.anchor_value(&mounted)? {
+            Some(value) => value,
+            // An anchor that's nothing yet is an empty directory
+            None => return Ok(true),
+        },
+        None => at.clone(),
+    };
+    Ok(export::stat(catalog, &at)?.is_dir())
 }
 
 /// Link a view of the file at a path, at another where there's nothing.
@@ -564,23 +666,10 @@ pub fn link_view(catalog: &mut Catalog, inside: &Inside, file: &Path, name: &Pat
         return Err(user(format!("{}: not something {} can open", file.display(), inside.name())));
     }
 
-    let (Some(parent), Some(entry)) = (name.parent(), name.file_name()) else {
-        return Err(user(format!("{}: not a name to link it at", name.display())));
-    };
-    let dir = locate(catalog, parent)?;
-    let mounted = dir.at.as_ref().map(|at| mount_point(catalog, at)).transpose()?.flatten();
-    let (within, rel, value) = match mounted {
-        Some(mounted) => (mounted.clone(), PathBuf::new(), catalog.anchor_value(&mounted)?),
-        None => (dir.anchor, dir.rel, dir.at),
-    };
-    if let Some(value) = value
-        && catalog.entry(&value, entry.as_bytes()).map_err(|e| user(format!("{}: {e}", parent.display())))?.is_some()
-    {
-        return Err(user(format!("{}: there already", name.display())));
-    }
+    let (within, rel) = new_name(catalog, name)?;
     let of = anchor.unwrap_or(block);
     let link = crate::dag::symlink_node(crate::view::target(&of, source.steps().iter().map(|(view, _)| view).chain([inside])).as_bytes(), catalog)?;
-    let marks = Marks::from([(rel.join(entry), Some((link.cid.into(), link.tsize)))]);
+    let marks = Marks::from([(rel, Some((link.cid.into(), link.tsize)))]);
     edit(catalog, BTreeMap::from([(within.to_bytes(), (within, marks))]))?;
     Ok(of)
 }
