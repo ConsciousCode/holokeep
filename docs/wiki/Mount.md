@@ -736,8 +736,9 @@ yet synced isn't whole, so it waits.
     (above): a mount point of it, so a change through either name shows through both.
   - Anything else is named as it is now, by a mark naming its block: nothing is read or
     copied, however big. From then on the two names are apart, as two copies are, the
-    meaning a hard link has in the soup (above). What an anchor is now is linked this way
-    by its CID, from `hk fs stat`: `hk fs ln cid/<cid> <to>`.
+    meaning a hard link has in the soup (above).
+  - With `--snapshot`, an anchor or mount point is linked this way too, as what it is
+    now (since 0.23.3; before, by its CID from `hk fs stat`: `hk fs ln cid/<cid> <to>`).
   - With `--anchor`, a folder within an anchor is linked by anchor too: it's first made an
     anchor of its own, as `hk fs anchor` does, mounted where it was as well, and
     `hk fs ln` says so on stderr. Something under `cid/` or `tags/` has no anchor to

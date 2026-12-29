@@ -38,7 +38,7 @@ hk anchor show <anchor>            # what it is, and its history
 hk view <view> <file> <name>       # what's in a file, as a directory (or file), kept though the file goes: zip, tar, gzip, or a program of the soup's views/
 hk fs ls <path>                    # the names in a directory, or in a view of a file (photos.zip@zip)
 hk fs log <path>                   # each version of what's at a path, as the mount shows it
-hk fs ln [--anchor] <from> <to>    # another name for what's at a path, a directory too, from anywhere: as it is now, an anchor (or with --anchor, a folder made one) live
+hk fs ln [--anchor|--snapshot] <from> <to>  # another name for what's at a path, a directory too, from anywhere: as it is now, an anchor (or with --anchor, a folder made one) live, unless --snapshot
 hk serve add <anchor> <service>    # answer an anchor live from this node's [[serve]] service
 hk shell                           # your shell here, keeping what its commands make from what
 hk derive seen [<path>] [--sign|--forget]   # what they were seen to make, to say so or not

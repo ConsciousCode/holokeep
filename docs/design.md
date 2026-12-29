@@ -254,8 +254,9 @@ Wiki: [Anchors and Names](wiki/Anchors%20and%20Names.md), [Mount](wiki/Mount.md)
 - **A link names what's there now, or names its anchor.** Only an anchor is the same
   thing as it changes, so a link to one is a mount point, and a second name for
   anything else (a file, a directory, what's under `cid/`) is a mark naming its block:
-  nothing copied, and the names apart from then on. To link a folder live, say so
-  (`hk fs ln --anchor`), and it's made an anchor of its own first. The flag names the
+  nothing copied, and the names apart from then on. Either way round is said: to link
+  a folder live (`hk fs ln --anchor`), it's made an anchor of its own first; to link
+  an anchor as it is now, `--snapshot`. The flag names the
   anchor rather than "live", because making one gives the folder its own history and
   sharing, which the person should agree to knowingly.
 - **An anchor can be a server.** Then its path is only where to find it, as with 9P.

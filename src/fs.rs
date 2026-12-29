@@ -579,6 +579,17 @@ pub struct Linked {
     pub anchored: bool,
 }
 
+/// How `link` names what's at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linking {
+    /// An anchor or mount point by its anchor, anything else as it is now
+    AsIs,
+    /// A folder by anchor too, made one first
+    ByAnchor,
+    /// An anchor or mount point as what it is now too
+    Snapshot,
+}
+
 /// Name what's at a path at another, as `ln` would, but a directory too.
 ///
 /// It's taken from anywhere it's found: under `cid/` or `tags/` as well
@@ -588,12 +599,13 @@ pub struct Linked {
 /// An anchor, or a mount point, is named by a mount point of its anchor,
 /// as the mount's `ln` names one, so what's there is the same through
 /// either name. Anything else is named as it is now, by its block,
-/// nothing copied, and the two are apart from then on, as two copies are;
-/// or, `by_anchor`, a folder within an anchor is made an anchor of its
-/// own first, mounted where it was too, as `promote` does, and named as
-/// one. What's under `cid/` or `tags/` has no anchor to follow, so it's
-/// refused by anchor; one of an anchor is linked as it is now that way.
-pub fn link(catalog: &mut Catalog, from: &Path, to: &Path, by_anchor: bool) -> Result<Linked> {
+/// nothing copied, and the two are apart from then on, as two copies are.
+/// `ByAnchor`, a folder within an anchor is made an anchor of its own
+/// first, mounted where it was too, as `promote` does, and named as one;
+/// what's under `cid/` or `tags/` has no anchor to follow, so it's
+/// refused. `Snapshot`, an anchor or mount point is named as what it is
+/// now too.
+pub fn link(catalog: &mut Catalog, from: &Path, to: &Path, linking: Linking) -> Result<Linked> {
     let found = find(catalog, from)?;
     let mounted = found.at.as_ref().map(|at| mount_point(catalog, at)).transpose()?.flatten();
     let anchor_itself = mounted.or_else(|| found.anchor.clone().filter(|_| found.rel.as_os_str().is_empty()));
@@ -602,17 +614,20 @@ pub fn link(catalog: &mut Catalog, from: &Path, to: &Path, by_anchor: bool) -> R
         _ => to.to_path_buf(),
     };
     new_name(catalog, &to)?;
-    let (what, by_anchor, anchored) = match (anchor_itself, found.anchor, by_anchor) {
+    let nothing_yet = || user(format!("{}: nothing yet", from.display()));
+    let (what, by_anchor, anchored) = match (anchor_itself, found.anchor, linking) {
+        (Some(anchor), _, Linking::Snapshot) => (catalog.anchor_value(&anchor)?.ok_or_else(nothing_yet)?, false, false),
         (Some(anchor), ..) => (anchor, true, false),
-        (None, Some(anchor), true) => (promote(catalog, &Located { anchor, rel: found.rel, at: found.at, size: found.size })?, true, true),
-        (None, None, true) => return Err(user(format!("{}: of no anchor, so what's there won't change: link it as it is, without --anchor", from.display()))),
-        (None, _, false) => (found.at.clone().ok_or_else(|| user(format!("{}: nothing yet", from.display())))?, false, false),
+        (None, Some(anchor), Linking::ByAnchor) => (promote(catalog, &Located { anchor, rel: found.rel, at: found.at.clone(), size: found.size })?, true, true),
+        (None, None, Linking::ByAnchor) => return Err(user(format!("{}: of no anchor, so what's there won't change: link it as it is, without --anchor", from.display()))),
+        (None, ..) => (found.at.clone().ok_or_else(nothing_yet)?, false, false),
     };
     let mark = if by_anchor {
         mount_point_of(catalog, &what)?
     } else {
-        // The size the directory naming it says, else any other link's
-        let size = match found.size {
+        // The size the directory naming it says, if it's what's named,
+        // else any other link's
+        let size = match found.size.filter(|_| found.at.as_ref() == Some(&what)) {
             Some(size) => size,
             None => catalog.linked_size(what.multihash())?.unwrap_or_default(),
         };

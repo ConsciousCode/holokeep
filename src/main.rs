@@ -1042,15 +1042,18 @@ enum FsCommand {
     /// mount point is linked by a mount point of its anchor, so changes
     /// show through both names; anything else as it is now, nothing
     /// copied, the two apart from then on, as copies are (what an anchor
-    /// is now, by its CID: `hk fs ln cid/<cid> <to>`). Prints what's
-    /// named, a CID or an anchor
+    /// is now: --snapshot). Prints what's named, a CID or an anchor
     Ln {
         from: PathBuf,
         to: PathBuf,
         /// Link a folder by anchor too: it's made an anchor of its own
         /// first, mounted where it was as well
-        #[arg(long)]
+        #[arg(long, conflicts_with = "snapshot")]
         anchor: bool,
+        /// Link an anchor or mount point as what it is now, apart from
+        /// then on, as anything else is
+        #[arg(long)]
+        snapshot: bool,
     },
     /// List each version of what's at a path, oldest first: each set of
     /// the anchor naming it that changed it, when, by whom, and what it
@@ -5416,8 +5419,9 @@ fn soup_fs(repo: Option<PathBuf>, command: FsCommand) -> anyhow::Result<()> {
             let located = locate(&repo, &path)?;
             out!("{}", fs::promote(&mut repo, &located)?);
         },
-        FsCommand::Ln { from, to, anchor } => {
-            let linked = fs::link(&mut repo, &fs::soup_path(&from), &fs::soup_path(&to), anchor)?;
+        FsCommand::Ln { from, to, anchor, snapshot } => {
+            let linking = if anchor { fs::Linking::ByAnchor } else if snapshot { fs::Linking::Snapshot } else { fs::Linking::AsIs };
+            let linked = fs::link(&mut repo, &fs::soup_path(&from), &fs::soup_path(&to), linking)?;
             if linked.anchored {
                 eprintln!("{} is an anchor of its own now, mounted at {} and at {}", from.display(), from.display(), linked.at.display());
             }
