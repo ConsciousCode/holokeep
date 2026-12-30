@@ -48,3 +48,18 @@ Guard: `whats_copied_to_a_volume_is_put_with_no_transaction_open`
 transaction open; checked to fail without the fix. Found by the main
 thread's wchan, `request_wait_answer` (waiting on FUSE), and rclone's
 log showing `.identity` writes between blocks.
+
+**And then (0.23.12).** On 0.23.9 miny answered pushes in 5 to 28 s:
+`put_block_from` placed a leaf (onto Drive, where space costs least)
+inside its transaction. Now the leaf's placed first and recorded after.
+Guard: `a_leaf_is_put_on_another_volume_with_no_transaction_open`.
+And a start took 24 minutes, listing every shard the node itself had
+written to, as its own stamps made them look changed: the user's point,
+"shouldn't that be kept with the catalog?". Now a change made here to a
+shard as listed (or as last left here) is noted with the mtimes it left
+(`shard_ours`), and catch-up takes such a shard's cache as it is. Guard:
+`a_shard_changed_only_here_isnt_listed_again`, which makes the shard
+unreadable so a listing fails; checked to fail without the skip. What's
+left unguarded: another node stamping between this one's read and its
+own stamp, a round trip's window, misses that node's block till the
+shard changes again (its own catalog has it).

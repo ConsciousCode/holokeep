@@ -5200,12 +5200,23 @@ impl Catalog {
             return Ok("identity".to_owned());
         }
         let prefix = cid_prefix(block.cid(), version);
+        // A leaf's written where it goes before the transaction, not in it:
+        // on a remote volume it's an upload, which every other writer would
+        // wait out. One placed meanwhile by another writer is a copy too
+        let early = if block.cid().codec() == crate::cid::RAW_CODEC && self.placements(key)?.is_empty() {
+            self.place_leaf(block, provenance)?
+        } else {
+            None
+        };
         self.db.atomically(|| {
             let id = self.db.intern(key)?;
             let new_cid = self.db.conn()
                 .prepare_cached("INSERT OR IGNORE INTO block_cids (block, prefix) VALUES (?1, ?2)")?
                 .execute(params![id, prefix])? > 0;
             let placed = if let Some(placed) = self.placements(key)?.into_iter().next() {
+                if let Some(early) = &early {
+                    self.record(id, early)?;
+                }
                 if provenance != Provenance::Unknown {
                     self.named(&placed)?.put_from(block, provenance)?;
                 }
@@ -5213,7 +5224,10 @@ impl Catalog {
                 placed
             }
             else {
-                let placed = self.place(block, provenance)?;
+                let placed = match early {
+                    Some(placed) => placed,
+                    None => self.place(block, provenance)?,
+                };
                 self.record(id, &placed)?;
                 self.commits.borrow_mut().arrived(block);
                 placed

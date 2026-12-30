@@ -378,3 +378,26 @@ fn whats_copied_to_a_volume_is_put_with_no_transaction_open() {
     assert_eq!(puts.get(), 2, "the block and its claim");
     assert_eq!(in_transaction.get(), 0, "none put with a transaction open");
 }
+
+/// A leaf put where space costs least, on another volume, is written there
+/// with no transaction open, to be recorded after: on Drive, blocks pushed
+/// to a node were uploaded one at a time with the write lock held.
+#[test]
+fn a_leaf_is_put_on_another_volume_with_no_transaction_open() {
+    let db = Db::memory().expect("db");
+    let mut catalog = Catalog::standard(db.clone()).expect("router");
+    let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
+    let theirs = Db::memory().expect("db");
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
+    let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
+    catalog.add("remote", volume).expect("add");
+    catalog.load_volumes(&capacities(Some(1000), &[("remote", 1_000_000)]));
+    let leaf = raw(&[7; 100]);
+    put(&catalog, &leaf);
+    assert_eq!(on(&catalog, &leaf), ["remote"], "where space costs least");
+    assert_eq!(puts.get(), 1);
+    assert_eq!(in_transaction.get(), 0, "put with no transaction open");
+    // Put again, it's where it was
+    put(&catalog, &leaf);
+    assert_eq!(on(&catalog, &leaf), ["remote"]);
+}

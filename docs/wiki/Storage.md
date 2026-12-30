@@ -303,7 +303,17 @@ this differently for each kind of volume:
   transaction open, as each look on a remote volume is a round trip, then
   recorded, with the placements it brings, in a transaction of its own.
   What this node added or let go while it was being listed stands: only
-  what's still cached as it was before the listing is changed.
+  what's still cached as it was before the listing is changed. Since
+  0.23.12 a shard only this node has changed since it was listed isn't
+  listed again either: as it changes one, it reads the shard's mtimes
+  first, and if they're as listed, or as it last left them, it notes what
+  they are once it's stamped (`shard_ours`); a catch-up that finds them so
+  takes the cache for what's in the shard. Anything else is listed, so a
+  change by another node is still found. Before, a node that had written
+  across a Google Drive volume listed every shard it wrote to as it
+  started, for 24 minutes. On a filesystem whose directories change their
+  mtime as files come and go, a second write within the second a stamp
+  isn't rewritten makes it listed again, which costs little there.
 - **SQLite**: it uses a 64-bit **generation** number. Whenever a block
   arrives or leaves, database triggers stamp the block's row in the
   `generations` table with one more than the latest generation. A catalog

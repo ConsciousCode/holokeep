@@ -205,6 +205,15 @@ pub(super) fn schema(db: &Db) -> Result<()> {
              mtime INTEGER NOT NULL,
              PRIMARY KEY (dir, shard)
          ) WITHOUT ROWID;
+         -- Each shard's mtime as this node last left it, where no one else
+         -- has changed it since it was listed: caught up with then without
+         -- listing it, as what's cached of it is what this node did.
+         CREATE TABLE IF NOT EXISTS shard_ours (
+             dir INTEGER NOT NULL REFERENCES shard_dirs (id),
+             shard TEXT NOT NULL,
+             mtime INTEGER NOT NULL,
+             PRIMARY KEY (dir, shard)
+         ) WITHOUT ROWID;
          -- Which UnixFS roots each kept file was imported as.
          CREATE TABLE IF NOT EXISTS shard_roots (
              blob INTEGER NOT NULL REFERENCES multihashes (id),

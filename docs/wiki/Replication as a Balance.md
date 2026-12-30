@@ -247,7 +247,9 @@ rule saying which kind of copy is preferred. The preference comes from the sum:
   their blocks come up again. The block and the claims that go along with it
   are written before the transaction that records them (since 0.23.9; before,
   the claims were written inside it, and an audit on a node with a Google
-  Drive volume held the database for minutes).
+  Drive volume held the database for minutes). So is a leaf put where space
+  costs least, as by a push, since 0.23.12: blocks pushed to such a node
+  were uploaded one at a time with the write lock held, up to 28 s a push.
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
 
