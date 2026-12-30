@@ -984,6 +984,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 unless_busy(node.redrive(), "what's underway")?;
                 unless_busy(node.tend(&place.repo), "letting what's expired go, and publishing what's changed")?;
                 unless_busy(node.announce(), "announcing")?;
+                unless_busy(node.carry_late(), "carrying what was said late")?;
                 // What's been added since is copied without waiting out a
                 // calm interval
                 if node.arrived()? {

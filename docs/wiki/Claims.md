@@ -130,6 +130,14 @@ note, where it came from, or anything else. An `attr` claim says it (since
   `prev` names the old one. The same goes for folders, whose contents change
   with every file in them. A file that's renamed and edited before either is
   committed isn't recognized, so its note stays with the old contents.
+- **Even when it's heard late.** A note or tag another device gave a file may
+  reach this one only after the file was saved over here, when there was
+  nothing yet to carry. So each node looks through the signs other devices
+  make, a batch at a time sized to hold its loop about 100 ms. Wherever what
+  they said is of contents that are only an older version, wherever they're
+  named, it's said again of what's at that path now, as it would have been in
+  time (since 0.23.6). What a machine worked out, and `mime:` and `ext:` tags,
+  set nothing going.
 - **Another file's note isn't overwritten.** If the new contents already have
   that attribute, from a claim the old one doesn't descend from (as when a
   noted file is copied over another), they keep their own.

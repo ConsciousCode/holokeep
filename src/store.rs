@@ -34,6 +34,7 @@ use crate::model::Link;
 use crate::multihash::Multihash;
 
 mod attrs;
+pub use attrs::Late;
 mod claims;
 mod compact;
 mod delta;

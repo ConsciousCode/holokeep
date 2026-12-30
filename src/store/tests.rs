@@ -5696,3 +5696,61 @@ fn a_short_name_finds_the_cid_it_ends() {
     repo.keep(&twin).expect("keep");
     assert_eq!(repo.by_short(&short(&claimed)).expect("find").len(), 2);
 }
+
+/// A tag or a note another device gave a file, heard only once the file
+/// had been saved over here, is carried to what's there now, as setting
+/// the anchor would have done had it been heard in time; and the old
+/// version gives the tag up. A scenario's tag missed so, one run in eight.
+#[test]
+fn whats_said_late_of_a_file_saved_over_is_carried_to_it() {
+    let scratch = Scratch::new("carry-late");
+    let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("catalog");
+    let user = crate::keys::Key::generate().expect("key");
+    repo.set_user(&user.id()).expect("user");
+    let device = repo.signer().expect("signer").id();
+    repo.certify(&user, &device).expect("certify");
+    let other = crate::keys::Key::generate().expect("key");
+    repo.certify(&user, &other.id()).expect("certify");
+    let notes = repo.new_anchor().expect("anchor");
+    let first = public_tree(&mut repo, &scratch, "first", &[("page.md", "first")], &[]);
+    repo.set_anchor(&notes, &first).expect("set");
+    let root = repo.root_anchor().expect("root").expect("a root");
+    let top = public_tree(&mut repo, &scratch, "top", &[], &[("notes", &notes)]);
+    repo.set_anchor(&root, &top).expect("set");
+    let at = |repo: &Catalog| crate::fs::find(repo, Path::new("notes/page.md")).expect("find").at.expect("there");
+    let was = at(&repo);
+    // Saved over here before what the other device said arrives
+    let second = public_tree(&mut repo, &scratch, "second", &[("page.md", "second")], &[]);
+    repo.set_anchor(&notes, &second).expect("set");
+    let now = at(&repo);
+    assert_ne!(was, now);
+    // What's worked out, of every file, sets nothing going
+    let typed = Claim::Group(crate::claim::Group::new([was.clone()], crate::claim::tag("mime:text/plain").expect("tag")).expect("group"));
+    let worked = Claim::Attr(crate::claim::Attr::new([was.clone()], "hk.made", Some(crate::claim::Value::Text("by a job".into()))).expect("attr"));
+    for claim in [&typed, &worked] {
+        repo.put_block(&claim.block(), CidVersion::V1).expect("put");
+        sign(&repo, &other, &claim.cid());
+    }
+    let first_look = repo.carry_late(0, 1000).expect("carry");
+    assert_eq!(first_look.carried, 0);
+    let said = crate::claim::tag("said").expect("tag");
+    let tag = Claim::Group(crate::claim::Group::new([was.clone()], said.clone()).expect("group"));
+    let note = Claim::Attr(crate::claim::Attr::new([was.clone()], "xdg.comment", Some(crate::claim::Value::Text("said there".into()))).expect("attr"));
+    for claim in [&tag, &note] {
+        repo.put_block(&claim.block(), CidVersion::V1).expect("put");
+        sign(&repo, &other, &claim.cid());
+    }
+    let claims = repo.claims().expect("claims");
+    assert_eq!(claims.tags(now.multihash()).expect("tags"), Vec::<Link>::new(), "not yet");
+
+    let late = repo.carry_late(first_look.last, 1000).expect("carry");
+    assert_eq!(late.carried, 1);
+    assert_eq!(claims.tags(now.multihash()).expect("tags"), [said], "the tag's of what's there now");
+    assert_eq!(claims.tags(was.multihash()).expect("tags"), Vec::<Link>::new(), "and no longer of what was");
+    let notes_now = repo.attrs_of(now.multihash()).expect("attrs");
+    assert_eq!(notes_now.get("xdg.comment").and_then(|heads| heads.first()).and_then(|(_, attr)| attr.value().cloned()), Some(crate::claim::Value::Text("said there".into())));
+    assert!(!notes_now.contains_key("hk.made"), "nor what was worked out of what was");
+    // Looked at once: from there on, nothing more
+    let again = repo.carry_late(late.last, 1000).expect("carry");
+    assert_eq!((again.looked, again.carried), (0, 0));
+}

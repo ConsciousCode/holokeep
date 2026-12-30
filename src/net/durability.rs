@@ -561,6 +561,16 @@ impl Sightings {
         self.set_cursor("fresh", cursor)
     }
 
+    /// Where carrying what other devices said late has come to, by the
+    /// row of the last sign looked at (`Catalog::carry_late`).
+    pub fn carried(&self) -> Result<i64> {
+        self.cursor("carried")
+    }
+
+    pub fn set_carried(&self, cursor: i64) -> Result<()> {
+        self.set_cursor("carried", cursor)
+    }
+
     /// Where comparing what's said of what's here has come to.
     pub fn compared(&self) -> Result<i64> {
         self.cursor("compared")

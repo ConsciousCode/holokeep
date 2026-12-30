@@ -178,6 +178,7 @@ become. Add a line to the right index for each new note.
 - [a-wrapper-hid-the-batch](lessons/a-wrapper-hid-the-batch.md): parallel flatfs writes never ran, as the Rc a volume holds its store in didn't forward the new defaulted `put_many`; then rclone serialized writes through one `.temp`; guard `a_store_shared_by_rc_puts_its_own_batches`
 - [an-unlink-took-the-write-lock-twice](lessons/an-unlink-took-the-write-lock-twice.md): untag on rm under `tags/` took the write lock the FUSE handler already held, hanging rm in D state; guard `removing_a_file_under_a_tag_untags_it` holds the lock as the handler does
 - [a-set-from-elsewhere-took-what-the-rules-skip](lessons/a-set-from-elsewhere-took-what-the-rules-skip.md): coming into step with another device's set dropped the work directory whole, deleting what the rules skip (`*.part`); guard `what_the_rules_skip_outlasts_a_set_from_elsewhere`
+- [a-tag-heard-after-the-save](lessons/a-tag-heard-after-the-save.md): a tag reaching a node after the file was saved over stayed on the old version (mesh `edits` 1 in 8); guard `whats_said_late_of_a_file_saved_over_is_carried_to_it`
 
 ## Episodes
 

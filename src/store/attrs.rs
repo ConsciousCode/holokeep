@@ -27,6 +27,17 @@ use crate::unixfs::DataType;
 /// neither knowing of the other.
 pub type Heads = Vec<(Link, Attr)>;
 
+/// How far `Catalog::carry_late` came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Late {
+    /// The row of the last sign looked at, to go on from.
+    pub last: Id,
+    /// How many signs were looked at.
+    pub looked: usize,
+    /// How many blocks had what was said of them carried.
+    pub carried: usize,
+}
+
 /// The most claims looked back through for where one came from.
 const FURTHEST: usize = 10_000;
 
@@ -212,6 +223,82 @@ impl Catalog {
             }
         }
         Ok(())
+    }
+
+    /// Say again of what's at a path now what another device said of what
+    /// was there before, heard only once it had been saved over: as
+    /// setting the anchor would have, had it been heard in time. The signs
+    /// looked through are those of other devices after the row `after`, up
+    /// to `most` of them. What a machine worked
+    /// out, and tags of a file's type, which are worked out again of what
+    /// it is now, set nothing going.
+    pub fn carry_late(&self, after: Id, most: usize) -> Result<Late> {
+        let none = Late { last: after, looked: 0, carried: 0 };
+        if self.claims.is_none() {
+            return Ok(none);
+        }
+        let own = self.signer.as_ref().map(|key| key.id().multihash().to_bytes()).unwrap_or_default();
+        let conn = self.db.conn();
+        let signs: Vec<Id> = conn
+            .prepare_cached("SELECT id FROM sign_claims WHERE id > ?1 AND by IS NOT (SELECT id FROM multihashes WHERE multihash = ?2) ORDER BY id LIMIT ?3")?
+            .query_map(rusqlite::params![after, own, i64::try_from(most).unwrap_or(i64::MAX)], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (Some(&last), looked) = (signs.last(), signs.len()) else {
+            return Ok(none);
+        };
+        let mut said: Vec<Vec<u8>> = Vec::new();
+        // What an import says of every file it makes, by the thousand, is
+        // left out here, never read: a tag's name is its identity
+        // multihash's digest, past a code and a length of a byte each
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT m.multihash FROM claim_targets st JOIN claim_keys k ON k.key = st.target
+             JOIN claims c ON c.id = k.claim JOIN multihashes m ON m.id = k.key
+             LEFT JOIN attr_claims a ON a.id = c.id
+             LEFT JOIN group_claims g ON g.id = c.id LEFT JOIN multihashes t ON t.id = g.into_
+             WHERE st.claim = ?1 AND (
+                 (c.kind = 'attr' AND a.name NOT LIKE 'hk.%')
+                 OR (c.kind = 'group' AND CAST(substr(t.multihash, 3) AS TEXT) NOT LIKE 'mime:%' AND CAST(substr(t.multihash, 3) AS TEXT) NOT LIKE 'ext:%')
+             )",
+        )?;
+        for sign in signs {
+            said.extend(stmt.query_map([sign], |row| row.get(0))?.collect::<rusqlite::Result<Vec<Vec<u8>>>>()?);
+        }
+        drop(stmt);
+        let mut targets: Vec<Link> = Vec::new();
+        for multihash in said {
+            let starts = |claim: &Claim| match claim {
+                Claim::Attr(attr) => !attr.name().starts_with(Attr::WORKED_OUT),
+                Claim::Group(group) => crate::claim::tag_name(group.group()).is_some_and(|tag| !tag.starts_with(crate::tags::sniff::MIME) && !tag.starts_with("ext:")),
+                _ => false,
+            };
+            if let Some(claim) = self.claim_at(super::decode_key("claims", &multihash)?.as_ref())?.filter(starts) {
+                for target in claim.target() {
+                    if !targets.contains(target) {
+                        targets.push(target.clone());
+                    }
+                }
+            }
+        }
+        let mut carried = 0usize;
+        for was in targets {
+            let names = self.names_of([was.multihash()])?.pop().unwrap_or_default();
+            if names::may_be_now(&names) {
+                continue;
+            }
+            let mut tags = Vec::new();
+            for (path, _) in names.iter().filter(|(_, standing)| **standing == names::Standing::Older) {
+                let Some(now) = crate::fs::find(self, path).ok().and_then(|found| found.at).filter(|now| *now != was) else {
+                    continue;
+                };
+                tags = self.carry_one(&was, &now)?;
+                carried = carried.saturating_add(1);
+            }
+            // As when it's saved over: an old version gives its tags up
+            for tag in &tags {
+                self.untag(&was, tag)?;
+            }
+        }
+        Ok(Late { last, looked, carried })
     }
 
     /// Say of one block what was said of the one it replaces, or of the

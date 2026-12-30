@@ -221,6 +221,10 @@ const REDIAL_MOST: Duration = Duration::from_mins(1);
 /// behind private ones that never answer, till TCP was through.
 const AT_ONCE: std::num::NonZeroU8 = std::num::NonZeroU8::MAX;
 
+/// The most signs by other devices looked through at once for what they
+/// said late of what's been saved over since (see `Node::carry_late`).
+const CARRIED_AT_ONCE: usize = 256;
+
 /// When each member not connected is next to be dialled, and how long
 /// after that if that fails too.
 #[derive(Debug, Default)]
@@ -428,11 +432,13 @@ struct Paces {
     audit: Pace,
     /// Of blocks members took, whose structure here is noticed to them.
     notice: Pace,
+    /// Of signs by other devices, looked through for what was said late.
+    carry: Pace,
 }
 
 impl Default for Paces {
     fn default() -> Self {
-        Self { trim: Pace::new(trim::BATCH), audit: Pace::new(durability::FRESH), notice: Pace::new(structure::BATCH) }
+        Self { trim: Pace::new(trim::BATCH), audit: Pace::new(durability::FRESH), notice: Pace::new(structure::BATCH), carry: Pace::new(CARRIED_AT_ONCE) }
     }
 }
 
@@ -457,8 +463,9 @@ pub struct Node {
     trims: BTreeMap<TrimId, (u32, Trim)>,
     trim_groups: BTreeMap<TrimId, Group<trim::Report>>,
     trickle_trim: TrickleTrim,
-    /// How many blocks the trickle's trims and audits each take at once.
-    paces: Paces,
+    /// How much each step of upkeep takes at once; boxed, as the node's
+    /// held across awaits, and large.
+    paces: Box<Paces>,
     next_trim: TrimId,
     weighing: Weighing,
     lost_scan: Option<LostScan>,
@@ -830,7 +837,7 @@ impl Node {
             trims: BTreeMap::new(),
             trim_groups: BTreeMap::new(),
             trickle_trim: TrickleTrim::default(),
-            paces: Paces::default(),
+            paces: Box::default(),
             next_trim: 0,
             weighing: Weighing::default(),
             lost_scan: None, written_fetch: None, pins: Pins::default(), online: crate::job::standing::Online::default(),
@@ -3139,6 +3146,24 @@ impl Node {
     pub fn expire(&mut self) -> Result<()> {
         if self.granted.as_ref().and_then(|(_, state)| state.next_expiry()).is_some_and(|until| until <= now_secs()) {
             self.reload()?;
+        }
+        Ok(())
+    }
+
+    /// Carry what other devices said of what's since been saved over here
+    /// to what's there now, some signs at a time (see
+    /// `Catalog::carry_late`), saying so if anything was.
+    pub fn carry_late(&mut self) -> Result<()> {
+        let (began, after) = (Instant::now(), self.sightings.carried()?);
+        let late = self.catalog.carry_late(after, self.paces.carry.size())?;
+        if late.looked == 0 {
+            return Ok(());
+        }
+        self.paces.carry.took(late.looked, began.elapsed());
+        let (last, carried) = (late.last, late.carried);
+        self.sightings.set_carried(last)?;
+        if carried > 0 {
+            eprintln!("what was said late of {carried} files saved over since is said of them as they are now");
         }
         Ok(())
     }
