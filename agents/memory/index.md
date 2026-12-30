@@ -181,6 +181,7 @@ become. Add a line to the right index for each new note.
 - [a-tag-heard-after-the-save](lessons/a-tag-heard-after-the-save.md): a tag reaching a node after the file was saved over stayed on the old version (mesh `edits` 1 in 8); guard `whats_said_late_of_a_file_saved_over_is_carried_to_it`
 - [a-remote-volume-made-every-file-op-slow](lessons/a-remote-volume-made-every-file-op-slow.md): on Drive each file op is a round trip: startup read 936 identity files (9.5 min), trim uploaded inside the write transaction (86 s), an unguarded step died; guard `a_dissolved_claim_known_by_its_name_isnt_read_again`
 - [a-subreaper-that-never-reaped](lessons/a-subreaper-that-never-reaped.md): hk shell adopted orphans as a subreaper and never reaped them; 11,354 zombies
+- [request-ids-are-counted-per-protocol](lessons/request-ids-are-counted-per-protocol.md): an advert and a push shared an id; one audit took the other's answer and the other waited forever (the `thin` flake)
 
 ## Episodes
 

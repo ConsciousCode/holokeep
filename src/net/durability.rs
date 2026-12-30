@@ -1050,8 +1050,15 @@ impl Audit {
         self.pushes.insert(request, (peer, keys));
     }
 
-    pub fn asked(&self, request: OutboundRequestId) -> bool {
-        self.adverts.contains_key(&request) || self.pushes.contains_key(&request)
+    /// Whether this sent an advert as this request. Adverts and pushes are
+    /// counted apart, so one of each may share an id.
+    pub fn advertised(&self, request: OutboundRequestId) -> bool {
+        self.adverts.contains_key(&request)
+    }
+
+    /// Whether this sent a push as this request.
+    pub fn pushed(&self, request: OutboundRequestId) -> bool {
+        self.pushes.contains_key(&request)
     }
 
     /// Take in a member's answer to an advert: its copies, sighted, and

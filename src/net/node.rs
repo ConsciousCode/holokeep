@@ -2840,13 +2840,13 @@ impl Node {
                 if let Some(uid) = self.comparing.asked.remove(&request_id) {
                     return self.notice_claims(peer, uid, &response.otherwise());
                 }
-                if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
+                if let Some((_, audit)) = self.audit_advertising(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     unless_busy(audit.haves(&self.sightings, request_id, response), "noting what a member has")?;
                 }
             },
             request_response::Event::OutboundFailure { request_id, .. } => {
                 self.comparing.asked.remove(&request_id);
-                if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
+                if let Some((_, audit)) = self.audit_advertising(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     audit.advert_failed(request_id);
                 }
             },
@@ -2895,7 +2895,7 @@ impl Node {
                 if let Some((_, trim)) = handed.and_then(|id| self.trims.get_mut(&id)) {
                     trim.kept(request_id, peer, &response);
                     response.sight(&self.catalog, &self.sightings, &peer)?;
-                } else if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
+                } else if let Some((_, audit)) = self.audit_pushing(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     unless_busy(audit.kept(&self.sightings, request_id, response), "noting what a member kept")?;
                 } else {
                     response.sight(&self.catalog, &self.sightings, &peer)?;
@@ -2917,7 +2917,7 @@ impl Node {
                 let handed = self.trims.iter().find(|(_, (_, trim))| trim.pushed(request_id)).map(|(&id, _)| id);
                 if let Some((_, trim)) = handed.and_then(|id| self.trims.get_mut(&id)) {
                     trim.push_failed(request_id);
-                } else if let Some((_, audit)) = self.audit_of(request_id).and_then(|id| self.audits.get_mut(&id)) {
+                } else if let Some((_, audit)) = self.audit_pushing(request_id).and_then(|id| self.audits.get_mut(&id)) {
                     audit.push_failed(request_id);
                 }
                 if let Some(id) = handed {
@@ -3015,8 +3015,16 @@ impl Node {
     }
 
     /// The audit which sent an advert or push.
-    fn audit_of(&self, request: request_response::OutboundRequestId) -> Option<AuditId> {
-        self.audits.iter().find(|(_, (_, audit))| audit.asked(request)).map(|(&id, _)| id)
+    /// The audit that sent an advert as this request.
+    fn audit_advertising(&self, request: request_response::OutboundRequestId) -> Option<AuditId> {
+        self.audits.iter().find(|(_, (_, audit))| audit.advertised(request)).map(|(&id, _)| id)
+    }
+
+    /// The audit that sent a push as this request: the protocols count
+    /// their requests apart, so an advert's id may be a push's too, and
+    /// an answer taken by the wrong audit left the other waiting for good.
+    fn audit_pushing(&self, request: request_response::OutboundRequestId) -> Option<AuditId> {
+        self.audits.iter().find(|(_, (_, audit))| audit.pushed(request)).map(|(&id, _)| id)
     }
 
     /// Fetch the DAG under a root from other members, keeping what's
