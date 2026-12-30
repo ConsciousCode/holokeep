@@ -321,7 +321,11 @@ what its bytes are: still the dissolved claim, by its identity CID, which its
 signatures and tombs name. Its identity CID as a name would run to some 180
 characters, more than rclone's encrypted names leave room for where a
 filesystem allows 255 bytes. One filed by its identity CID, as before, is moved
-to `.identity` when its shard is next listed. A claim sent to
+to `.identity` when its shard is next listed. Listing a shard of `.identity`
+again reads only files whose names aren't already known, since a name is the
+digest of the bytes it holds: on a remote volume each read is a download, and
+a node starting before 0.23.7 once read 936 of them, one at a time, for some
+nine minutes before it answered anything. A claim sent to
 the node that it held only as bytes on such a volume goes in the same way.
 Without this, a member could hold a keep's signature as bytes on a shared
 volume. It would take itself to have the signature and never ask for it, and

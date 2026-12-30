@@ -515,10 +515,13 @@ impl Catalog {
         let (Some(block), Some(id)) = (self.readable(key)?, self.db.lookup(key)?) else {
             return Ok(false);
         };
+        // Written before the transaction, not in it: on a remote volume
+        // it's an upload, which every other writer would wait out. If what
+        // follows fails, the copy's there to be recorded next time
+        let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
+            return Ok(false);
+        };
         self.db.atomically(|| {
-            let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
-                return Ok(false);
-            };
             self.record(id, &placed)?;
             self.carry_claims(key, placed.0)?;
             Ok(true)
@@ -560,10 +563,13 @@ impl Catalog {
         };
         let own = self.droppable_volumes()?;
         let from: Vec<Placement> = self.placements(key)?.into_iter().filter(|(v, _)| own.contains(v) && !filesystem.volumes.contains(v)).collect();
+        // Written before the transaction, not in it: on a remote volume
+        // it's an upload, which every other writer would wait out. If what
+        // follows fails, the copy's there to be recorded next time
+        let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
+            return Ok(false);
+        };
         self.db.atomically(|| {
-            let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
-                return Ok(false);
-            };
             self.record(id, &placed)?;
             self.carry_claims(key, placed.0)?;
             for placement in &from {

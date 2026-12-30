@@ -2973,6 +2973,34 @@ fn a_dissolved_claim_on_a_flatfs_volume_is_filed_by_its_hash() {
     assert!(!before.exists() && file.exists(), "moved");
 }
 
+/// Listed again, a dissolved claim already known by its name isn't read
+/// again to be told: on a remote, each read is a download, and a node
+/// starting once read 936 of them, one at a time, answering nothing.
+#[test]
+fn a_dissolved_claim_known_by_its_name_isnt_read_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("volumes-identity-known");
+    let dir = scratch.path().join("shared");
+    let mut a = ShardStore::open(Db::memory().expect("db"), &dir).expect("shards");
+    // As a volume of its own, it takes whatever it's given
+    a.threshold = None;
+    let leaf = raw(b"leaf");
+    let claim = Claim::Keep(crate::claim::Keep::new([link(&leaf)]).expect("keep")).block();
+    assert_eq!(claim.cid().hashcode(), crate::block::IDENTITY, "dissolved");
+    assert!(matches!(a.put(&claim).expect("put"), Put::Stored));
+    // Another machine sharing the volume reads it once, to learn what it is
+    let b = ShardStore::open(Db::memory().expect("db"), &dir).expect("shards");
+    b.catch_up().expect("catch up");
+    assert!(b.has(claim.cid().multihash()).expect("has"));
+    // Unreadable now, and its shard too recent to trust, so listed again
+    let filed = filed_in(&dir, ".identity");
+    let [file] = filed.as_slice() else { panic!("one claim filed: {filed:?}") };
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let again = b.catch_up();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(again.expect("catch up").removed, Vec::<Multihash>::new(), "known by its name, not read");
+}
+
 #[test]
 fn database_volumes_are_caught_up_with_by_generation() {
     let scratch = Scratch::new("volumes-generations");

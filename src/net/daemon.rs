@@ -1016,7 +1016,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
                 let mut steps = crate::doing::Steps::new("looking for what's lost, with what's missed");
                 walk_missed_holders(&node)?;
                 steps.done("walking what keeps and anchors hold");
-                eprint!("{}", forget_gone_kept(&mut node)?);
+                unless_busy(forget_gone_kept(&mut node).map(|said| eprint!("{said}")), "forgetting kept files gone")?;
                 steps.done("forgetting kept files gone");
                 unless_busy(node.scan_lost().map(drop), "looking for what's lost")?;
                 steps.done("starting the scan");

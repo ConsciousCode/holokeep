@@ -592,6 +592,22 @@ impl ShardStore {
     /// `changes`.
     fn relist(&self, shard: &str, path: &Path, changes: &mut Changes) -> Result<()> {
         let mut found = BTreeMap::new();
+        let cached: Vec<(Id, Vec<u8>)> = self.db.conn()
+            .prepare_cached("SELECT s.blob, m.multihash FROM shard_files s JOIN multihashes m ON m.id = s.blob WHERE s.dir = ?1 AND s.shard = ?2")?
+            .query_map(params![self.id, shard], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let filed = shard.starts_with(IDENTITIES);
+        // What's filed by the digest of its bytes is read to be told, which
+        // on a remote is a download each: only what isn't known by its name
+        // already is
+        let known: HashMap<String, Multihash> = if filed {
+            cached.iter()
+                .filter_map(|(_, bytes)| super::decode_key(NAME, bytes).ok())
+                .map(|blob| (format!("{}.data", filed_as(blob.as_ref())), blob))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let seen = match fs::read_dir(path) {
             Ok(entries) => {
                 let seen = self.seen(shard, path);
@@ -600,9 +616,8 @@ impl ShardStore {
                     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                         continue;
                     };
-                    let filed = shard.starts_with(IDENTITIES);
                     let blob = if filed {
-                        fs::read(&path).ok().and_then(|bytes| identity_of(name, &bytes))
+                        known.get(name).cloned().or_else(|| fs::read(&path).ok().and_then(|bytes| identity_of(name, &bytes)))
                     } else {
                         blob_of(name)
                     };
@@ -627,10 +642,6 @@ impl ShardStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let cached: Vec<(Id, Vec<u8>)> = self.db.conn()
-            .prepare_cached("SELECT s.blob, m.multihash FROM shard_files s JOIN multihashes m ON m.id = s.blob WHERE s.dir = ?1 AND s.shard = ?2")?
-            .query_map(params![self.id, shard], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
         for (id, bytes) in cached {
             if found.remove(&bytes).is_none() {
                 self.uncache(id)?;

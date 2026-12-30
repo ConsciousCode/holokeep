@@ -165,7 +165,13 @@ disk.
   worth less than its space where it is, but worth its space on another of the
   node's volumes, is moved there, rather than handed off or dropped. No copy is
   added. The next trim doesn't move it back, since the copy is worth its space
-  where it went, counted as stored there.
+  where it went, counted as stored there. A trim moves copies for about 100 ms,
+  as long as a step of upkeep holds the node's loop, and leaves the rest as they
+  are for the next one, neither handed off nor dropped. The copy is written
+  before the transaction that records it, not inside it, since on a remote
+  volume writing it is an upload, which every other writer would otherwise wait
+  out (since 0.23.7; before, a trim moving blocks onto Google Drive held the
+  database up to 86 s, and a node on it stopped once on "database is locked").
 - **No two copies on one filesystem.** A copy doesn't move or go to a volume on
   the same device as another copy here, or on the same disk (see
   [[Replication and Retention#Risks]]).

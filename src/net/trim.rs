@@ -509,6 +509,9 @@ impl Trim {
         let (mut now, mut hand) = (Vec::new(), Handing::new());
         let mut sent: BTreeMap<PeerId, u64> = BTreeMap::new();
         let (mut handing, mut moving) = (0u64, 0u64);
+        // Moving onto a slow volume, a remote's, holds the loop: what's not
+        // moved in about a step's time is moved by the next trim
+        let began = std::time::Instant::now();
         for (key, candidate) in &mut self.candidates {
             let Ok(multihash) = <Multihash>::decode(key) else {
                 continue;
@@ -527,12 +530,17 @@ impl Trim {
             // worth its space where it is
             if candidate.worth.is_some() && moving < HANDING {
                 let size = catalog.held_size(multihash.as_ref())?.unwrap_or_default();
-                if let Some(f) = catalog.cheaper_for(multihash.as_ref(), size, candidate.value())?
-                    && catalog.move_to(multihash.as_ref(), f)?
-                {
-                    moving = moving.saturating_add(size);
-                    self.report.moved = self.report.moved.saturating_add(1);
-                    continue;
+                if let Some(f) = catalog.cheaper_for(multihash.as_ref(), size, candidate.value())? {
+                    // Out of time, it's left as it is, to be moved later,
+                    // not let go of or handed off for want of it
+                    if began.elapsed() >= crate::net::pace::HELD {
+                        continue;
+                    }
+                    if catalog.move_to(multihash.as_ref(), f)? {
+                        moving = moving.saturating_add(size);
+                        self.report.moved = self.report.moved.saturating_add(1);
+                        continue;
+                    }
                 }
             }
             // One that holds none makes up for the copy here; what's the
