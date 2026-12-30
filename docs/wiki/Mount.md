@@ -615,7 +615,12 @@ anchor is open for writing or not yet committed. The steps are:
    untouched, and records which conflicts were resolved by keeping the current version.
 2. The contents of the work directory are preserved, moved whole into the shards, so
    that every version stays complete.
-3. The work directory is renamed aside and removed, and its marks are discarded.
+3. The work directory is renamed aside and removed, and its marks are discarded. What
+   the [[Rules]] skip (partial downloads such as `*.part`, by the soup's first rules) is
+   never committed, so it's moved out first, to `.kept-<anchor>` beside the work
+   directory, and back after (since 0.23.5; before, it went with the rest: ten partial
+   downloads were lost so on 2026-12-29). A mount that ends partway through puts it back
+   when it next starts.
 4. The base becomes the anchor's current value.
 
 Each step can be restarted if the mount ends partway through. The result is that the

@@ -3319,6 +3319,26 @@ mod tests {
         soup.commit();
     }
 
+    /// What the rules skip stays in the work directory alone, never
+    /// committed, so it's still there once the mount's in step with a set
+    /// from elsewhere: ten partial downloads went so on 2026-12-29.
+    #[test]
+    fn what_the_rules_skip_outlasts_a_set_from_elsewhere() {
+        let scratch = Scratch::new("mount-elsewhere-skipped");
+        let (soup, anchor, repo) = writable(&scratch);
+        save(&soup, &anchor, crate::rules::FILE, b"*.part skip\n");
+        soup.commit();
+        save(&soup, &anchor, "film.mkv.part", b"half a film");
+        soup.commit();
+        set_elsewhere(&scratch, &repo, &anchor, &[("theirs", Some(b"written there"))]);
+        soup.commit();
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/theirs")), b"written there", "in step");
+        assert_eq!(read(&soup, &format!("anchors/{anchor}/film.mkv.part")), b"half a film", "and what was skipped kept");
+        let catalog = Catalog::open_repo(&repo).expect("catalog");
+        let value = catalog.anchor_value(&anchor).expect("value").expect("value");
+        assert!(!names(&soup, &format!("cid/{value}")).contains(&"film.mkv.part".to_owned()), "still not committed");
+    }
+
     /// What another device sets isn't hidden by, or lost to, what this one
     /// committed before: there's no fork, so nothing to merge.
     #[test]

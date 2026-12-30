@@ -177,6 +177,7 @@ become. Add a line to the right index for each new note.
 - [an-unanswered-want-was-taken-for-missing](lessons/an-unanswered-want-was-taken-for-missing.md): a fetch took a dropped connection's unanswered want for "missing", so reads failed while the only holder was on a hotspot; guards `a_member_whose_connection_dropped_is_asked_again_once_it_s_back`, scenario `rejoined`
 - [a-wrapper-hid-the-batch](lessons/a-wrapper-hid-the-batch.md): parallel flatfs writes never ran, as the Rc a volume holds its store in didn't forward the new defaulted `put_many`; then rclone serialized writes through one `.temp`; guard `a_store_shared_by_rc_puts_its_own_batches`
 - [an-unlink-took-the-write-lock-twice](lessons/an-unlink-took-the-write-lock-twice.md): untag on rm under `tags/` took the write lock the FUSE handler already held, hanging rm in D state; guard `removing_a_file_under_a_tag_untags_it` holds the lock as the handler does
+- [a-set-from-elsewhere-took-what-the-rules-skip](lessons/a-set-from-elsewhere-took-what-the-rules-skip.md): coming into step with another device's set dropped the work directory whole, deleting what the rules skip (`*.part`); guard `what_the_rules_skip_outlasts_a_set_from_elsewhere`
 
 ## Episodes
 

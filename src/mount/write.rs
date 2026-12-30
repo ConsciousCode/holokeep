@@ -365,6 +365,34 @@ const RECONCILE: u32 = 4;
 /// What a work directory's called once it's being let go of, whatever it was.
 const DROPPED: &str = ".dropped-";
 
+/// What's kept of a work directory being let go of is called, as it's moved
+/// aside: what the rules skip.
+const KEPT: &str = ".kept-";
+
+/// Move what's at `kept` to `to`, and what's under it to where nothing is
+/// under `to`, leaving what would replace something, and `kept` once empty.
+fn put_back(kept: &Path, to: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(kept) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return fs::rename(kept, to),
+        Err(e) => return Err(e),
+        Ok(there) if !(there.is_dir() && meta.is_dir()) => return Ok(()),
+        Ok(_) => {},
+    }
+    for entry in fs::read_dir(kept)? {
+        let name = entry?.file_name();
+        put_back(&kept.join(&name), &to.join(&name))?;
+    }
+    match fs::remove_dir(kept) {
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        done => done,
+    }
+}
+
 /// Remove what's left of a work directory being let go of, if there's any.
 fn discard(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
@@ -856,12 +884,23 @@ impl Committer {
         }
         import(catalog, mount, &|| true)?;
         catalog.preserve_in_place(&mount.path, true)?;
+        let skipped = catalog.overlay_skipped(mount)?;
         if let (Some(parent), Some(name)) = (mount.path.parent(), mount.path.file_name())
             && fs::symlink_metadata(&mount.path).is_ok()
         {
             let dropped = parent.join(format!("{DROPPED}{}", name.to_string_lossy()));
+            let kept = parent.join(format!("{KEPT}{}", name.to_string_lossy()));
             discard(&dropped)?;
+            // What the rules skip was never committed, so it's moved aside
+            // and back, not let go of with the rest
+            for rel in &skipped {
+                if let Some(dir) = kept.join(rel).parent() {
+                    fs::create_dir_all(dir)?;
+                }
+                fs::rename(mount.path.join(rel), kept.join(rel))?;
+            }
             fs::rename(&mount.path, &dropped)?;
+            put_back(&kept, &mount.path)?;
             discard(&dropped)?;
         }
         self.imported(&mount.path);
@@ -879,8 +918,13 @@ impl Committer {
         };
         if let Some(work) = &self.filler.work {
             for entry in fs::read_dir(work).into_iter().flatten().flatten() {
-                if entry.file_name().as_bytes().starts_with(DROPPED.as_bytes()) {
+                let name = entry.file_name();
+                if name.as_bytes().starts_with(DROPPED.as_bytes()) {
                     let _ = discard(&entry.path());
+                } else if let Some(of) = name.as_bytes().strip_prefix(KEPT.as_bytes())
+                    && let Err(e) = put_back(&entry.path(), &work.join(std::ffi::OsStr::from_bytes(of)))
+                {
+                    eprintln!("what the rules skip, kept at {}, couldn't be put back: {e}", entry.path().display());
                 }
             }
         }
@@ -2357,6 +2401,25 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    /// What was moved aside goes back under what's there, replacing
+    /// nothing, as when a mount stopped before it was all put back.
+    #[test]
+    fn whats_kept_aside_is_put_back_beside_whats_there() {
+        let scratch = crate::testutil::Scratch::new("put-back");
+        let (kept, to) = (scratch.path().join(".kept-a"), scratch.path().join("a"));
+        fs::create_dir_all(kept.join("dir")).expect("mkdir");
+        fs::create_dir_all(to.join("dir")).expect("mkdir");
+        fs::write(kept.join("dir/film.part"), b"half").expect("write");
+        fs::write(kept.join("both.part"), b"aside").expect("write");
+        fs::write(to.join("both.part"), b"there").expect("write");
+        put_back(&kept, &to).expect("put back");
+        assert_eq!(fs::read(to.join("dir/film.part")).expect("read"), b"half");
+        assert_eq!(fs::read(to.join("both.part")).expect("read"), b"there", "nothing replaced");
+        assert_eq!(fs::read(kept.join("both.part")).expect("read"), b"aside", "and what would have, left");
+        assert!(!kept.join("dir").exists(), "what's empty gone");
+        put_back(&scratch.path().join(".kept-none"), &to).expect("nothing to put back");
     }
 
     #[test]

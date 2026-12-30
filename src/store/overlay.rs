@@ -643,6 +643,57 @@ impl Catalog {
         Ok(Some(shown))
     }
 
+    /// What of an overlay's work directory the rules skip and the anchor
+    /// doesn't have, by path within it: what's there alone, never
+    /// committed, so letting go of the work directory must keep it.
+    pub fn overlay_skipped(&self, mount: &Mount) -> Result<Vec<PathBuf>> {
+        let value = self.anchor_shown(&mount.anchor)?;
+        let ruled: Ruled = vec![(PathBuf::new(), std::sync::Arc::new(self.watch_rules()?))];
+        let mut skipped = Vec::new();
+        self.skipped_under(&mount.path, Path::new(""), value.as_ref(), &ruled, &mut skipped)?;
+        Ok(skipped)
+    }
+
+    /// What the rules skip in a directory of a work directory and under
+    /// it, as `overlay_node` skips it: only what's new there.
+    fn skipped_under(&self, work: &Path, rel: &Path, value: Option<&Link>, ruled: &Ruled, skipped: &mut Vec<PathBuf>) -> Result<()> {
+        let at = if rel.as_os_str().is_empty() { work.to_path_buf() } else { work.join(rel) };
+        if !fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        let had: BTreeMap<Vec<u8>, Link> = match value {
+            Some(dir) if dir.codec() != RAW_CODEC && matches!(export::stat(self, dir), Ok(export::Kind::Directory(_))) => {
+                export::list(self, dir)?.into_iter().map(|entry| (entry.name, entry.cid)).collect()
+            },
+            _ => BTreeMap::new(),
+        };
+        let mut ruled = ruled.clone();
+        let committed = || had.get(crate::rules::FILE.as_bytes()).and_then(|cid| export::read_at(self, cid, 0, crate::rules::MOST).ok());
+        if let Some(text) = fs::read(at.join(crate::rules::FILE)).ok().or_else(committed) {
+            ruled.push((rel.to_path_buf(), std::sync::Arc::new(crate::rules::Rules::parse(&String::from_utf8_lossy(&text)).0)));
+        }
+        for entry in fs::read_dir(&at)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let child = rel.join(&name);
+            let is_dir = entry.file_type()?.is_dir();
+            let was = had.get(name.as_bytes());
+            if was.is_none() {
+                let settings = ruled.iter().fold(crate::rules::Settings::default(), |settings, (from, rules)| {
+                    rules.apply(settings, child.strip_prefix(from).unwrap_or(&child), is_dir, None)
+                });
+                if settings.skipped() {
+                    skipped.push(child);
+                    continue;
+                }
+            }
+            if is_dir {
+                self.skipped_under(work, &child, was, &ruled, skipped)?;
+            }
+        }
+        Ok(())
+    }
+
     /// What of an overlay's work directory may be folded into the soup
     /// (see [`Self::fold`]), by path within it: each file and symlink, and
     /// each directory after what's in it.
