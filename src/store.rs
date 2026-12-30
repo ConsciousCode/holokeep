@@ -226,10 +226,12 @@ pub trait Store: BlockIndex + BlockSource + BlockStore {
     }
 
     /// Bring whatever the store caches up to date with what it holds,
-    /// cheaply, returning what changed. Only stores others can write to
+    /// cheaply, handing `take` what changed, each part inside the
+    /// transaction that records it. Only stores others can write to
     /// change without being told.
-    fn catch_up(&self) -> Result<Changes> {
-        Ok(Changes::default())
+    fn catch_up(&self, take: &mut dyn FnMut(Changes) -> Result<()>) -> Result<()> {
+        let _ = take;
+        Ok(())
     }
 
     /// Rebuild whatever the store caches from what it holds, however long
@@ -2458,43 +2460,57 @@ impl Catalog {
     /// writing to a shared one. Returns how many placements were added
     /// and removed.
     pub fn catch_up(&self) -> Result<(usize, usize)> {
-        self.db.reading_first(|| {
-            let (mut added, mut removed) = (0usize, 0usize);
-            for (v, volume) in self.volumes.iter().enumerate() {
-                if let Some(db) = self.foreign_db(v) {
-                    let (more, fewer) = self.catch_up_db(v, db)?;
+        let (mut added, mut removed) = (0usize, 0usize);
+        for (v, volume) in self.volumes.iter().enumerate() {
+            if let Some(db) = self.foreign_db(v) {
+                let (more, fewer) = self.db.reading_first(|| self.catch_up_db(v, db))?;
+                added = added.saturating_add(more);
+                removed = removed.saturating_add(fewer);
+                continue;
+            }
+            // A store looks with no transaction open, as each look may be
+            // a round trip, and hands on what changed in the transaction
+            // recording it
+            for store in volume.stores() {
+                store.catch_up(&mut |changes| {
+                    let (more, fewer) = self.take_changes(v, store.as_ref(), &changes)?;
                     added = added.saturating_add(more);
                     removed = removed.saturating_add(fewer);
-                    continue;
-                }
-                for store in volume.stores() {
-                    let changes = store.catch_up()?;
-                    for key in &changes.added {
-                        let id = self.db.intern(key.as_ref())?;
-                        // A dissolved claim carried here is read, never
-                        // placed: it's its CID, so it's anyone's
-                        if key.code() == IDENTITY {
-                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
-                            continue;
-                        }
-                        if self.record(id, &(v, store.name().to_owned()))? {
-                            added = added.saturating_add(1);
-                            if store.refs().is_none() {
-                                self.reindex_links(store.as_ref(), id, key.as_ref())?;
-                            }
-                            self.index_found_claim(store.as_ref(), id, key.as_ref())?;
-                            self.found_writer(v)?;
-                        }
-                    }
-                    for key in &changes.removed {
-                        if let Some(id) = self.db.lookup(key.as_ref())? {
-                            removed = removed.saturating_add(self.unrecord(id, v)?);
-                        }
-                    }
-                }
+                    Ok(())
+                })?;
             }
-            Ok((added, removed))
-        })
+        }
+        Ok((added, removed))
+    }
+
+    /// Place what a store on volume `v` gained without being told, and
+    /// unplace what it lost. Returns how many placements were added and
+    /// removed.
+    fn take_changes(&self, v: usize, store: &dyn Store, changes: &Changes) -> Result<(usize, usize)> {
+        let (mut added, mut removed) = (0usize, 0usize);
+        for key in &changes.added {
+            let id = self.db.intern(key.as_ref())?;
+            // A dissolved claim carried here is read, never
+            // placed: it's its CID, so it's anyone's
+            if key.code() == IDENTITY {
+                self.index_found_claim(store, id, key.as_ref())?;
+                continue;
+            }
+            if self.record(id, &(v, store.name().to_owned()))? {
+                added = added.saturating_add(1);
+                if store.refs().is_none() {
+                    self.reindex_links(store, id, key.as_ref())?;
+                }
+                self.index_found_claim(store, id, key.as_ref())?;
+                self.found_writer(v)?;
+            }
+        }
+        for key in &changes.removed {
+            if let Some(id) = self.db.lookup(key.as_ref())? {
+                removed = removed.saturating_add(self.unrecord(id, v)?);
+            }
+        }
+        Ok((added, removed))
     }
 
     /// Catch up with a database volume, from the generation after the
@@ -5601,7 +5617,7 @@ impl BlockSink for Catalog {
 impl<T: Store + ?Sized> Store for Rc<T> {
     fn name(&self) -> &'static str { (**self).name() }
     fn refs(&self) -> Option<&dyn RefIndex> { (**self).refs() }
-    fn catch_up(&self) -> Result<Changes> { (**self).catch_up() }
+    fn catch_up(&self, take: &mut dyn FnMut(Changes) -> Result<()>) -> Result<()> { (**self).catch_up(take) }
     fn rescan(&self) -> Result<()> { (**self).rescan() }
     fn remove(&self, key: Key<'_>) -> Result<Option<u64>> { (**self).remove(key) }
     fn size_of(&self, key: Key<'_>) -> Result<Option<u64>> { (**self).size_of(key) }

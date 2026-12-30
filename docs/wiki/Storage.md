@@ -242,7 +242,7 @@ SQLite has been told to wait. Holokeep handles this with two functions:
 - `Db::atomically` takes the write lock before the transaction starts, and
   waits for the lock if necessary.
 - `Db::reading_first` is for work that usually only reads, such as catching
-  up (noticing what others wrote to a shared volume; see below). It starts
+  up with a database volume (noticing what others wrote to it; see below). It starts
   without the write lock, so it isn't held up. If it turns out to need to
   write while another writer is active, it's rolled back and run again, this
   time waiting for the lock.
@@ -299,7 +299,11 @@ this differently for each kind of volume:
   stamp for each shard it changed, `.stamps/<shard>`, at most once a second
   each, and a shard counts as changed if either mtime has. The stamps share
   one directory, so on a filesystem that asks a server to list, they're all
-  had in one request.
+  had in one request. Since 0.23.8 each changed shard is listed with no
+  transaction open, as each look on a remote volume is a round trip, then
+  recorded, with the placements it brings, in a transaction of its own.
+  What this node added or let go while it was being listed stands: only
+  what's still cached as it was before the listing is changed.
 - **SQLite**: it uses a 64-bit **generation** number. Whenever a block
   arrives or leaves, database triggers stamp the block's row in the
   `generations` table with one more than the latest generation. A catalog

@@ -2990,15 +2990,20 @@ fn a_dissolved_claim_known_by_its_name_isnt_read_again() {
     assert!(matches!(a.put(&claim).expect("put"), Put::Stored));
     // Another machine sharing the volume reads it once, to learn what it is
     let b = ShardStore::open(Db::memory().expect("db"), &dir).expect("shards");
-    b.catch_up().expect("catch up");
+    b.catch_up(&mut |_| Ok(())).expect("catch up");
     assert!(b.has(claim.cid().multihash()).expect("has"));
     // Unreadable now, and its shard too recent to trust, so listed again
     let filed = filed_in(&dir, ".identity");
     let [file] = filed.as_slice() else { panic!("one claim filed: {filed:?}") };
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
-    let again = b.catch_up();
+    let mut removed = Vec::new();
+    let again = b.catch_up(&mut |changes| {
+        removed.extend(changes.removed);
+        Ok(())
+    });
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    assert_eq!(again.expect("catch up").removed, Vec::<Multihash>::new(), "known by its name, not read");
+    again.expect("catch up");
+    assert_eq!(removed, Vec::<Multihash>::new(), "known by its name, not read");
 }
 
 #[test]

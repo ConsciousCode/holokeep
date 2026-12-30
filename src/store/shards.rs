@@ -586,11 +586,19 @@ impl ShardStore {
         self.stamp(&home(blob))
     }
 
-    /// List a shard again, bringing the cache up to date with it and
-    /// recording its mtime as of before it was listed. A shard that's
-    /// gone lists as empty. Adds the blocks it gained and lost to
-    /// `changes`.
+    /// List a shard again and bring the cache up to date with it, adding
+    /// the blocks it gained and lost to `changes`.
     fn relist(&self, shard: &str, path: &Path, changes: &mut Changes) -> Result<()> {
+        let listing = self.list(shard, path)?;
+        self.record(listing, changes)
+    }
+
+    /// List a shard, writing nothing to the database: on a remote volume
+    /// each look is a round trip, which mustn't hold the write lock. Its
+    /// mtime is as of before it was listed, and what's cached as of before
+    /// that, so a block this node adds or lets go meanwhile isn't mistaken
+    /// for one another node did. A shard that's gone lists as empty.
+    fn list(&self, shard: &str, path: &Path) -> Result<Listing> {
         let mut found = BTreeMap::new();
         let cached: Vec<(Id, Vec<u8>)> = self.db.conn()
             .prepare_cached("SELECT s.blob, m.multihash FROM shard_files s JOIN multihashes m ON m.id = s.blob WHERE s.dir = ?1 AND s.shard = ?2")?
@@ -642,8 +650,17 @@ impl ShardStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        Ok(Listing { shard: shard.to_owned(), cached, found, seen })
+    }
+
+    /// Bring the cache up to date with a shard as listed, adding the
+    /// blocks it gained and lost to `changes`. What this node cached or
+    /// let go since the listing stands: only what's still as it was when
+    /// listed is changed.
+    fn record(&self, listing: Listing, changes: &mut Changes) -> Result<()> {
+        let Listing { shard, cached, mut found, seen } = listing;
         for (id, bytes) in cached {
-            if found.remove(&bytes).is_none() {
+            if found.remove(&bytes).is_none() && self.is_cached(id)? {
                 self.uncache(id)?;
                 let blob = super::decode_key(NAME, &bytes)?;
                 if !is_part(blob.as_ref()) && !self.is_kept_file(id)? {
@@ -652,8 +669,12 @@ impl ShardStore {
             }
         }
         for (blob, size) in found.into_values() {
+            let id = self.db.intern(blob.as_ref())?;
+            if self.is_cached(id)? {
+                continue;
+            }
             self.cache(blob.as_ref(), size)?;
-            if !is_part(blob.as_ref()) && !self.is_kept_file(self.db.intern(blob.as_ref())?)? {
+            if !is_part(blob.as_ref()) && !self.is_kept_file(id)? {
                 changes.added.push(blob);
             }
         }
@@ -667,6 +688,33 @@ impl ShardStore {
         };
         Ok(())
     }
+
+    /// Whether a blob's cached as here.
+    fn is_cached(&self, blob: Id) -> Result<bool> {
+        Ok(self.db.conn().prepare_cached("SELECT 1 FROM shard_files WHERE dir = ?1 AND blob = ?2")?.exists([self.id, blob])?)
+    }
+
+    /// List a shard, then record it and hand on what it gained and lost,
+    /// together, in a transaction of their own.
+    fn catch_up_shard(&self, shard: &str, path: &Path, take: &mut dyn FnMut(Changes) -> Result<()>) -> Result<()> {
+        let listing = self.list(shard, path)?;
+        self.db.atomically(|| {
+            let mut changes = Changes::default();
+            self.record(listing, &mut changes)?;
+            take(changes)
+        })
+    }
+}
+
+/// A shard as listed, before it's recorded.
+struct Listing {
+    shard: String,
+    /// What was cached of it just before.
+    cached: Vec<(Id, Vec<u8>)>,
+    /// What's in it, by multihash, with each one's size.
+    found: BTreeMap<Vec<u8>, (Multihash, u64)>,
+    /// Its mtime, or none if it's gone.
+    seen: Option<i64>,
 }
 
 impl Store for ShardStore {
@@ -690,31 +738,29 @@ impl Store for ShardStore {
     }
 
     /// List again only the shards whose mtime or stamp has changed since
-    /// they were last listed, and forget those which are gone.
-    fn catch_up(&self) -> Result<Changes> {
-        self.db.atomically(|| {
-            let mut changes = Changes::default();
-            let mut listed = Vec::new();
-            for (shard, path) in self.shards()? {
-                let seen: Option<i64> = self.db.conn()
-                    .prepare_cached("SELECT mtime FROM shard_mtimes WHERE dir = ?1 AND shard = ?2")?
-                    .query_row(params![self.id, shard], |row| row.get(0))
-                    .optional()?;
-                // Zero is a shard that was too recent to trust
-                if seen.is_none_or(|seen| seen == 0 || seen != self.seen(&shard, &path)) {
-                    self.relist(&shard, &path, &mut changes)?;
-                }
-                listed.push(shard);
+    /// they were last listed, and forget those which are gone: each shard
+    /// listed with no transaction open, then recorded in one of its own.
+    fn catch_up(&self, take: &mut dyn FnMut(Changes) -> Result<()>) -> Result<()> {
+        let mut listed = Vec::new();
+        for (shard, path) in self.shards()? {
+            let seen: Option<i64> = self.db.conn()
+                .prepare_cached("SELECT mtime FROM shard_mtimes WHERE dir = ?1 AND shard = ?2")?
+                .query_row(params![self.id, shard], |row| row.get(0))
+                .optional()?;
+            // Zero is a shard that was too recent to trust
+            if seen.is_none_or(|seen| seen == 0 || seen != self.seen(&shard, &path)) {
+                self.catch_up_shard(&shard, &path, take)?;
             }
-            let known: Vec<String> = self.db.conn()
-                .prepare_cached("SELECT DISTINCT shard FROM shard_files WHERE dir = ?1")?
-                .query_map([self.id], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            for shard in known.iter().filter(|shard| !listed.contains(shard)) {
-                self.relist(shard, &self.dir.join(shard), &mut changes)?;
-            }
-            Ok(changes)
-        })
+            listed.push(shard);
+        }
+        let known: Vec<String> = self.db.conn()
+            .prepare_cached("SELECT DISTINCT shard FROM shard_files WHERE dir = ?1")?
+            .query_map([self.id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for shard in known.iter().filter(|shard| !listed.contains(shard)) {
+            self.catch_up_shard(shard, &self.dir.join(shard), take)?;
+        }
+        Ok(())
     }
 
     fn size_of(&self, key: Key<'_>) -> Result<Option<u64>> {
@@ -828,5 +874,42 @@ impl BlockStore for ShardStore {
             }
         }
         puts.into_iter().map(|put| put.unwrap_or_else(|| Err(Error::Io(io::Error::other("a writer thread was lost"))))).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cid::Cidv1Spec;
+    use crate::testutil::Scratch;
+
+    /// What this node adds or lets go while a shard's being listed, with
+    /// no transaction open, isn't taken for what another node did.
+    #[test]
+    fn whats_done_here_while_a_shard_is_listed_stands() {
+        let scratch = Scratch::new("shards-listed-meanwhile");
+        let mut store = ShardStore::open(Db::memory().expect("db"), &scratch.path().join("shards")).expect("shards");
+        store.threshold = None;
+        let block = Block::hash(Cidv1Spec::default(), b"added meanwhile".to_vec().into());
+        let key = block.cid().multihash();
+        let shard = home(key);
+        let path = scratch.path().join("shards").join(&shard);
+        // A listing takes what's cached, then reads the shard: here a
+        // block's added between the two
+        let before = store.list(&shard, &path).expect("list");
+        assert!(matches!(store.put(&block).expect("put"), Put::Stored));
+        let after = store.list(&shard, &path).expect("list");
+        let mut changes = Changes::default();
+        store.record(Listing { cached: before.cached, ..after }, &mut changes).expect("record");
+        assert!(store.has(key).expect("has"), "still cached");
+        assert!(changes.added.is_empty() && changes.removed.is_empty(), "nothing anyone else did: {changes:?}");
+        // And here one's let go between the two
+        let before = store.list(&shard, &path).expect("list");
+        store.forget(key).expect("forget");
+        let after = store.list(&shard, &path).expect("list");
+        let mut changes = Changes::default();
+        store.record(Listing { cached: before.cached, ..after }, &mut changes).expect("record");
+        assert!(!store.has(key).expect("has"), "not cached again");
+        assert!(changes.added.is_empty() && changes.removed.is_empty(), "nothing anyone else did: {changes:?}");
     }
 }

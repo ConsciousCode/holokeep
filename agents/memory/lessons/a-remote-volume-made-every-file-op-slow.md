@@ -27,3 +27,12 @@ I/O on a volume inside a transaction; never read a file to learn what a
 cache already knows by its name; bound by time, not bytes, what a step on
 the node's loop does to a volume. And every step on the loop that touches
 the database goes through `unless_busy`.
+
+**Later (0.23.8).** Catch-up had the same flaw: `Catalog::catch_up` ran
+every store's listing inside one `reading_first` transaction, which took
+the write lock at its first write and kept it through every listing
+after. Now each shard is listed with no transaction open and recorded in
+its own; recording changes only what's still cached as it was before the
+listing, so this node's own puts and forgets meanwhile stand. Guard:
+`whats_done_here_while_a_shard_is_listed_stands` (src/store/shards.rs),
+checked to fail without the guard.
