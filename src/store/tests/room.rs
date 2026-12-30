@@ -316,3 +316,65 @@ fn whats_stored_is_counted_as_it_changes() {
     let stored: u64 = router.filesystems().expect("filesystems").iter().map(Filesystem::stored).sum();
     assert_eq!(i64::try_from(stored).ok(), Some(before.iter().map(|&(_, bytes)| bytes).sum()));
 }
+
+/// A store that notes, as each block's put in it, whether the catalog had
+/// a transaction open: on a remote volume each put is an upload.
+struct Watched {
+    inner: RawStore,
+    catalog: Db,
+    puts: Rc<std::cell::Cell<usize>>,
+    in_transaction: Rc<std::cell::Cell<usize>>,
+}
+
+impl BlockIndex for Watched {
+    fn has(&self, key: Key<'_>) -> Result<bool> { self.inner.has(key) }
+    fn keys(&self) -> Result<Vec<Multihash>> { self.inner.keys() }
+}
+
+impl BlockSource for Watched {
+    fn get(&self, key: Key<'_>) -> Result<Option<Vec<u8>>> { self.inner.get(key) }
+}
+
+impl BlockStore for Watched {
+    fn put(&self, block: &Block) -> Result<Put> {
+        self.puts.set(self.puts.get().saturating_add(1));
+        if !self.catalog.conn().is_autocommit() {
+            self.in_transaction.set(self.in_transaction.get().saturating_add(1));
+        }
+        self.inner.put(block)
+    }
+}
+
+impl Store for Watched {
+    fn name(&self) -> &'static str { self.inner.name() }
+    fn remove(&self, key: Key<'_>) -> Result<Option<u64>> { self.inner.remove(key) }
+}
+
+/// A block copied to another volume, and the claims that go along, are
+/// put there with no transaction open, to be recorded after: on Drive,
+/// claims put inside one held every other writer for minutes.
+#[test]
+fn whats_copied_to_a_volume_is_put_with_no_transaction_open() {
+    let db = Db::memory().expect("db");
+    let mut catalog = Catalog::standard(db.clone()).expect("router");
+    let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
+    let theirs = Db::memory().expect("db");
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
+    let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
+    catalog.add("remote", volume).expect("add");
+    catalog.load_volumes(&capacities(Some(1000), &[("remote", 1000)]));
+    let leaf = raw(b"a leaf");
+    put(&catalog, &leaf);
+    let data = crate::dagcbor::to_vec(&crate::model::Ipld::List(vec![crate::model::Ipld::Link(leaf.cid().clone().into())])).expect("encode");
+    let structure = Block::hash(Cidv1Spec::new(DAG_CBOR_CODEC, MultihashFunc::Sha2_256), data.into());
+    put(&catalog, &structure);
+    let keep = Claim::Keep(crate::claim::Keep::new(vec![structure.cid().clone().into(), raw(b"elsewhere").cid().clone().into()]).expect("keep")).block();
+    put(&catalog, &keep);
+    let key = structure.cid().multihash();
+    let f = catalog.second_for(key, 100, 1.0).expect("second").expect("somewhere");
+    assert!(catalog.copy_onto(key, f).expect("copy"));
+    assert_eq!(on(&catalog, &structure), ["db", "remote"]);
+    assert_eq!(on(&catalog, &keep), ["db", "remote"], "its claim went along");
+    assert_eq!(puts.get(), 2, "the block and its claim");
+    assert_eq!(in_transaction.get(), 0, "none put with a transaction open");
+}

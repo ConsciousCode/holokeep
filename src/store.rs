@@ -2678,18 +2678,24 @@ impl Catalog {
     /// CID, or as a row where the volume has a claims form; it's never a
     /// placement, being anyone's. Claims are a few hundred bytes, so
     /// they're not weighed against the space.
-    pub(crate) fn carry_claims(&self, key: Key<'_>, v: usize) -> Result<()> {
+    ///
+    /// Put with no transaction open, as on a remote volume each is an
+    /// upload, which every other writer would wait out: returns the
+    /// placements to record, in the transaction recording the block's.
+    pub(crate) fn carry_claims(&self, key: Key<'_>, v: usize) -> Result<Vec<(Id, Placement)>> {
         let mut seen = std::iter::once(key.to_bytes()).collect();
         let (precipitated, dissolved) = self.claims_following(&mut seen, self.claims_about(key)?, true)?;
+        let mut placed = Vec::new();
         for claim in precipitated {
             if let (Some(id), Some(block)) = (self.db.lookup(claim.as_ref())?, self.readable(claim.as_ref())?)
                 && !self.placements(claim.as_ref())?.iter().any(|&(held, _)| held == v)
+                && let Some(store) = self.put_into(v, &block)?
             {
-                self.copy_into(v, id, &block)?;
+                placed.push((id, (v, store)));
             }
         }
         self.copy_dissolved(v, &dissolved)?;
-        Ok(())
+        Ok(placed)
     }
 
     /// Index a block found on a volume as a claim, if it's a small one that
@@ -3676,19 +3682,29 @@ impl Catalog {
         failed.map_or(Ok(taken), Err)
     }
 
-    /// Put a block in the first of a volume's stores which takes it.
-    /// Returns whether one did.
+    /// Put a block in the first of a volume's stores which takes it, and
+    /// record it there. Returns whether one did.
+    #[cfg(test)]
     fn copy_into(&self, v: usize, id: Id, block: &Block) -> Result<bool> {
-        let Some(volume) = self.volumes.get(v) else {
+        let Some(store) = self.put_into(v, block)? else {
             return Ok(false);
+        };
+        self.record(id, &(v, store))?;
+        Ok(true)
+    }
+
+    /// Put a block in the first of a volume's stores which takes it,
+    /// recording nothing. Returns that store's name.
+    fn put_into(&self, v: usize, block: &Block) -> Result<Option<String>> {
+        let Some(volume) = self.volumes.get(v) else {
+            return Ok(None);
         };
         for store in volume.stores() {
             if store.put(block)? == Put::Stored {
-                self.record(id, &(v, store.name().to_owned()))?;
-                return Ok(true);
+                return Ok(Some(store.name().to_owned()));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// A block as it can be read now, under the first CID it was put with,

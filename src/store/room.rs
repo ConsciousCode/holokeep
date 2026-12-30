@@ -521,9 +521,13 @@ impl Catalog {
         let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
             return Ok(false);
         };
+        // Its claims too
+        let claims = self.carry_claims(key, placed.0)?;
         self.db.atomically(|| {
             self.record(id, &placed)?;
-            self.carry_claims(key, placed.0)?;
+            for (claim, placement) in &claims {
+                self.record(*claim, placement)?;
+            }
             Ok(true)
         })
     }
@@ -569,9 +573,13 @@ impl Catalog {
         let Some(placed) = self.place_on(f, &block, Provenance::Unknown)? else {
             return Ok(false);
         };
+        // Its claims too
+        let claims = self.carry_claims(key, placed.0)?;
         self.db.atomically(|| {
             self.record(id, &placed)?;
-            self.carry_claims(key, placed.0)?;
+            for (claim, placement) in &claims {
+                self.record(*claim, placement)?;
+            }
             for placement in &from {
                 if let Some(bytes) = self.named(placement)?.remove(key)? {
                     self.gave(placement.0, bytes);

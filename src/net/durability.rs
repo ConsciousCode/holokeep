@@ -927,8 +927,13 @@ impl Holding {
 /// Settle for a second copy of a block here, on another of this node's
 /// volumes, if one's worth what space costs there: what it adds to the
 /// volumes holding the block, as the node holding it is counted already.
-/// Returns whether one was made.
-fn settle_here(catalog: &Catalog, key: Key<'_>, worth: Option<Worth>, now: Counts) -> Result<bool> {
+/// Returns whether one was made. Only while the step that began at `began`
+/// hasn't held the loop for long: on a remote volume each copy is an
+/// upload, and what's left is seen to as its block comes up again.
+fn settle_here(catalog: &Catalog, key: Key<'_>, worth: Option<Worth>, now: Counts, began: Instant) -> Result<bool> {
+    if began.elapsed() >= super::pace::HELD {
+        return Ok(false);
+    }
     let Some(worth) = worth.filter(|_| now.nodes > 0) else {
         return Ok(false);
     };
@@ -976,6 +981,7 @@ impl Audit {
         scales: Scales,
         keys: impl IntoIterator<Item = Multihash>,
     ) -> Result<(Self, Vec<Advert>)> {
+        let began = Instant::now();
         sightings.expire_in_turn()?;
         let mut audit = Self {
             me,
@@ -1013,7 +1019,7 @@ impl Audit {
             if !holding.wants(have, scales.cost) && !sightings.stale(key.as_ref())? {
                 // No member would take one, so it settles for another disk
                 // here, if that's worth its space
-                if own && !ours.is_empty() && settle_here(catalog, key.as_ref(), holding.worth, have)? {
+                if own && !ours.is_empty() && settle_here(catalog, key.as_ref(), holding.worth, have, began)? {
                     audit.report.here = audit.report.here.saturating_add(1);
                 }
                 continue;
@@ -1137,6 +1143,7 @@ impl Audit {
         }
         let first = self.rounds == 0;
         self.rounds = self.rounds.saturating_add(1);
+        let began = Instant::now();
         let mut targets: BTreeMap<PeerId, Vec<Vec<u8>>> = BTreeMap::new();
         let mut settled = Vec::new();
         for (key, holding) in &mut self.blocks {
@@ -1157,7 +1164,7 @@ impl Audit {
                 // No member takes it, so it settles for another disk here
                 if holding.holders.get(&self.me).is_some_and(|ours| !ours.is_empty())
                     && let Ok(multihash) = decode(key)
-                    && settle_here(catalog, multihash.as_ref(), holding.worth, now)?
+                    && settle_here(catalog, multihash.as_ref(), holding.worth, now, began)?
                 {
                     self.report.here = self.report.here.saturating_add(1);
                 }

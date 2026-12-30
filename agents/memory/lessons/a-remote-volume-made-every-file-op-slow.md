@@ -36,3 +36,15 @@ its own; recording changes only what's still cached as it was before the
 listing, so this node's own puts and forgets meanwhile stand. Guard:
 `whats_done_here_while_a_shard_is_listed_stands` (src/store/shards.rs),
 checked to fail without the guard.
+
+**And later (0.23.9).** On 0.23.8 miny's audit still held the database
+for 4+ minutes: `copy_onto` wrote the block before its transaction, but
+`carry_claims`, inside it, wrote the block's claims onto Drive too, and
+`Audit::start` made such second copies for every block of its sample,
+with no time bound. Claims are now put before the transaction and only
+recorded in it, and an audit settles copies here for at most `HELD`.
+Guard: `whats_copied_to_a_volume_is_put_with_no_transaction_open`
+(src/store/tests/room.rs), a store that counts puts made with a
+transaction open; checked to fail without the fix. Found by the main
+thread's wchan, `request_wait_answer` (waiting on FUSE), and rclone's
+log showing `.identity` writes between blocks.
