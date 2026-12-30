@@ -152,6 +152,25 @@ pub struct Watch {
     read: u64,
 }
 
+/// Wait for a child to end, reaping whatever else of this process's ends
+/// meanwhile.
+///
+/// As a subreaper (see `Watch::start`) it's given the orphans of whatever
+/// runs under it, which nothing else waits for: an `hk shell` was left
+/// with eleven thousand of them as zombies. Only for a process with no
+/// other child it waits for itself, whose status this would take.
+pub fn wait_reaping(child: &std::process::Child) -> io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt as _;
+    let pid = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw).ok_or_else(|| io::Error::other("no such child"))?;
+    loop {
+        match rustix::process::wait(rustix::process::WaitOptions::empty()) {
+            Ok(Some((ended, status))) if ended == pid => return Ok(std::process::ExitStatus::from_raw(status.as_raw())),
+            Ok(_) | Err(rustix::io::Errno::INTR) => {},
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 impl Watch {
     /// Watch what's run by this process from now on.
     pub fn start(repo: &Path) -> io::Result<Self> {

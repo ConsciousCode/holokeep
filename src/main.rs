@@ -4734,9 +4734,9 @@ fn derive_run(repo: Option<PathBuf>, by: Option<&str>, command: &[std::ffi::OsSt
     // What's written already is committed first, so what's read is a block
     drop(repo_as_written(repo.clone())?);
     let mut watch = Watch::start(&dir).context("watching what it does")?;
-    let mut child = std::process::Command::new(program).args(args).spawn().with_context(|| format!("running {}", program.display()))?;
+    let child = std::process::Command::new(program).args(args).spawn().with_context(|| format!("running {}", program.display()))?;
     making::leave_signals();
-    let status = child.wait()?;
+    let status = making::wait_reaping(&child)?;
     let _ = ENDED.set(status.code().unwrap_or_else(|| status.signal().unwrap_or_default().saturating_add(128)));
     // The last close of each is told to the mount a moment after it's done
     let started = std::time::Instant::now();
@@ -4792,7 +4792,7 @@ fn shell_here(dir: &Path) -> anyhow::Result<()> {
     let mut seen = Seen::open(dir)?;
     let mut watch = Watch::start(dir).context("watching what's made")?;
     let program = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    let mut child = std::process::Command::new(&program).env("HK_SHELL", "1").spawn().with_context(|| format!("running {}", program.display()))?;
+    let child = std::process::Command::new(&program).env("HK_SHELL", "1").spawn().with_context(|| format!("running {}", program.display()))?;
     let shell = child.id();
     making::leave_signals();
     tell("what commands make here in the soup is kept for `hk derive seen`, till you `exit`");
@@ -4806,7 +4806,7 @@ fn shell_here(dir: &Path) -> anyhow::Result<()> {
             };
             jobs::watch(&mut watch, shell, &mut seen, &ended, commit)
         });
-        let status = child.wait();
+        let status = making::wait_reaping(&child);
         ended.store(true, Ordering::Relaxed);
         (status, keeping.join())
     });
