@@ -194,17 +194,17 @@ impl Files<'_> {
         self.dir.join(STAMPS).join(shard.replace('/', "-"))
     }
 
-    /// Say a shard's changed, for those whose filesystem doesn't change
-    /// its mtime: rewrite its stamp, with what's in it different, so it's
-    /// a new file to anything that copies files.
-    /// What a shard's seen as now, however recent, to be given to `stamp`
-    /// as what it was before it's changed.
-    fn seen_raw(self, shard: &str) -> i64 {
-        seen_by(&self.dir.join(shard), &self.stamp_path(shard), raw_mtime)
+    /// A shard's stamp's mtime now, however recent, to be given to `stamp`
+    /// as what it was before the shard's changed.
+    fn stamp_raw(self, shard: &str) -> i64 {
+        stamp_mtime(&self.stamp_path(shard), raw_mtime)
     }
 
-    /// Returns what the shard was seen as before it was changed, `was`, and
-    /// after, unless it was stamped too lately to be again.
+    /// Say a shard's changed, for those whose filesystem doesn't change
+    /// its mtime: rewrite its stamp, with what's in it different, so it's
+    /// a new file to anything that copies files. Returns the stamp's mtime
+    /// before the shard was changed, `was`, and after, unless it was
+    /// stamped too lately to be again.
     fn stamp(self, shard: &str, was: i64) -> Result<Option<Stamped>> {
         let now = Instant::now();
         {
@@ -217,7 +217,7 @@ impl Files<'_> {
         fs::create_dir_all(self.dir.join(STAMPS))?;
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         fs::write(self.stamp_path(shard), nanos.to_string())?;
-        Ok(Some(Stamped { shard_was: was, shard_is: self.seen_raw(shard) }))
+        Ok(Some(Stamped { was, is: self.stamp_raw(shard), dir: raw_mtime(&self.dir.join(shard)).unwrap_or(0) }))
     }
 
     /// A temporary file in the directory, to become a blob.
@@ -234,7 +234,7 @@ impl Files<'_> {
         let dest = self.path(blob);
         let shard = dest.parent().unwrap_or(self.dir);
         fs::create_dir_all(shard)?;
-        let was = self.seen_raw(&home(blob));
+        let was = self.stamp_raw(&home(blob));
         let stamped = match file.persist_noclobber(&dest) {
             Ok(_) => self.persisted(shard, blob, was)?,
             // The temporary file is removed as it's dropped
@@ -311,16 +311,22 @@ fn raw_mtime(path: &Path) -> Result<i64> {
     Ok(i64::try_from(nanos).unwrap_or(i64::MAX))
 }
 
+/// A stamp's mtime as `read` has it: one if there's none, and zero if it
+/// can't be told.
+fn stamp_mtime(stamp: &Path, read: fn(&Path) -> Result<i64>) -> i64 {
+    match read(stamp) {
+        Ok(stamp) => stamp,
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => 1,
+        Err(_) => 0,
+    }
+}
+
 /// What says whether a shard's changed, from its mtime and its stamp's,
 /// each as `read` has it: zero if either's zero. A shard never stamped
 /// goes by its mtime alone.
 fn seen_by(path: &Path, stamp: &Path, read: fn(&Path) -> Result<i64>) -> i64 {
     let dir = read(path).unwrap_or(0);
-    let stamp = match read(stamp) {
-        Ok(stamp) => stamp,
-        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => 1,
-        Err(_) => 0,
-    };
+    let stamp = stamp_mtime(stamp, read);
     if dir == 0 || stamp == 0 {
         return 0;
     }
@@ -333,12 +339,16 @@ fn seen_by(path: &Path, stamp: &Path, read: fn(&Path) -> Result<i64>) -> i64 {
 /// A blob written: its size, and its shard as stamped.
 type Written = (u64, Option<Stamped>);
 
-/// What a shard was seen as just before this node rewrote its stamp and
-/// just after, however recent, so a change of its own is known as one.
+/// A shard's stamp's mtime as it was before this node changed the shard
+/// and as it is after it's stamped, however recent, so a change of its own
+/// is known as one; and the shard's directory's mtime after. That isn't
+/// kept by every filesystem: Google Drive's through rclone changes it as
+/// this node writes, and it's back to what Drive has seconds after.
 #[derive(Debug, Clone, Copy)]
 struct Stamped {
-    shard_was: i64,
-    shard_is: i64,
+    was: i64,
+    is: i64,
+    dir: i64,
 }
 
 impl ShardStore {
@@ -410,38 +420,48 @@ impl ShardStore {
         self.stamped(shard, stamped)
     }
 
-    /// What a shard's seen as now, to stamp it with once it's changed.
-    fn seen_raw(&self, shard: &str) -> i64 {
-        self.files().seen_raw(shard)
+    /// A shard's stamp's mtime now, to stamp it with once it's changed.
+    fn stamp_raw(&self, shard: &str) -> i64 {
+        self.files().stamp_raw(shard)
     }
 
-    /// Note a shard this node changed, and stamped: if it was as listed, or
-    /// as this node last left it, no one else has changed it since, and as
-    /// it's cached as this node changed it, it needn't be listed again
-    /// till it changes otherwise. One changed by another meanwhile is.
+    /// Note a shard this node changed, and stamped: if its stamp was as
+    /// when the cache last said all that's in it, no one else has changed
+    /// it since, and as it's cached as this node changed it, the cache
+    /// still does. One changed by another meanwhile is listed again.
     fn stamped(&self, shard: &str, stamped: Option<Stamped>) -> Result<()> {
-        let Some(Stamped { shard_was, shard_is }) = stamped else {
+        let Some(Stamped { was, is, dir }) = stamped else {
             return Ok(());
         };
-        let conn = self.db.conn();
-        let listed: Option<i64> = conn.prepare_cached("SELECT mtime FROM shard_mtimes WHERE dir = ?1 AND shard = ?2")?.query_row(params![self.id, shard], |row| row.get(0)).optional()?;
-        let left = self.left_as(shard)?;
-        if shard_was != 0 && shard_is != 0 && (listed == Some(shard_was) || left == Some(shard_was)) {
-            conn.prepare_cached("INSERT OR REPLACE INTO shard_ours (dir, shard, mtime) VALUES (?1, ?2, ?3)")?.execute(params![self.id, shard, shard_is])?;
-        } else {
-            self.forget_ours(shard)?;
+        match self.known(shard)? {
+            Some(known) if was != 0 && is != 0 && known.stamp == was => {
+                self.db.conn().prepare_cached("UPDATE shard_known SET stamp = ?3, ours = ?4 WHERE dir = ?1 AND shard = ?2")?.execute(params![self.id, shard, is, dir])?;
+                Ok(())
+            },
+            _ => self.forget_known(shard),
         }
-        Ok(())
     }
 
-    /// What this node last left a shard as, if no one else has changed it
-    /// since it was listed.
-    fn left_as(&self, shard: &str) -> Result<Option<i64>> {
-        Ok(self.db.conn().prepare_cached("SELECT mtime FROM shard_ours WHERE dir = ?1 AND shard = ?2")?.query_row(params![self.id, shard], |row| row.get(0)).optional()?)
+    /// What a shard was when its cache last said all that's in it, if it's
+    /// still believed to.
+    fn known(&self, shard: &str) -> Result<Option<Known>> {
+        Ok(self.db.conn()
+            .prepare_cached("SELECT stamp, listed, ours FROM shard_known WHERE dir = ?1 AND shard = ?2")?
+            .query_row(params![self.id, shard], |row| Ok(Known { stamp: row.get(0)?, listed: row.get(1)?, ours: row.get(2)? }))
+            .optional()?)
     }
 
-    fn forget_ours(&self, shard: &str) -> Result<()> {
-        self.db.conn().prepare_cached("DELETE FROM shard_ours WHERE dir = ?1 AND shard = ?2")?.execute(params![self.id, shard])?;
+    /// Whether a shard's as when its cache last said all that's in it: its
+    /// stamp unchanged, and its directory's mtime as listed or as this node
+    /// left it. A writer that doesn't stamp changes the one; another node
+    /// that does, the other.
+    fn still_known(&self, shard: &str, path: &Path) -> Result<bool> {
+        let (stamp, dir) = (stamp_mtime(&self.stamp_path(shard), mtime), mtime(path).unwrap_or(0));
+        Ok(stamp != 0 && dir != 0 && self.known(shard)?.is_some_and(|known| known.stamp == stamp && (known.listed == dir || known.ours == Some(dir))))
+    }
+
+    fn forget_known(&self, shard: &str) -> Result<()> {
+        self.db.conn().prepare_cached("DELETE FROM shard_known WHERE dir = ?1 AND shard = ?2")?.execute(params![self.id, shard])?;
         Ok(())
     }
 
@@ -478,7 +498,7 @@ impl ShardStore {
         // Only its ctime changes, so as imported in place it's unchanged
         fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
         let cwd = rustix::fs::CWD;
-        let was = self.seen_raw(&home(blob));
+        let was = self.stamp_raw(&home(blob));
         if rustix::fs::renameat_with(cwd, path, cwd, &dest, rustix::fs::RenameFlags::NOREPLACE).is_err() {
             let _ = fs::set_permissions(path, mode);
             return Ok(false);
@@ -564,7 +584,7 @@ impl ShardStore {
             let beside = self.dir.join(".temp").join(format!("{}.part", key(part)));
             let _ = fs::remove_file(&beside);
             fs::hard_link(self.path(blob), &beside)?;
-            let was = self.seen_raw(&home(part));
+            let was = self.stamp_raw(&home(part));
             fs::rename(&beside, &dest)?;
             // Renamed over another name of the same file, it stays
             let _ = fs::remove_file(&beside);
@@ -582,7 +602,7 @@ impl ShardStore {
     /// of it but these ranges, each an offset and a length, in order.
     pub fn make_holes(&self, blob: Key<'_>, part: Key<'_>, ranges: impl IntoIterator<Item = (u64, u64)>) -> Result<()> {
         if blob != part {
-            let was = self.seen_raw(&home(blob));
+            let was = self.stamp_raw(&home(blob));
             fs::remove_file(self.path(blob))?;
             self.stamp(&home(blob), was)?;
         }
@@ -607,7 +627,7 @@ impl ShardStore {
         if let Some(id) = self.db.lookup(blob)? {
             self.uncache(id)?;
         }
-        let was = self.seen_raw(&home(blob));
+        let was = self.stamp_raw(&home(blob));
         match fs::remove_file(self.path(blob)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
@@ -656,7 +676,7 @@ impl ShardStore {
     fn refile(&self, blob: Key<'_>, from: &Path) -> Result<()> {
         let dest = self.path(blob);
         fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
-        let was = self.seen_raw(&home(blob));
+        let was = self.stamp_raw(&home(blob));
         fs::rename(from, &dest)?;
         self.stamp(&home(blob), was)
     }
@@ -691,6 +711,8 @@ impl ShardStore {
         } else {
             HashMap::new()
         };
+        // As of before it's listed, so what changes meanwhile is listed again
+        let (stamp, dir) = (stamp_mtime(&self.stamp_path(shard), mtime), mtime(path).unwrap_or(0));
         let seen = match fs::read_dir(path) {
             Ok(entries) => {
                 let seen = self.seen(shard, path);
@@ -725,7 +747,7 @@ impl ShardStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        Ok(Listing { shard: shard.to_owned(), cached, found, seen })
+        Ok(Listing { shard: shard.to_owned(), cached, found, seen, stamp, dir })
     }
 
     /// Bring the cache up to date with a shard as listed, adding the
@@ -733,7 +755,7 @@ impl ShardStore {
     /// let go since the listing stands: only what's still as it was when
     /// listed is changed.
     fn record(&self, listing: Listing, changes: &mut Changes) -> Result<()> {
-        let Listing { shard, cached, mut found, seen } = listing;
+        let Listing { shard, cached, mut found, seen, stamp, dir } = listing;
         for (id, bytes) in cached {
             if found.remove(&bytes).is_none() && self.is_cached(id)? {
                 self.uncache(id)?;
@@ -753,8 +775,14 @@ impl ShardStore {
                 changes.added.push(blob);
             }
         }
-        // Listed, what it's cached as is what's in it
-        self.forget_ours(&shard)?;
+        // Listed, the cache says all that's in it, till the shard changes
+        if seen.is_some() && stamp != 0 && dir != 0 {
+            self.db.conn()
+                .prepare_cached("INSERT OR REPLACE INTO shard_known (dir, shard, stamp, listed, ours) VALUES (?1, ?2, ?3, ?4, NULL)")?
+                .execute(params![self.id, shard, stamp, dir])?;
+        } else {
+            self.forget_known(&shard)?;
+        }
         match seen {
             Some(seen) => self.db.conn()
                 .prepare_cached("INSERT OR REPLACE INTO shard_mtimes (dir, shard, mtime) VALUES (?1, ?2, ?3)")?
@@ -792,6 +820,18 @@ struct Listing {
     found: BTreeMap<Vec<u8>, (Multihash, u64)>,
     /// Its mtime, or none if it's gone.
     seen: Option<i64>,
+    /// Its stamp's mtime and its directory's, or zero if too recent to
+    /// trust, as of before it was listed.
+    stamp: i64,
+    dir: i64,
+}
+
+/// What a shard was when its cache last said all that's in it: its stamp's
+/// mtime, its directory's as listed, and as this node's change left it.
+struct Known {
+    stamp: i64,
+    listed: i64,
+    ours: Option<i64>,
 }
 
 impl Store for ShardStore {
@@ -827,14 +867,11 @@ impl Store for ShardStore {
             // Zero is a shard that was too recent to trust
             let now = self.seen(&shard, &path);
             if seen.is_none_or(|seen| seen == 0 || seen != now) {
-                // As this node left it, its cache says what's in it: no
-                // listing, which on a remote volume is a round trip each
-                if now != 0 && self.left_as(&shard)? == Some(now) {
-                    self.db.atomically(|| {
-                        self.forget_ours(&shard)?;
-                        self.db.conn().prepare_cached("INSERT OR REPLACE INTO shard_mtimes (dir, shard, mtime) VALUES (?1, ?2, ?3)")?.execute(params![self.id, shard, now])?;
-                        Ok::<_, Error>(())
-                    })?;
+                // As when its cache last said all that's in it, as no one
+                // but this node has changed it since: no listing, which on
+                // a remote volume is a round trip each
+                if now != 0 && self.still_known(&shard, &path)? {
+                    self.db.conn().prepare_cached("INSERT OR REPLACE INTO shard_mtimes (dir, shard, mtime) VALUES (?1, ?2, ?3)")?.execute(params![self.id, shard, now])?;
                 } else {
                     self.catch_up_shard(&shard, &path, take)?;
                 }
@@ -860,7 +897,7 @@ impl Store for ShardStore {
         self.db.atomically(|| {
             self.db.conn().execute("DELETE FROM shard_files WHERE dir = ?1", [self.id])?;
             self.db.conn().execute("DELETE FROM shard_mtimes WHERE dir = ?1", [self.id])?;
-            self.db.conn().execute("DELETE FROM shard_ours WHERE dir = ?1", [self.id])?;
+            self.db.conn().execute("DELETE FROM shard_known WHERE dir = ?1", [self.id])?;
             let mut changes = Changes::default();
             for (shard, path) in self.shards()? {
                 self.relist(&shard, &path, &mut changes)?;
@@ -1009,7 +1046,8 @@ mod tests {
 
     /// A shard this node changed, as no one else did since it was listed,
     /// isn't listed again to catch up: its cache is what it did. On Drive a
-    /// node starting listed every shard it had written to, for 24 minutes.
+    /// node starting listed every shard it had written to, for 24 minutes,
+    /// and Drive keeps no directory's mtime, so it's by the stamp alone.
     /// One that another node changed since is listed all the same.
     #[test]
     fn a_shard_changed_only_here_isnt_listed_again() {
@@ -1027,17 +1065,27 @@ mod tests {
         assert!(matches!(store.put(&first).expect("put"), Put::Stored));
         std::thread::sleep(SETTLED + Duration::from_millis(100));
         store.catch_up(&mut |_| Ok(())).expect("listed");
-        // Let go of here, then caught up with, unreadable: it isn't listed
+        // Let go of here, then caught up with, unreadable: it isn't listed,
+        // whether its directory's mtime is as this node's change left it,
+        // or back to what it was, as on Google Drive through rclone
+        let was = fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
         store.forget(first.cid().multihash()).expect("forget");
         std::thread::sleep(SETTLED + Duration::from_millis(100));
+        File::open(&path).expect("shard").set_modified(was).expect("touch");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
         let caught_up = store.catch_up(&mut |_| Ok(()));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         caught_up.expect("not listed");
         assert!(!store.has(first.cid().multihash()).expect("has"));
-        // Changed here again, then by another node: listed, and what it
-        // wrote is found
+        // Put back, its directory's mtime as that left it, as on a disk
         assert!(matches!(store.put(&first).expect("put"), Put::Stored));
+        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let caught_up = store.catch_up(&mut |_| Ok(()));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        caught_up.expect("not listed");
+        assert!(store.has(first.cid().multihash()).expect("has"));
+        // Then changed by another node: listed, and what it wrote is found
         let mut other = ShardStore::open(Db::memory().expect("db"), &dir).expect("shards");
         other.threshold = None;
         assert!(matches!(other.put(&theirs).expect("put"), Put::Stored));

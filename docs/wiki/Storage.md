@@ -304,16 +304,21 @@ this differently for each kind of volume:
   recorded, with the placements it brings, in a transaction of its own.
   What this node added or let go while it was being listed stands: only
   what's still cached as it was before the listing is changed. Since
-  0.23.12 a shard only this node has changed since it was listed isn't
-  listed again either: as it changes one, it reads the shard's mtimes
-  first, and if they're as listed, or as it last left them, it notes what
-  they are once it's stamped (`shard_ours`); a catch-up that finds them so
-  takes the cache for what's in the shard. Anything else is listed, so a
-  change by another node is still found. Before, a node that had written
-  across a Google Drive volume listed every shard it wrote to as it
-  started, for 24 minutes. On a filesystem whose directories change their
-  mtime as files come and go, a second write within the second a stamp
-  isn't rewritten makes it listed again, which costs little there.
+  0.23.13 a shard only this node has changed since it was listed isn't
+  listed again either. As it's listed, the node notes its stamp's mtime and
+  its directory's (`shard_known`); as the node changes it, it reads the
+  stamp's mtime first, and if that's as noted, notes the stamp's and the
+  directory's mtimes as its change left them. A catch-up that finds the
+  stamp as noted, and the directory's mtime as listed or as this node left
+  it, takes the cache for what's in the shard. Another node's change
+  rewrites the stamp, and a writer that doesn't stamp changes the
+  directory's mtime, so either is listed. Google Drive keeps no directory's
+  mtime: rclone shows one changed by this node's own writes for some
+  seconds, then what Drive has, which is when the directory was made, so
+  it's taken as listed. (0.23.12 went by both mtimes as the change left
+  them, so on Drive it listed every shard anyway.) Before, a node that had
+  written across a Drive volume listed every shard it wrote to as it
+  started, for 24 minutes.
 - **SQLite**: it uses a 64-bit **generation** number. Whenever a block
   arrives or leaves, database triggers stamp the block's row in the
   `generations` table with one more than the latest generation. A catalog

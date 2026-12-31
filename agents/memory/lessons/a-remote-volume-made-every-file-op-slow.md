@@ -63,3 +63,17 @@ unreadable so a listing fails; checked to fail without the skip. What's
 left unguarded: another node stamping between this one's read and its
 own stamp, a round trip's window, misses that node's block till the
 shard changes again (its own catalog has it).
+
+**Corrected (0.23.13).** 0.23.12 noted the shard's combined mtimes as
+its own change left them, and the user asked: "does gdrive update mtime
+on directories? I thought there was a note awhile back that it didn't."
+Checked on miny: right after a write, rclone showed the directory's mtime
+as just then (to the nanosecond, so local), and some seconds later what
+Drive has, when it was made (02:03:06, for a shard written at 23:40). So
+the note never matched on Drive and every shard was listed anyway. Now
+`shard_known` keeps the stamp's mtime and the directory's as listed and as
+this node left it, and a shard's taken as known while the stamp's
+unchanged and the directory's is either. The test sets the directory's
+mtime back as Drive does, and fails on 0.23.12's code. Lesson: check a
+filesystem's behaviour on the real thing before building on what a note
+says it does, and test the shape of that behaviour, not a local disk's.

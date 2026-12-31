@@ -205,13 +205,18 @@ pub(super) fn schema(db: &Db) -> Result<()> {
              mtime INTEGER NOT NULL,
              PRIMARY KEY (dir, shard)
          ) WITHOUT ROWID;
-         -- Each shard's mtime as this node last left it, where no one else
-         -- has changed it since it was listed: caught up with then without
-         -- listing it, as what's cached of it is what this node did.
-         CREATE TABLE IF NOT EXISTS shard_ours (
+         -- What a shard's stamp's mtime was when what's cached of it last
+         -- said all that's in it, as it was listed or as this node changed
+         -- it, no one else having changed it since; and its directory's
+         -- mtime as listed, and as this node's change left it: caught up
+         -- with without listing it again while they're still so.
+         DROP TABLE IF EXISTS shard_ours;
+         CREATE TABLE IF NOT EXISTS shard_known (
              dir INTEGER NOT NULL REFERENCES shard_dirs (id),
              shard TEXT NOT NULL,
-             mtime INTEGER NOT NULL,
+             stamp INTEGER NOT NULL,
+             listed INTEGER NOT NULL,
+             ours INTEGER,
              PRIMARY KEY (dir, shard)
          ) WITHOUT ROWID;
          -- Which UnixFS roots each kept file was imported as.
