@@ -416,6 +416,20 @@ others there, so writes all through `.temp` went one at a time. With every
 shard made, 100 MB went into the mount in 13 s, against 26 to 40 s a
 block at a time.
 
+How long rclone keeps a listing matters more than any of that once a
+volume's busy. Every lookup under the volume's folder needs that folder's
+listing, some 1,000 shard folders, and every stamp written needs
+`.stamps`' listing, as many again. With `--dir-cache-time 5s` they were
+listed from Drive again every few seconds, and whatever looked meanwhile
+waited: on miny, a `stat` of a shard folder took up to 5.3 s, uploads of a
+few bytes up to 13 s, and a node starting up to 24 minutes. Given `1h`,
+the same took 21 to 60 ms, 0.35 s at the median, and 18 s. rclone sees
+its own machine's changes at once whatever the setting, but another
+machine's only once the listing's due again, as Google's notice of
+changes doesn't work for a remote in the app data folder; so a long one
+suits a volume one machine writes. A block another machine wrote is then
+found late, not lost.
+
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,
 or a remote named.

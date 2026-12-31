@@ -71,3 +71,17 @@ first blocks.
 Packs, if built, are named by their contents, list their blocks at their
 end, are repacked by rendezvous among the machines that open the volume, and
 old ones go after a grace period (no compare-and-swap on such storage).
+
+**2026-12-31: `--dir-cache-time 1h` on miny, as a stopgap.** With 5 s, the
+volume's top folder (1,026 entries) and `.stamps` (1,024) were listed from
+Drive again every few seconds, and everything under them waited: up to
+5.3 s for a `stat`, 13 s for an upload of a few bytes, 24 minutes for a
+node to start. With 1 h: 21 to 60 ms, 0.35 s median, 18 s. Safe while
+miny's the only machine with the volume. The user, on that: "I would
+consider it a temporary fix because part of the benefit of these shared
+drives is that access isn't bottlenecked by a single owning node. Then
+again, that just means they might not see a block pushed by another node,
+which isn't exactly a failure... and could even be mitigated by those nodes
+talking to each other." Alternatives they raised: two levels of 32 shard
+folders (and more shards, for fewer files each); the `drive` scope in
+place of app data, so rclone's change polling works.
