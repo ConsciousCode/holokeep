@@ -2924,7 +2924,12 @@ impl Node {
                 self.uploading.next = id.wrapping_add(1);
                 self.uploading.answers.insert(id, Answer { peer, uid, channel, answering });
                 tokio::task::spawn_blocking(move || {
-                    let _ = done.send((id, upload.run()));
+                    let ((blocks, bytes), started) = (upload.size(), std::time::Instant::now());
+                    let uploaded = upload.run();
+                    if started.elapsed() >= SLOW_EVENT {
+                        eprintln!("uploading {blocks} blocks of a push, {bytes} bytes, took {} ms", started.elapsed().as_millis());
+                    }
+                    let _ = done.send((id, uploaded));
                 });
                 return Ok(());
             },

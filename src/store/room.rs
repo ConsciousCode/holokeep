@@ -711,6 +711,11 @@ impl Upload {
         self.writing.is_empty()
     }
 
+    /// How many blocks it's to write, and their bytes.
+    pub fn size(&self) -> (usize, u64) {
+        (self.writing.len(), self.writing.iter().map(|writing| crate::dag::len64(writing.block.data())).sum())
+    }
+
     /// Write it all, several at once.
     pub fn run(self) -> Uploaded {
         let wrote = super::shards::write_all(&self.writing.iter().map(|writing| (&writing.writer, &writing.block)).collect::<Vec<_>>());
