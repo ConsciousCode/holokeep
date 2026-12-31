@@ -5199,7 +5199,6 @@ impl Catalog {
             }
             return Ok("identity".to_owned());
         }
-        let prefix = cid_prefix(block.cid(), version);
         // A leaf's written where it goes before the transaction, not in it:
         // on a remote volume it's an upload, which every other writer would
         // wait out. One placed meanwhile by another writer is a copy too
@@ -5208,6 +5207,26 @@ impl Catalog {
         } else {
             None
         };
+        self.put_placed(block, version, provenance, early)
+    }
+
+    /// Put blocks as `put_block` does each, those leaves bound for one
+    /// volume written there together first: a push to a node whose
+    /// space costs least on Google Drive was written a block at a time,
+    /// where several at once go about eight times as fast. Returns the
+    /// store each went to.
+    pub fn put_blocks(&self, blocks: &[(&Block, CidVersion)]) -> Result<Vec<String>> {
+        let early = self.place_leaves(&blocks.iter().map(|&(block, _)| block).collect::<Vec<_>>())?;
+        blocks.iter().zip(early).map(|(&(block, version), early)| {
+            if early.is_some() { self.put_placed(block, version, Provenance::Unknown, early) } else { self.put_block_from(block, version, Provenance::Unknown) }
+        }).collect()
+    }
+
+    /// Put a block as `put_block_from` does, with where it's been written
+    /// already, if anywhere, to be recorded.
+    fn put_placed(&self, block: &Block, version: CidVersion, provenance: Provenance<'_>, early: Option<Placement>) -> Result<String> {
+        let key = block.cid().multihash();
+        let prefix = cid_prefix(block.cid(), version);
         self.db.atomically(|| {
             let id = self.db.intern(key)?;
             let new_cid = self.db.conn()

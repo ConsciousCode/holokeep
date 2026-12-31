@@ -250,6 +250,10 @@ rule saying which kind of copy is preferred. The preference comes from the sum:
   Drive volume held the database for minutes). So is a leaf put where space
   costs least, as by a push, since 0.23.12: blocks pushed to such a node
   were uploaded one at a time with the write lock held, up to 28 s a push.
+  Since 0.23.14 a push's leaves bound for one volume are written there
+  together (`Catalog::put_blocks`), through the store's `put_many`, which
+  on a flatfs volume has eight in flight: through rclone to Drive, about
+  eight times as fast as one at a time.
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
 

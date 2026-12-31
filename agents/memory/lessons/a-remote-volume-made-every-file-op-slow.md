@@ -77,3 +77,11 @@ unchanged and the directory's is either. The test sets the directory's
 mtime back as Drive does, and fails on 0.23.12's code. Lesson: check a
 filesystem's behaviour on the real thing before building on what a note
 says it does, and test the shape of that behaviour, not a local disk's.
+
+**Then (0.23.14).** Out of the transaction, answering a push still took
+8 to 13 s on miny, holding the loop: each leaf was uploaded on its own.
+`answer_push` now verifies all, then `Catalog::put_blocks` has
+`place_leaves` write those bound for one filesystem with one `put_many`
+(eight writers on flatfs). Guard: `leaves_put_together_are_written_together`.
+Uploads still hold the node's loop while they run; moving them off it is
+what's left.

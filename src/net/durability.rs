@@ -809,7 +809,7 @@ pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push
         return Ok(Kept::default());
     }
     steps.done("looking at the room left");
-    let mut kept = Vec::new();
+    let mut verified = Vec::new();
     let mut copies = push.copies.into_iter();
     for (cid, data) in push.blocks {
         let theirs = copies.next().unwrap_or_default();
@@ -819,9 +819,14 @@ pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push
         let Ok(block) = Block::verify(link.clone().into(), data.into_vec().into_boxed_slice()) else {
             continue;
         };
-        steps.done("verifying");
-        catalog.put_block(&block, link.version())?;
-        steps.done("putting blocks");
+        verified.push((link, block, theirs));
+    }
+    steps.done("verifying");
+    // All at once, as several go to a remote volume faster than one
+    catalog.put_blocks(&verified.iter().map(|(link, block, _)| (block, link.version())).collect::<Vec<_>>())?;
+    steps.done("putting blocks");
+    let mut kept = Vec::new();
+    for (link, _, theirs) in verified {
         if link.hashcode() != IDENTITY {
             for replica in &theirs {
                 sightings.see(link.multihash(), peer, replica)?;

@@ -324,6 +324,8 @@ struct Watched {
     catalog: Db,
     puts: Rc<std::cell::Cell<usize>>,
     in_transaction: Rc<std::cell::Cell<usize>>,
+    /// How many were given to each `put_many`.
+    batches: Rc<std::cell::RefCell<Vec<usize>>>,
 }
 
 impl BlockIndex for Watched {
@@ -343,6 +345,11 @@ impl BlockStore for Watched {
         }
         self.inner.put(block)
     }
+
+    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
+        self.batches.borrow_mut().push(blocks.len());
+        blocks.iter().map(|block| self.put(block)).collect()
+    }
 }
 
 impl Store for Watched {
@@ -359,7 +366,7 @@ fn whats_copied_to_a_volume_is_put_with_no_transaction_open() {
     let mut catalog = Catalog::standard(db.clone()).expect("router");
     let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
     let theirs = Db::memory().expect("db");
-    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: Rc::default() };
     let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
     catalog.add("remote", volume).expect("add");
     catalog.load_volumes(&capacities(Some(1000), &[("remote", 1000)]));
@@ -388,7 +395,7 @@ fn a_leaf_is_put_on_another_volume_with_no_transaction_open() {
     let mut catalog = Catalog::standard(db.clone()).expect("router");
     let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
     let theirs = Db::memory().expect("db");
-    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: Rc::default() };
     let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
     catalog.add("remote", volume).expect("add");
     catalog.load_volumes(&capacities(Some(1000), &[("remote", 1_000_000)]));
@@ -400,4 +407,34 @@ fn a_leaf_is_put_on_another_volume_with_no_transaction_open() {
     // Put again, it's where it was
     put(&catalog, &leaf);
     assert_eq!(on(&catalog, &leaf), ["remote"]);
+}
+
+/// Leaves pushed together, bound for one volume, are written there
+/// together, with no transaction open: one at a time, a push to a node
+/// whose space costs least on Google Drive took up to 28 s.
+#[test]
+fn leaves_put_together_are_written_together() {
+    let db = Db::memory().expect("db");
+    let mut catalog = Catalog::standard(db.clone()).expect("router");
+    let (puts, in_transaction, batches) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::RefCell::new(Vec::new())));
+    let theirs = Db::memory().expect("db");
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: batches.clone() };
+    let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
+    catalog.add("remote", volume).expect("add");
+    catalog.load_volumes(&capacities(Some(1000), &[("remote", 1_000_000)]));
+    let leaves: Vec<Block> = (0..5u8).map(|i| raw(&[i; 100])).collect();
+    let structure = Block::hash(Cidv1Spec::new(DAG_CBOR_CODEC, MultihashFunc::Sha2_256), crate::dagcbor::to_vec(&crate::model::Ipld::List(leaves.iter().map(|leaf| crate::model::Ipld::Link(leaf.cid().clone().into())).collect())).expect("encode").into());
+    let mut putting: Vec<(&Block, CidVersion)> = leaves.iter().map(|leaf| (leaf, CidVersion::V1)).collect();
+    putting.push((&structure, CidVersion::V1));
+    let stores = catalog.put_blocks(&putting).expect("put");
+    assert_eq!(stores.len(), 6);
+    assert_eq!(*batches.borrow(), [5], "the leaves together, the structure apart");
+    assert_eq!(in_transaction.get(), 0, "with no transaction open");
+    for leaf in &leaves {
+        assert_eq!(on(&catalog, leaf), ["remote"]);
+    }
+    assert_eq!(on(&catalog, &structure), ["db"], "structure stays with the catalog");
+    // Put again, nothing's written again
+    catalog.put_blocks(&putting).expect("put");
+    assert_eq!(puts.get(), 5);
 }

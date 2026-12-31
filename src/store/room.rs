@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::balance::Fill;
 use crate::config::Capacity;
 use crate::block::Block;
+use crate::cid::{BaseCid as _, CidRef as _};
 use crate::dag::Provenance;
 use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
 
@@ -402,10 +403,7 @@ impl Catalog {
         let Some(filesystem) = self.filesystems.get(f) else {
             return Ok(None);
         };
-        let placed = self.placed_volumes();
-        let theirs = self.placement.iter().copied().filter(|(v, _)| filesystem.volumes.contains(v));
-        let others = filesystem.volumes.iter().copied().filter(|v| !placed.contains(v)).flat_map(|v| (0..self.volumes.get(v).map_or(0, |volume| volume.stores().len())).map(move |s| (v, s)));
-        for (v, s) in theirs.chain(others) {
+        for (v, s) in self.stores_on(f) {
             let Some(store) = self.volumes.get(v).and_then(|volume| volume.stores().get(s)) else {
                 continue;
             };
@@ -415,6 +413,72 @@ impl Catalog {
             }
         }
         Ok(None)
+    }
+
+    /// The stores of a filesystem, as volume and store, in the order a
+    /// block's offered to them: the repo's own volumes' as they're offered
+    /// blocks, if it holds them, then each other volume's in turn.
+    fn stores_on(&self, f: usize) -> Vec<(usize, usize)> {
+        let Some(filesystem) = self.filesystems.get(f) else {
+            return Vec::new();
+        };
+        let placed = self.placed_volumes();
+        let theirs = self.placement.iter().copied().filter(|(v, _)| filesystem.volumes.contains(v));
+        let others = filesystem.volumes.iter().copied().filter(|v| !placed.contains(v)).flat_map(|v| (0..self.volumes.get(v).map_or(0, |volume| volume.stores().len())).map(move |s| (v, s)));
+        theirs.chain(others).collect()
+    }
+
+    /// Place leaves where space costs least, as `place_leaf` does each, but
+    /// those bound for one filesystem written together, as on a remote one
+    /// most of a block's time is waiting. Each that isn't a leaf, is placed
+    /// already, or isn't taken so is none, to be placed as any other block
+    /// is. Nothing's recorded.
+    pub(super) fn place_leaves(&self, blocks: &[&Block]) -> Result<Vec<Option<Placement>>> {
+        let mut placed: Vec<Option<Placement>> = vec![None; blocks.len()];
+        if self.filesystems.is_empty() {
+            return Ok(placed);
+        }
+        self.measure_if_stale()?;
+        let mut bound: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (i, block) in blocks.iter().enumerate() {
+            let key = block.cid().multihash();
+            if block.cid().codec() != crate::cid::RAW_CODEC || key.code() == crate::block::IDENTITY || !self.placements(key)?.is_empty() {
+                continue;
+            }
+            if let Some(&f) = self.cheapest_for(crate::dag::len64(block.data())).first() {
+                bound.entry(f).or_default().push(i);
+            }
+        }
+        for (f, mut left) in bound {
+            let Some(filesystem) = self.filesystems.get(f) else {
+                continue;
+            };
+            for (v, s) in self.stores_on(f) {
+                let Some(store) = self.volumes.get(v).and_then(|volume| volume.stores().get(s)).filter(|store| store.name() != "offset") else {
+                    continue;
+                };
+                if left.is_empty() {
+                    break;
+                }
+                let writing: Vec<&Block> = left.iter().filter_map(|&i| blocks.get(i).copied()).collect();
+                let mut declined = Vec::new();
+                // One that fails is placed as any other block is, and fails there
+                for (i, put) in left.iter().copied().zip(store.put_many(&writing)) {
+                    match put {
+                        Ok(Put::Stored) => {
+                            if let (Some(slot), Some(block)) = (placed.get_mut(i), blocks.get(i)) {
+                                filesystem.took(crate::dag::len64(block.data()));
+                                *slot = Some((v, store.name().to_owned()));
+                            }
+                        },
+                        Ok(Put::Declined) => declined.push(i),
+                        Err(_) => {},
+                    }
+                }
+                left = declined;
+            }
+        }
+        Ok(placed)
     }
 
     /// Whether two volumes are on one filesystem, or one disk, so that two
