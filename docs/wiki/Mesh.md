@@ -601,6 +601,14 @@ it.
   restarting (as an inviter does when it joins a mesh) is reached within
   seconds, while a member that's offline is tried once a minute. A successful
   connection, or a dropped one, resets the delay to 2 s.
+- A member is dialled first at the address it was last reached at, when this
+  node dialled it, alone; if that hasn't connected by its next dial, 2 s
+  later, it's dialled at every address it's known at, at once, the first to
+  connect kept (since 0.23.18). Dialled everywhere at once, the dials given
+  up on had sometimes already connected at the other end over QUIC, which
+  then saw them closed, and if that was its only connection, the member come
+  and go. Where each member was last reached is kept in the repo, so it holds
+  across restarts.
 - A member dials from the same port it listens on. That way, the address that
   the other side sees can be dialled back. However, if two members dial each
   other this way at the same moment, TCP merges the two attempts into a single

@@ -85,3 +85,16 @@ which isn't exactly a failure... and could even be mitigated by those nodes
 talking to each other." Alternatives they raised: two levels of 32 shard
 folders (and more shards, for fewer files each); the `drive` scope in
 place of app data, so rclone's change polling works.
+
+**2026-12-31: `drive.file` polls.** The user made a `drive.file` remote
+(`holokeep-scratch`, crypt `holokeep-scratch-remote`; its config still says
+`root_folder_id = appDataFolder`, overridden in the test with
+`RCLONE_DRIVE_ROOT_FOLDER_ID=`). In an ordinary folder there's no 403, and a
+mount with `--dir-cache-time 1h --poll-interval 10s` saw a file another
+rclone process wrote 20 s later. (`rclone test changenotify` alone showed
+nothing, as it hasn't listed the folders to map changes to paths.) So a
+`drive.file` volume can be shared with long listing caches. `drive.file`
+goes by OAuth client, not token: every machine authorised with the same
+client ID sees the same files, so none becomes a gateway (not yet tried
+with a second token). App data can't be moved out server-side, so the
+volume would be rebuilt there, which is the time for two levels of shards.

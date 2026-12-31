@@ -127,6 +127,50 @@ async fn near_by_quic_alone_is_dialled_over_tcp() {
     assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| over(node) == [Over::Tcp])).await, "{:?} {:?}", over(&a), over(&b));
 }
 
+/// A member's dialled alone where it was last reached, and everywhere it
+/// listens only once that doesn't do: dialled everywhere at once, dials
+/// given up on were through at the other end over QUIC, and closed, so it
+/// saw the member come and go.
+#[tokio::test]
+async fn a_member_is_dialled_where_it_was_last_reached_first() {
+    let swarm_key = mesh::fresh_swarm_key().expect("key");
+    let (mut a, mut b) = (Box::pin(wired_node(swarm_key)).await, Box::pin(wired_node(swarm_key)).await);
+    let (from, to) = (a.peer_id(), b.peer_id());
+    for (node, other) in [(&mut a, to), (&mut b, from)] {
+        node.members().add(&other).expect("add");
+        node.reload().expect("reload");
+    }
+    // Takes connections, and says nothing over them
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let silent: Multiaddr = format!("/ip4/127.0.0.1/tcp/{}", silent.local_addr().expect("addr").port()).parse().expect("addr");
+    for addr in b.listeners().iter().chain([&silent]) {
+        a.members().add_addr(&to, addr).expect("addr");
+    }
+    let connected = |nodes: &[&mut Node]| nodes.iter().all(|node| !node.connected().is_empty());
+    let apart = |nodes: &[&mut Node]| nodes.iter().all(|node| node.connected().is_empty());
+    let dialled = |node: &Node| node.reusing.values().filter(|(peer, _)| *peer == to).map(|(_, addrs)| addrs.clone()).collect::<Vec<_>>();
+    a.dial_members().expect("dial");
+    assert!(until(&mut [&mut a, &mut b], connected).await, "never connected");
+    let reached = a.members().last_reached(&to).expect("reached").expect("somewhere");
+    assert_ne!(reached, silent);
+    // Gone and back: dialled where it was reached, alone
+    let _ = a.swarm.disconnect_peer_id(to);
+    assert!(until(&mut [&mut a, &mut b], apart).await, "never apart");
+    a.dial_members().expect("dial");
+    assert_eq!(dialled(&a), [vec![reached]]);
+    assert!(until(&mut [&mut a, &mut b], connected).await, "never connected again");
+    // Last reached where it says nothing: there alone, then everywhere
+    a.members().reached(&to, &silent).expect("reached");
+    let _ = a.swarm.disconnect_peer_id(to);
+    assert!(until(&mut [&mut a, &mut b], apart).await, "never apart");
+    a.dial_members().expect("dial");
+    assert_eq!(dialled(&a), [vec![silent.clone()]]);
+    within(super::REDIAL_LEAST + Duration::from_millis(200), &mut [&mut a, &mut b], |_| false).await;
+    a.dial_members().expect("dial");
+    assert!(dialled(&a).iter().any(|addrs| addrs.len() > 1), "{:?}", dialled(&a));
+    assert!(until(&mut [&mut a, &mut b], connected).await, "never connected over another address");
+}
+
 /// Invite one node to another's mesh, as `hk node invite` and `join` do.
 fn invite(inviter: &Node, joiner: &Node, swarm_key: PreSharedKey) {
     inviter.members().add(&joiner.peer_id()).expect("add");

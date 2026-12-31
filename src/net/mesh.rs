@@ -219,6 +219,14 @@ impl Members {
                  peer TEXT NOT NULL,
                  PRIMARY KEY (mesh, peer)
              ) WITHOUT ROWID;
+             -- Where this node last reached each member, dialling it: the
+             -- address dialled alone first, the next time it's dialled.
+             CREATE TABLE IF NOT EXISTS mesh_member_reached (
+                 mesh TEXT NOT NULL,
+                 peer TEXT NOT NULL,
+                 addr TEXT NOT NULL,
+                 PRIMARY KEY (mesh, peer)
+             ) WITHOUT ROWID;
              -- Where members have been seen listening, to dial them again.
              CREATE TABLE IF NOT EXISTS mesh_member_addrs (
                  mesh TEXT NOT NULL,
@@ -391,6 +399,27 @@ impl Members {
         Ok(())
     }
 
+    /// Note where a member was reached, dialling it: the address it's
+    /// dialled at alone first next time.
+    pub fn reached(&self, peer: &PeerId, addr: &Multiaddr) -> Result<()> {
+        if relayed(addr) {
+            return Ok(());
+        }
+        self.db.conn()
+            .prepare_cached("INSERT OR REPLACE INTO mesh_member_reached (mesh, peer, addr) VALUES (?1, ?2, ?3)")?
+            .execute(params![self.mesh, peer.to_string(), addr.to_string()])?;
+        Ok(())
+    }
+
+    /// Where a member was last reached, dialling it, if anywhere.
+    pub fn last_reached(&self, peer: &PeerId) -> Result<Option<Multiaddr>> {
+        let addr: Option<String> = self.db.conn()
+            .prepare_cached("SELECT addr FROM mesh_member_reached WHERE mesh = ?1 AND peer = ?2")?
+            .query_row([&self.mesh, &peer.to_string()], |row| row.get(0))
+            .optional()?;
+        Ok(addr.and_then(|addr| addr.parse().ok()))
+    }
+
     pub fn contains(&self, peer: &PeerId) -> Result<bool> {
         Ok(self.db.conn()
             .prepare_cached("SELECT 1 FROM mesh_members WHERE mesh = ?1 AND peer = ?2")?
@@ -423,6 +452,7 @@ impl Members {
     pub fn forget(&self, peer: &PeerId) -> Result<bool> {
         let conn = self.db.conn();
         conn.prepare_cached("DELETE FROM mesh_member_addrs WHERE mesh = ?1 AND peer = ?2")?.execute([&self.mesh, &peer.to_string()])?;
+        conn.prepare_cached("DELETE FROM mesh_member_reached WHERE mesh = ?1 AND peer = ?2")?.execute([&self.mesh, &peer.to_string()])?;
         let was = conn.prepare_cached("DELETE FROM mesh_members WHERE mesh = ?1 AND peer = ?2")?.execute([&self.mesh, &peer.to_string()])? > 0;
         conn.prepare_cached("INSERT OR IGNORE INTO mesh_forgotten (mesh, peer) VALUES (?1, ?2)")?.execute([&self.mesh, &peer.to_string()])?;
         Ok(was)

@@ -21,8 +21,10 @@ libp2p dials a member at every address at once and keeps the first
 through, and a QUIC dial it gives up on has already finished its
 handshake at the listener, which then sees it closed by the peer (code
 0). If that was the listener's only connection at the moment, it logs a
-disconnect and connects again. The scenario waits now; dialling once
-would end the churn.
+disconnect and connects again. The scenario waits now, and 0.23.18 dials
+a member first where it was last reached, alone, everywhere only if that
+hasn't connected by its next dial. Guard:
+`a_member_is_dialled_where_it_was_last_reached_first`.
 
 The lesson: a one-off check of connection state after something busy
 catches transients, so wait for the state, and log opens and closes

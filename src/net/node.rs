@@ -230,6 +230,9 @@ const CARRIED_AT_ONCE: usize = 256;
 #[derive(Debug, Default)]
 struct Redial {
     due: HashMap<PeerId, (Instant, Duration)>,
+    /// Members dialled alone where they were last reached, since they were
+    /// last connected: dialled everywhere they listen the next time.
+    alone: HashSet<PeerId>,
 }
 
 impl Redial {
@@ -249,6 +252,7 @@ impl Redial {
     /// next needs to be, as it may only have moved networks.
     fn reset(&mut self, peer: &PeerId) {
         self.due.remove(peer);
+        self.alone.remove(peer);
     }
 }
 
@@ -624,7 +628,7 @@ pub struct Node {
     asking: Box<ask_model::Asking>,
     /// Whether this machine's clock was last found far from the mesh's.
     skewed: bool,
-    redial: Redial,
+    redial: Box<Redial>,
     /// Dials to members made from the port this listens on, till they're
     /// through or not, and where to: one failing is made again at once
     /// from a port of its own. Two members dialling each other at once
@@ -908,7 +912,7 @@ impl Node {
             forwarded: through::Forwarded::new(),
             asking: Box::new(ask_model::Asking::new()),
             skewed: false,
-            redial: Redial::default(),
+            redial: Box::default(),
             reusing: HashMap::new(),
             relays: HashMap::new(),
             dialled_at: HashMap::new(),
@@ -3545,6 +3549,7 @@ impl Node {
     /// through a relay since, which may be the only way it's reached.
     fn dial(&mut self, peer: PeerId, addrs: Vec<Multiaddr>) {
         use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
+        let addrs = self.where_reached(&peer, &addrs).map_or(addrs, |addr| vec![addr]);
         self.redial.dialled(peer, Instant::now());
         let condition = if self.relayed_only(&peer) || self.near_quic_only(&peer) { PeerCondition::Always } else { PeerCondition::Disconnected };
         let opts = DialOpts::peer_id(peer).condition(condition).addresses(addrs.clone()).build();
@@ -3553,6 +3558,22 @@ impl Node {
         if self.swarm.dial(opts).is_ok() {
             self.reusing.insert(id, (peer, addrs));
         }
+    }
+
+    /// Where to dial a member alone, first: where it was last reached, if
+    /// it's among where it's to be dialled, and it hasn't been dialled
+    /// alone since it was last connected. Dialled everywhere at once, the
+    /// first through kept, a dial given up on has already connected at the
+    /// other end over QUIC, which then sees it closed; and if that was its
+    /// only connection, the member coming and going. Should the one address
+    /// not do, the member's next dial, as it's due, is everywhere.
+    fn where_reached(&mut self, peer: &PeerId, addrs: &[Multiaddr]) -> Option<Multiaddr> {
+        if self.relayed_only(peer) || self.near_quic_only(peer) || self.redial.alone.contains(peer) {
+            return None;
+        }
+        let last = self.members.last_reached(peer).ok().flatten().filter(|last| addrs.contains(last))?;
+        self.redial.alone.insert(*peer);
+        Some(last)
     }
 
     /// Dial a member again from a port of its own, if it was dialled from
@@ -3952,7 +3973,7 @@ impl Node {
                 }
                 // Members not reached may be reached through it, at once
                 if self.relays.values().any(|(relay, _)| *relay == listener_id) {
-                    self.redial = Redial::default();
+                    *self.redial = Redial::default();
                 }
                 Some(Event::Listening(address))
             },
@@ -3960,6 +3981,7 @@ impl Node {
                 self.through_relay(peer_id, connection_id, &endpoint);
                 if endpoint.is_dialer() {
                     unless_busy(self.members.add_addr(&peer_id, endpoint.get_remote_address()), "noting a member's address")?;
+                    unless_busy(self.members.reached(&peer_id, endpoint.get_remote_address()), "noting where a member was reached")?;
                     if let (Some(_), Some(port)) = (self.client_of, super::clients::port(endpoint.get_remote_address())) {
                         self.member_ports.insert(peer_id, port);
                     }
