@@ -106,6 +106,27 @@ async fn near_by_tcp_takes_over_from_quic() {
     assert!(a.connected().contains(&to));
 }
 
+/// Members connected over QUIC alone on a network of one's own, as when
+/// one was dialled before it listened over TCP, are dialled over TCP as
+/// members are, so it takes over: in the mesh scenario `quic`, one and two
+/// stayed on QUIC for good, nothing dialling either again.
+#[tokio::test]
+async fn near_by_quic_alone_is_dialled_over_tcp() {
+    use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
+    let swarm_key = mesh::fresh_swarm_key().expect("key");
+    let (mut a, mut b) = (Box::pin(wired_node(swarm_key)).await, Box::pin(wired_node(swarm_key)).await);
+    invite(&b, &a, swarm_key);
+    b.members().add(&a.peer_id()).expect("add");
+    a.reload().expect("reload");
+    b.reload().expect("reload");
+    let (quic, to) = (b.listeners().into_iter().find(|addr| addr.to_string().contains("quic-v1")).expect("an address"), b.peer_id());
+    let over = |node: &Node| node.direct.values().map(|(_, over)| *over).collect::<Vec<_>>();
+    a.swarm.dial(DialOpts::peer_id(to).condition(PeerCondition::Always).addresses(vec![quic]).build()).expect("dial");
+    assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| over(node) == [Over::QuicNear])).await, "not connected over QUIC");
+    a.dial_members().expect("dial members");
+    assert!(until(&mut [&mut a, &mut b], |nodes| nodes.iter().all(|node| over(node) == [Over::Tcp])).await, "{:?} {:?}", over(&a), over(&b));
+}
+
 /// Invite one node to another's mesh, as `hk node invite` and `join` do.
 fn invite(inviter: &Node, joiner: &Node, swarm_key: PreSharedKey) {
     inviter.members().add(&joiner.peer_id()).expect("add");

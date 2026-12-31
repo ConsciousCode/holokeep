@@ -129,7 +129,12 @@ Which of the two is used depends on where the other member is:
 - **On a private network**, such as at home, QUIC is dialled a second after TCP, so
   it's only used if the member can't be reached over TCP by then. If both connect
   anyway, the QUIC connection is dropped. While a node is busy, the operating system goes on receiving TCP for it, but
-  drops UDP packets once a small buffer is full.
+  drops UDP packets once a small buffer is full. A member reached over QUIC alone,
+  as one dialled before it listened over TCP too, is dialled over TCP again while
+  it is, as an unconnected member is, with the same waits between failed dials,
+  so TCP takes over once it's there (since 0.23.17; before, nothing dialled it
+  again and it stayed on QUIC). A member listening over QUIC alone has no TCP
+  address to dial, and stays on QUIC.
 - **Anywhere else**, both are dialled at once and the first to connect is used.
   That's usually QUIC, which takes fewer round trips to connect.
 

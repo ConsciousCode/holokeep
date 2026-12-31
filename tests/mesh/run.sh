@@ -1323,12 +1323,15 @@ scenario_quic() {
     wait_for "packets and parcels to connect over QUIC" sh_on packets "hk node peers | grep '^$peer' | grep -q 'connected over QUIC'"
     # Those listening over TCP too are reached over that, on one network
     peer=$(on two hk node id)
+    on_fail='for n in one two; do echo "--- $n peers"; on $n hk node peers | cut -c1-160; on $n grep -E "QUIC|quic|disconnected" /tmp/node.log | tail -n 10; done'
     wait_for "one and two to be connected over TCP" sh_on one "hk node peers | grep '^$peer' | cut -f2 | grep -qx connected"
     sh_on packets 'head -c 5000000 /dev/urandom > /tmp/big'
     note=$(on packets hk add -q /tmp/big)
     wait_for "parcels to fetch what packets added" on parcels hk dag fetch "$note"
     [ "$(sh_on parcels "hk cat $note | sha256sum")" = "$(sh_on packets 'sha256sum < /tmp/big')" ] || fail "parcels read something else"
-    sh_on parcels "hk node peers | grep '^$(on packets hk node id)' | grep -q 'connected over QUIC'" || fail "parcels isn't connected over QUIC any more"
+    # A dial parcels gave up on, as it dials every address at once, is
+    # through at packets first, and closed: so for a moment it may not be
+    timeout=10 wait_for "parcels to be connected over QUIC still" sh_on parcels "hk node peers | grep '^$(on packets hk node id)' | grep -q 'connected over QUIC'"
     on_fail=
     node_down packets
     node_down parcels
@@ -1595,9 +1598,11 @@ scenario_cache() {
     for cid in "$read" "$unread"; do
         on cache hk dag health --ask-all "$cid" >/dev/null || fail "cache couldn't ask who holds $cid"
     done
+    on_fail='echo "--- cache status"; on cache hk node status; for cid in "$read" "$unread"; do echo "--- who holds $cid"; on cache hk dag health "$cid"; done; on cache grep -E "trimmed|answering a push|uploading" /tmp/node.log | tail -n 20'
     on cache hk node trim >/dev/null || fail "cache couldn't trim"
-    ! on cache hk block get "$unread" >/dev/null 2>&1 || fail "cache kept what it never read: $(on cache hk node status | grep '^full')"
-    on cache hk block get "$read" >/dev/null 2>&1 || fail "cache let go of what it read: $(on cache hk node status | grep '^full')"
+    ! on cache hk block get "$unread" >/dev/null 2>&1 || fail "cache kept what it never read: $(on cache hk node status | grep '^volumes')"
+    on cache hk block get "$read" >/dev/null 2>&1 || fail "cache let go of what it read: $(on cache hk node status | grep '^volumes')"
+    on_fail=
     node_down cache
 }
 

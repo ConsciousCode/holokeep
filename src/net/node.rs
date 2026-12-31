@@ -3488,14 +3488,20 @@ impl Node {
         let (me, now) = (self.peer_id(), Instant::now());
         let relays: Vec<(PeerId, Multiaddr)> = self.relays.iter().map(|(relay, (_, through))| (*relay, through.clone())).collect();
         for (peer, mut addrs) in self.members.list()? {
+            let near_quic_only = self.near_quic_only(&peer);
             // Connected through a relay alone, it's dialled where it's
             // reached directly, if it can be
             if self.relayed_only(&peer) {
                 addrs.retain(|addr| !is_relayed(addr));
+            } else if near_quic_only {
+                // On a network of one's own over QUIC alone, as when it
+                // was dialled before it listened over TCP too, where it
+                // listens over TCP, so that takes over
+                addrs.retain(|addr| !is_relayed(addr) && Over::of(addr) == Over::Tcp);
             } else {
                 addrs.extend(relays.iter().filter(|(relay, _)| *relay != peer).map(|(_, through)| through.clone().with(libp2p::multiaddr::Protocol::P2p(peer))));
             }
-            if peer != me && !addrs.is_empty() && (!self.swarm.is_connected(&peer) || self.relayed_only(&peer)) && self.redial.due(&peer, now) {
+            if peer != me && !addrs.is_empty() && (!self.swarm.is_connected(&peer) || self.relayed_only(&peer) || near_quic_only) && self.redial.due(&peer, now) {
                 self.dial(peer, addrs);
             }
         }
@@ -3525,15 +3531,22 @@ impl Node {
         self.circuits.values().any(|through| through == peer)
     }
 
+    /// Whether a peer's connected over QUIC on a network of one's own, and
+    /// not TCP, which is better there.
+    fn near_quic_only(&self, peer: &PeerId) -> bool {
+        let mut over = self.direct.values().filter(|(to, _)| to == peer).map(|(_, over)| *over).peekable();
+        over.peek().is_some() && over.all(|over| over == Over::QuicNear)
+    }
+
     /// Dial a peer, unless it's connected, or connected only through a
-    /// relay, where it's dialled directly regardless. A dial still under
+    /// relay, or over QUIC near by, where it's dialled regardless. A dial still under
     /// way doesn't hold this one back: one to where the peer was, which
     /// may hang till it times out, would keep it from being dialled
     /// through a relay since, which may be the only way it's reached.
     fn dial(&mut self, peer: PeerId, addrs: Vec<Multiaddr>) {
         use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
         self.redial.dialled(peer, Instant::now());
-        let condition = if self.relayed_only(&peer) { PeerCondition::Always } else { PeerCondition::Disconnected };
+        let condition = if self.relayed_only(&peer) || self.near_quic_only(&peer) { PeerCondition::Always } else { PeerCondition::Disconnected };
         let opts = DialOpts::peer_id(peer).condition(condition).addresses(addrs.clone()).build();
         let id = opts.connection_id();
         // A failed dial is reported as an event
