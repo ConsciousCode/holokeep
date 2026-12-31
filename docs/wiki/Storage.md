@@ -82,7 +82,14 @@ volumes.
 6. **Shards** (flatfs): anything over 64 KiB, and whole files. Each file is
    named by its multihash in upper-case base32 with no multibase prefix, and
    placed in a subdirectory by Kubo's flatfs scheme, `next-to-last/2` (the
-   two characters before the last one).
+   two characters before the last one). A directory made since 0.24 nests
+   that subdirectory a level for each character, `AB` in `A/B`, so no
+   directory holds more than 32 others: a remote filesystem lists a
+   directory by asking a server, a page of names at a time, and the flat
+   layout put over 1,000 in the top one. Its `SHARDING` file says which:
+   flatfs's own line for the flat layout, `/holokeep/flatfs/shard/v1/next-to-last/2/nested`
+   for the nested one. A directory made before keeps the flat layout, and
+   Kubo reads only that one.
 7. **Raw** (table `raw_blocks`): everything else, stored as bytes.
 
 ### Letting go of part of a file
@@ -296,10 +303,13 @@ this differently for each kind of volume:
   margin because of the coarse timestamps of the FAT filesystem. Some
   filesystems don't change a directory's mtime as files come and go, such as
   Google Drive's through rclone, so since 0.22.12 a writer also rewrites a
-  stamp for each shard it changed, `.stamps/<shard>`, at most once a second
-  each, and a shard counts as changed if either mtime has. The stamps share
-  one directory, so on a filesystem that asks a server to list, they're all
-  had in one request. Since 0.23.8 each changed shard is listed with no
+  stamp for each shard it changed, at most once a second each, and a shard
+  counts as changed if either mtime has. Laid out flat, the stamps share
+  one directory, `.stamps/<shard>`, so on a filesystem that asks a server to
+  list, they're all had in one request; nested (since 0.24), each is beside
+  its shard, `A/.B.stamp`, so the listing of `A` that finds its 32 shards
+  has their stamps too, and writing one needs a listing of 64 names, not
+  over 1,000. Since 0.23.8 each changed shard is listed with no
   transaction open, as each look on a remote volume is a round trip, then
   recorded, with the placements it brings, in a transaction of its own.
   What this node added or let go while it was being listed stands: only

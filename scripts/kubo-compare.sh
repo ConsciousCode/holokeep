@@ -186,13 +186,15 @@ done
 HOLOKEEP_REPO="$work/legacy" "$hk" repo stat
 
 ## Large blocks and files are kept whole, named as flatfs would (base32upper
-## multihash, next-to-last/2), so they check themselves
+## multihash, next-to-last/2, a level for each character since 0.24), so
+## they check themselves
 kept=0
-for f in "$HOLOKEEP_REPO"/shards/??/*.data; do
+for f in "$HOLOKEEP_REPO"/shards/?/?/*.data; do
     [ -e "$f" ] || continue
     kept=$((kept + 1))
     key=$(printf '1220%s' "$(sha256sum "$f" | cut -d' ' -f1)" | xxd -r -p | base32 -w0 | tr -d =)
-    if [ "$(basename "$f")" != "$key.data" ] || [ "$(basename "$(dirname "$f")")" != "${key: -3:2}" ]; then
+    shard="$(basename "$(dirname "$(dirname "$f")")")$(basename "$(dirname "$f")")"
+    if [ "$(basename "$f")" != "$key.data" ] || [ "$shard" != "${key: -3:2}" ]; then
         echo "FAIL kept file $f doesn't match its name"
         fail=1
     fi

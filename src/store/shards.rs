@@ -4,7 +4,11 @@
 //!
 //! The layout is Kubo's flatfs: each blob is named by its multihash in
 //! base32upper with no multibase prefix, sharded `next-to-last/2`, so a
-//! blob's name checks its bytes without the database. `shard_files` caches
+//! blob's name checks its bytes without the database. A directory made
+//! since 0.24 nests the shards two levels down, by their two characters
+//! (`AB` in `A/B`), so no directory holds more than 32 of them: on a
+//! remote volume a directory's listed by asking a server, a page of names
+//! at a time, and the top one had over a thousand (see `Layout`). `shard_files` caches
 //! what's there, so reads needn't touch the filesystem to find a blob, and
 //! a rescan rebuilds it.
 //!
@@ -18,9 +22,10 @@
 //!
 //! Not every filesystem changes a directory's mtime as files come and go:
 //! Google Drive's, through rclone, doesn't. So a writer also rewrites a
-//! stamp of each shard it changed, `.stamps/<shard>`, and a shard counts
-//! as changed if either mtime has. The stamps are all in one directory, so
-//! a store that lists by asking a server lists them all in one request.
+//! stamp of each shard it changed, and a shard counts as changed if either
+//! mtime has. Nested, a shard's stamp is beside it, `A/.B.stamp`, so the
+//! listing of `A` that finds its shards says how their stamps stand; flat,
+//! they're all in `.stamps`, so one listing says how all of them do.
 //!
 //! A kept file's multihash is a second name for the content its UnixFS
 //! root names. `shard_roots` records which roots each kept file was
@@ -82,6 +87,58 @@ pub const THRESHOLD: usize = 64 * 1024;
 
 /// What flatfs writes to say how a directory is sharded.
 const SHARDING: &str = "/repo/flatfs/shard/v1/next-to-last/2\n";
+
+/// What says a directory's shards are nested (see `Layout`).
+const NESTED: &str = "/holokeep/flatfs/shard/v1/next-to-last/2/nested\n";
+
+/// How a directory's shards are laid out, as its `SHARDING` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Each shard a directory at the top, as Kubo's flatfs has them, and
+    /// their stamps all in `.stamps`: a directory made before 0.24.
+    Flat,
+    /// Each shard two levels down, by its two characters, `AB` in `A/B`,
+    /// and its stamp beside it, `A/.B.stamp`.
+    Nested,
+}
+
+impl Layout {
+    /// How a directory's laid out: as its `SHARDING` says, or flat without
+    /// one, as no directory made nested is.
+    fn of(dir: &Path) -> Result<Self> {
+        match fs::read_to_string(dir.join("SHARDING")) {
+            Ok(said) => Ok(if said == NESTED { Self::Nested } else { Self::Flat }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::Flat),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Where a shard is under the directory, by its name: `AB`, or under
+    /// `.identity` or `.parts`.
+    fn within(self, shard: &str) -> String {
+        let (under, name) = shard.rsplit_once('/').map_or(("", shard), |(under, name)| (under, name));
+        match (self, name.get(..1), name.get(1..)) {
+            (Self::Nested, Some(first), Some(rest)) if !rest.is_empty() => {
+                if under.is_empty() { format!("{first}/{rest}") } else { format!("{under}/{first}/{rest}") }
+            },
+            _ => shard.to_owned(),
+        }
+    }
+
+    /// Where a shard's stamp is under the directory.
+    fn stamp(self, shard: &str) -> String {
+        match self {
+            Self::Flat => format!("{STAMPS}/{}", shard.replace('/', "-")),
+            Self::Nested => {
+                let within = self.within(shard);
+                match within.rsplit_once('/') {
+                    Some((parent, name)) => format!("{parent}/.{name}.stamp"),
+                    None => format!(".{within}.stamp"),
+                }
+            },
+        }
+    }
+}
 
 /// A blob's mode: its owner's to read alone, as what's kept never changes,
 /// and the repo's closed to others anyway.
@@ -173,6 +230,7 @@ pub struct ShardStore {
     /// When each shard's stamp was last rewritten here, by it or its
     /// writers.
     stamped: Arc<Mutex<HashMap<String, Instant>>>,
+    layout: Layout,
 }
 
 /// A store's directory, apart from its index, which isn't to be shared
@@ -181,18 +239,24 @@ pub struct ShardStore {
 #[derive(Clone, Copy)]
 struct Files<'a> {
     dir: &'a Path,
+    layout: Layout,
     stamped: &'a Mutex<HashMap<String, Instant>>,
 }
 
 impl Files<'_> {
     /// Where the blob with this multihash is kept.
     fn path(self, blob: Key<'_>) -> PathBuf {
-        self.dir.join(home(blob)).join(format!("{}.data", filed_as(blob)))
+        self.shard_dir(&home(blob)).join(format!("{}.data", filed_as(blob)))
+    }
+
+    /// Where a shard's directory is.
+    fn shard_dir(self, shard: &str) -> PathBuf {
+        self.dir.join(self.layout.within(shard))
     }
 
     /// Where a shard's stamp is.
     fn stamp_path(self, shard: &str) -> PathBuf {
-        self.dir.join(STAMPS).join(shard.replace('/', "-"))
+        self.dir.join(self.layout.stamp(shard))
     }
 
     /// A shard's stamp's mtime now, however recent, to be given to `stamp`
@@ -215,10 +279,11 @@ impl Files<'_> {
             }
             stamped.insert(shard.to_owned(), now);
         }
-        fs::create_dir_all(self.dir.join(STAMPS))?;
+        let path = self.stamp_path(shard);
+        fs::create_dir_all(path.parent().unwrap_or(self.dir))?;
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        fs::write(self.stamp_path(shard), nanos.to_string())?;
-        Ok(Some(Stamped { was, is: self.stamp_raw(shard), dir: raw_mtime(&self.dir.join(shard)).unwrap_or(0) }))
+        fs::write(&path, nanos.to_string())?;
+        Ok(Some(Stamped { was, is: self.stamp_raw(shard), dir: raw_mtime(&self.shard_dir(shard)).unwrap_or(0) }))
     }
 
     /// A temporary file in the directory, to become a blob.
@@ -279,12 +344,13 @@ impl Files<'_> {
 #[derive(Clone)]
 pub struct Writer {
     dir: PathBuf,
+    layout: Layout,
     stamped: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl Writer {
     fn files(&self) -> Files<'_> {
-        Files { dir: &self.dir, stamped: &self.stamped }
+        Files { dir: &self.dir, layout: self.layout, stamped: &self.stamped }
     }
 }
 
@@ -316,6 +382,33 @@ pub fn write_all(writing: &[(&Writer, &Block)]) -> Vec<Wrote> {
         }
     }
     wrote
+}
+
+/// The directories in a directory, by name, but those holokeep keeps
+/// beside the blocks (`.temp`, superblocks, stamps), whose names start
+/// with a dot; none if it's gone and that's to be expected.
+fn dirs_in(dir: &Path, may_be_gone: bool) -> Result<Option<Vec<(String, PathBuf)>>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && may_be_gone => return Ok(None),
+        entries => entries?,
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str()
+            && !name.starts_with('.')
+            && entry.file_type()?.is_dir()
+        {
+            dirs.push((name.to_owned(), entry.path()));
+        }
+    }
+    Ok(Some(dirs))
+}
+
+/// Whether a directory has shards at the top, as one laid out flat does:
+/// a directory with a name of two characters.
+fn has_shards_at_top(dir: &Path) -> Result<bool> {
+    Ok(dirs_in(dir, false)?.unwrap_or_default().iter().any(|(name, _)| name.len() == 2))
 }
 
 /// A blob's name in the directory.
@@ -403,9 +496,11 @@ impl ShardStore {
         // Its blocks may be private: a volume made here is its owner's
         crate::private::make_dir(dir)?;
         fs::create_dir_all(dir.join(".temp"))?;
+        // Made since 0.24, nested; one with shards at the top and no
+        // `SHARDING`, as it was
         let sharding = dir.join("SHARDING");
         if !sharding.exists() {
-            fs::write(sharding, SHARDING)?;
+            fs::write(sharding, if has_shards_at_top(dir)? { SHARDING } else { NESTED })?;
         }
         let label = dir_label(dir)?;
         Self::with_label(db, dir, label)
@@ -435,7 +530,7 @@ impl ShardStore {
                 .prepare_cached("INSERT INTO shard_dirs (label) VALUES (?1) ON CONFLICT (label) DO UPDATE SET label = label RETURNING id")?
                 .query_row([label.as_slice()], |row| row.get(0))?,
         };
-        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Arc::default() })
+        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Arc::default(), layout: Layout::of(dir)? })
     }
 
     /// The directory's identity as a volume.
@@ -453,16 +548,22 @@ impl ShardStore {
 
     /// The directory's files, apart from its index, for threads to write.
     fn files(&self) -> Files<'_> {
-        Files { dir: &self.dir, stamped: &self.stamped }
+        Files { dir: &self.dir, layout: self.layout, stamped: &self.stamped }
     }
 
     /// What writes into the directory from another thread.
     fn writer(&self) -> Writer {
-        Writer { dir: self.dir.clone(), stamped: Arc::clone(&self.stamped) }
+        Writer { dir: self.dir.clone(), layout: self.layout, stamped: Arc::clone(&self.stamped) }
     }
 
     fn stamp_path(&self, shard: &str) -> PathBuf {
         self.files().stamp_path(shard)
+    }
+
+    /// Where the stamp of a blob's shard is.
+    #[cfg(test)]
+    pub(super) fn stamp_of(&self, blob: Key<'_>) -> PathBuf {
+        self.stamp_path(&home(blob))
     }
 
     /// Stamp a shard this node changed, which was seen as `was` before.
@@ -703,20 +804,18 @@ impl ShardStore {
     /// The shards in one of the directories they're in, each named from
     /// the top. There are no parts till there's a part.
     fn shards_in(&self, within: &str, shards: &mut Vec<(String, PathBuf)>) -> Result<()> {
-        let entries = match fs::read_dir(self.dir.join(within)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !within.is_empty() => return Ok(()),
-            entries => entries?,
+        let Some(found) = dirs_in(&self.dir.join(within), !within.is_empty())? else {
+            return Ok(());
         };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            if let Some(name) = name.to_str()
-                // Nor `.temp`, nor anything else of holokeep's beside
-                // the blocks, such as superblocks
-                && !name.starts_with('.')
-                && entry.file_type()?.is_dir()
-            {
-                shards.push((format!("{within}{name}"), entry.path()));
+        for (name, path) in found {
+            match self.layout {
+                Layout::Flat => shards.push((format!("{within}{name}"), path)),
+                // Each a level of its own: `A`, holding `A/B`
+                Layout::Nested => {
+                    for (rest, path) in dirs_in(&path, true)?.unwrap_or_default() {
+                        shards.push((format!("{within}{name}{rest}"), path));
+                    }
+                },
             }
         }
         Ok(())
@@ -934,7 +1033,7 @@ impl Store for ShardStore {
             .query_map([self.id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for shard in known.iter().filter(|shard| !listed.contains(shard)) {
-            self.catch_up_shard(shard, &self.dir.join(shard), take)?;
+            self.catch_up_shard(shard, &self.files().shard_dir(shard), take)?;
         }
         Ok(())
     }
@@ -1061,6 +1160,49 @@ mod tests {
     use crate::cid::Cidv1Spec;
     use crate::testutil::Scratch;
 
+    /// A directory made now nests its shards, `AB` in `A/B`, each stamp
+    /// beside its shard; one made before stays flat, as its `SHARDING`
+    /// says, or as its shards at the top do without one. Another store
+    /// opening either finds what's there.
+    #[test]
+    fn shards_are_nested_in_a_new_directory_and_flat_in_an_old_one() {
+        let scratch = Scratch::new("shards-layout");
+        let block = Block::hash(Cidv1Spec::default(), b"laid out".to_vec().into());
+        let key = block.cid().multihash();
+        let shard = home(key);
+        let (first, second) = shard.split_at(1);
+        let put_and_find = |dir: &Path| {
+            let mut store = ShardStore::open(Db::memory().expect("db"), dir).expect("shards");
+            store.threshold = None;
+            assert!(matches!(store.put(&block).expect("put"), Put::Stored));
+            let other = ShardStore::open(Db::memory().expect("db"), dir).expect("again");
+            std::thread::sleep(SETTLED + Duration::from_millis(100));
+            let mut added = Vec::new();
+            other.catch_up(&mut |changes| { added.extend(changes.added); Ok(()) }).expect("catch up");
+            assert_eq!(added.iter().map(Multihash::to_bytes).collect::<Vec<_>>(), [key.to_bytes()], "{}", dir.display());
+            store
+        };
+        let new = scratch.path().join("new");
+        let store = put_and_find(&new);
+        assert_eq!(fs::read_to_string(new.join("SHARDING")).expect("sharding"), NESTED);
+        assert_eq!(store.path(key).parent(), Some(new.canonicalize().expect("dir").join(first).join(second).as_path()));
+        assert!(new.join(first).join(format!(".{second}.stamp")).exists());
+        assert!(!new.join(STAMPS).exists());
+
+        let old = scratch.path().join("old");
+        fs::create_dir_all(&old).expect("mkdir");
+        fs::write(old.join("SHARDING"), SHARDING).expect("sharding");
+        let store = put_and_find(&old);
+        assert_eq!(store.path(key).parent(), Some(old.canonicalize().expect("dir").join(&shard).as_path()));
+        assert!(old.join(STAMPS).join(&shard).exists());
+
+        let unsaid = scratch.path().join("unsaid");
+        fs::create_dir_all(unsaid.join("AB")).expect("a shard");
+        let store = put_and_find(&unsaid);
+        assert_eq!(fs::read_to_string(unsaid.join("SHARDING")).expect("sharding"), SHARDING);
+        assert_eq!(store.path(key).parent(), Some(unsaid.canonicalize().expect("dir").join(&shard).as_path()));
+    }
+
     /// What this node adds or lets go while a shard's being listed, with
     /// no transaction open, isn't taken for what another node did.
     #[test]
@@ -1071,7 +1213,7 @@ mod tests {
         let block = Block::hash(Cidv1Spec::default(), b"added meanwhile".to_vec().into());
         let key = block.cid().multihash();
         let shard = home(key);
-        let path = scratch.path().join("shards").join(&shard);
+        let path = store.files().shard_dir(&shard);
         // A listing takes what's cached, then reads the shard: here a
         // block's added between the two
         let before = store.list(&shard, &path).expect("list");
@@ -1106,7 +1248,7 @@ mod tests {
         let made = |n: u32| Block::hash(Cidv1Spec::default(), format!("block {n}").into_bytes().into());
         let first = made(0);
         let shard = home(first.cid().multihash());
-        let path = dir.join(&shard);
+        let path = store.files().shard_dir(&shard);
         // Another in the same shard, for another node to write
         let theirs = (1..200_000).map(made).find(|block| home(block.cid().multihash()) == shard).expect("one in the shard");
         assert!(matches!(store.put(&first).expect("put"), Put::Stored));

@@ -420,7 +420,7 @@ fn leaves_are_uploaded_apart_from_the_catalog() {
     let (placed, upload) = catalog.start_putting(&putting.iter().map(|&(block, _)| block).collect::<Vec<_>>()).expect("start");
     // Blobs in the volume's shards
     let remote = scratch.path().join("remote");
-    let written = || std::fs::read_dir(&remote).into_iter().flatten().flatten().filter(|shard| !shard.file_name().to_string_lossy().starts_with('.')).flat_map(|shard| std::fs::read_dir(shard.path()).into_iter().flatten().flatten()).filter(|blob| blob.file_name().to_string_lossy().ends_with(".data")).count();
+    let written = || super::files_under(&remote).iter().filter(|blob| blob.extension().is_some_and(|extension| extension == "data")).count();
     assert_eq!(written(), 0, "nothing's written till the upload's run");
     // Run in a thread of its own, as only what holds nothing of the catalog can be
     let uploaded = std::thread::spawn(move || upload.run()).join().expect("upload");

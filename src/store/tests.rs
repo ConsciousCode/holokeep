@@ -910,22 +910,16 @@ fn blobs_in_the_shards_are_their_owners_to_read_alone() {
     let big: Vec<u8> = (0..300_000u32).map(|i| u8::try_from(i % 251).expect("byte")).collect();
     let file = scratch.path().join("big");
     std::fs::write(&file, &big).expect("write");
-    let modes = || -> Vec<u32> {
-        let mut modes = Vec::new();
-        for shard in std::fs::read_dir(scratch.path().join("repo/shards")).expect("shards").flatten().filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')) {
-            modes.extend(std::fs::read_dir(shard.path()).expect("shard").flatten().map(|entry| entry.metadata().expect("meta").permissions().mode() & 0o7777));
-        }
-        modes
-    };
+    let shards = scratch.path().join("repo/shards");
+    let blobs = || files_under(&shards).into_iter().filter(|file| file.parent() != Some(shards.as_path())).collect::<Vec<_>>();
+    let modes = || -> Vec<u32> { blobs().iter().map(|blob| std::fs::metadata(blob).expect("meta").permissions().mode() & 0o7777).collect() };
     {
         let mut repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
         Importer::default().add_path(&file, &mut repo, &mut |_, _| {}).expect("import");
     }
     assert_eq!(modes(), [0o400], "as it's written");
-    for shard in std::fs::read_dir(scratch.path().join("repo/shards")).expect("shards").flatten().filter(|entry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.')) {
-        for entry in std::fs::read_dir(shard.path()).expect("shard").flatten() {
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600)).expect("chmod");
-        }
+    for blob in blobs() {
+        std::fs::set_permissions(blob, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let repo = Catalog::open_repo(&scratch.path().join("repo")).expect("open");
     repo.db().conn().execute("DELETE FROM migrations WHERE name = ?1", [super::SHARD_MODES]).expect("as before it");
@@ -1613,31 +1607,39 @@ fn import_copying(router: &mut Catalog, path: &std::path::Path) -> crate::dag::D
     importer.add_path(path, &mut Copying::new(router), &mut |_, _| {}).expect("import").expect("root")
 }
 
-/// Every file kept in the shards.
-fn kept_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(scratch.path().join("shards")).expect("shards")
-        .map(|entry| entry.expect("entry").path())
-        // Not `.temp`, `.parts` or `.stamps`
-        .filter(|dir| dir.is_dir() && !dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')))
-        .flat_map(|dir| std::fs::read_dir(dir).expect("shard").map(|entry| entry.expect("entry").path()))
-        .collect();
+/// Every file under a directory, however deep, but those holokeep keeps
+/// beside the blocks, named with a dot, and what's in directories so named
+/// (`.temp`, `.parts`, `.stamps`, stamps).
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten() {
+        let path = entry.expect("entry").path();
+        if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+            continue;
+        }
+        if path.is_dir() { files.extend(files_under(&path)) } else { files.push(path) }
+    }
     files.sort();
     files
 }
 
-/// Every part of a kept file in the shards.
-fn part_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
-    let Ok(shards) = std::fs::read_dir(scratch.path().join("shards/.parts")) else {
-        return Vec::new();
-    };
-    shards.flat_map(|dir| std::fs::read_dir(dir.expect("entry").path()).expect("shard").map(|entry| entry.expect("entry").path())).collect()
+/// Every file kept in the shards.
+fn kept_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
+    files_under(&scratch.path().join("shards")).into_iter().filter(|file| file.parent() != Some(&scratch.path().join("shards"))).collect()
 }
 
-/// Where flatfs would keep a blob: base32upper, next-to-last/2.
+/// Every part of a kept file in the shards.
+fn part_files(scratch: &Scratch) -> Vec<std::path::PathBuf> {
+    files_under(&scratch.path().join("shards/.parts"))
+}
+
+/// Where flatfs would keep a blob: base32upper, next-to-last/2, nested a
+/// level for each character.
 fn shard_path(scratch: &Scratch, data: &[u8]) -> std::path::PathBuf {
     let key = multibase::Base::Base32Upper.encode(raw(data).cid().multihash().to_bytes());
     let shard = key.get(key.len().saturating_sub(3)..key.len().saturating_sub(1)).expect("shard");
-    scratch.path().join("shards").canonicalize().expect("dir").join(shard).join(format!("{key}.data"))
+    let (first, second) = shard.split_at(1);
+    scratch.path().join("shards").canonicalize().expect("dir").join(first).join(second).join(format!("{key}.data"))
 }
 
 #[test]
@@ -2685,8 +2687,7 @@ fn a_flatfs_store_writes_several_blocks_at_once() {
     assert!(puts.iter().rev().skip(1).all(|put| *put == Put::Stored));
     for block in &blocks {
         assert_eq!(shards.get(block.cid().multihash()).expect("get").as_deref(), Some(block.data()), "{}", block.cid());
-        let shard = shards.path(block.cid().multihash()).parent().and_then(std::path::Path::file_name).map(|name| name.to_string_lossy().into_owned()).expect("shard");
-        assert!(shards.dir().join(".stamps").join(shard).exists());
+        assert!(shards.stamp_of(block.cid().multihash()).exists());
     }
     assert!(!shards.has(tiny.cid().multihash()).expect("has"));
     // Nothing's left of the files they were written to first
@@ -2799,12 +2800,13 @@ fn unreadable_blocks_are_short() {
 fn backdate(dir: &std::path::Path, when: std::time::SystemTime, stamped: std::time::SystemTime) {
     for entry in std::fs::read_dir(dir).expect("dir") {
         let path = entry.expect("entry").path();
-        if path.is_dir() && !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if path.is_dir() && !name.starts_with('.') {
+            backdate(&path, when, stamped);
             std::fs::File::open(&path).expect("shard").set_modified(when).expect("backdate");
+        } else if path.extension().is_some_and(|extension| extension == "stamp") {
+            std::fs::File::options().write(true).open(&path).expect("stamp").set_modified(stamped).expect("backdate");
         }
-    }
-    for entry in std::fs::read_dir(dir.join(".stamps")).into_iter().flatten() {
-        std::fs::File::options().write(true).open(entry.expect("entry").path()).expect("stamp").set_modified(stamped).expect("backdate");
     }
 }
 
@@ -2930,9 +2932,8 @@ fn a_dissolved_claim_copied_takes_its_signature() {
 
 /// Every file in a flatfs directory's shards under `within`, by path.
 fn filed_in(dir: &Path, within: &str) -> Vec<std::path::PathBuf> {
-    let shards = std::fs::read_dir(dir.join(within)).into_iter().flatten().flatten().map(|entry| entry.path());
-    let shards = shards.filter(|shard| shard.is_dir() && !shard.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
-    shards.flat_map(|shard| std::fs::read_dir(shard).expect("shard").flatten().map(|entry| entry.path())).collect()
+    let top = dir.join(within);
+    files_under(&top).into_iter().filter(|file| file.parent() != Some(top.as_path())).collect()
 }
 
 /// A dissolved claim copied to a flatfs volume is filed in `.identity`,
@@ -2946,6 +2947,10 @@ fn a_dissolved_claim_on_a_flatfs_volume_is_filed_by_its_hash() {
     let scratch = Scratch::new("volumes-identity");
     let shared = scratch.path().join("shared");
     let (mut a, mut b, mut c) = (router(), router(), router());
+    // Made before 0.24, so laid out flat, as one with files filed as
+    // before 0.22.14 is
+    std::fs::create_dir_all(&shared).expect("mkdir");
+    std::fs::write(shared.join("SHARDING"), "/repo/flatfs/shard/v1/next-to-last/2\n").expect("sharding");
     a.add_volume("shared", &shared).expect("add");
     let leaf = raw(b"leaf");
     a.put_block(&leaf, CidVersion::V1).expect("put");

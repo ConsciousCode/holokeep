@@ -98,3 +98,12 @@ goes by OAuth client, not token: every machine authorised with the same
 client ID sees the same files, so none becomes a gateway (not yet tried
 with a second token). App data can't be moved out server-side, so the
 volume would be rebuilt there, which is the time for two levels of shards.
+
+**2026-12-31: two levels, for the rebuilt volume.** The user removed
+`root_folder_id` from `holokeep-scratch` and, asked whether to design the
+new layout: "Yes design that layout and move to two levels". 0.24.0 nests
+the shards of any directory made since, `AB` in `A/B`, with each stamp beside
+its shard, `A/.B.stamp`, said by `SHARDING`; directories made before stay
+flat, so the current Drive volume and every repo's own `shards` keep working
+as they are. The way over is a new volume on the `drive.file` remote beside
+the old one, copied to, then the old one retired; not renaming `holokeep:`.
