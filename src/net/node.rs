@@ -71,7 +71,7 @@ use super::structure::{self, Cursors, Notice, Wants};
 use super::trim::{self, Ack, Dropped, Grant, Intent, Trim};
 use crate::cid::{Cid as _, CidRef};
 use crate::model::Link;
-use crate::store::{Catalog, ExternalFile};
+use crate::store::{Catalog, ExternalFile, Uploaded};
 
 const IDENTIFY: &str = "/holokeep/id/1.0.0";
 const KAD: StreamProtocol = StreamProtocol::new("/holokeep/kad/1.0.0");
@@ -442,6 +442,32 @@ impl Default for Paces {
     }
 }
 
+/// Pushes being answered while what's slow to write of them, as to a
+/// remote volume, is uploaded in other threads: each by a number of its
+/// own, and what's come of them.
+struct Uploading {
+    answers: HashMap<u64, Answer>,
+    next: u64,
+    done: tokio::sync::mpsc::UnboundedSender<(u64, Uploaded)>,
+    uploaded: tokio::sync::mpsc::UnboundedReceiver<(u64, Uploaded)>,
+}
+
+impl Uploading {
+    fn new() -> Self {
+        let (done, uploaded) = tokio::sync::mpsc::unbounded_channel();
+        Self { answers: HashMap::new(), next: 0, done, uploaded }
+    }
+}
+
+/// A push to be answered once it's uploaded: whom it's from, the account
+/// it's for, where the answer goes, and what's had of it so far.
+struct Answer {
+    peer: PeerId,
+    uid: u32,
+    channel: request_response::ResponseChannel<Kept>,
+    answering: durability::Answering,
+}
+
 pub struct Node {
     swarm: Swarm<Behaviour>,
     members: Members,
@@ -584,6 +610,9 @@ pub struct Node {
     /// services say, as it's heard.
     sessions: super::serve::Sessions,
     services_heard: tokio::sync::mpsc::UnboundedReceiver<super::serve::Heard>,
+    /// Pushes being answered while what's slow to write of them is
+    /// uploaded in other threads.
+    uploading: Box<Uploading>,
     /// Messages for anchors other nodes serve, unanswered: their sessions,
     /// and the messages, so a failure's answered.
     asking_served: HashMap<request_response::OutboundRequestId, (u64, Vec<u8>)>,
@@ -873,6 +902,7 @@ impl Node {
             clocking: HashMap::new(),
             sessions: super::serve::Sessions::new(heard_from),
             services_heard: heard,
+            uploading: Box::new(Uploading::new()),
             asking_served: HashMap::new(),
             repo: None,
             forwarded: through::Forwarded::new(),
@@ -2855,6 +2885,14 @@ impl Node {
         self.drive_audits()
     }
 
+    /// Answer a push with what was uploaded of it.
+    fn answer_push(&mut self, answer: Answer, uploaded: Uploaded) -> Result<()> {
+        let Answer { peer, uid, channel, answering } = answer;
+        let kept = self.catalog.viewing(uid, |catalog| durability::finish_push(catalog, &self.sightings, &peer, answering, uploaded))??;
+        let _ = self.swarm.behaviour_mut().push.send_response(channel, kept);
+        Ok(())
+    }
+
     fn on_push(&mut self, event: request_response::Event<Push, Kept>) -> Result<()> {
         match event {
             request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
@@ -2870,11 +2908,24 @@ impl Node {
                     let _ = self.swarm.behaviour_mut().push.send_response(channel, kept);
                     return self.took_guest_claims(&local, &claims);
                 }
-                let kept = match self.serving(&peer, request.user())? {
-                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::answer_push(catalog, &self.sightings, &peer, request))??,
-                    None => Kept::default(),
+                let begun = match self.serving(&peer, request.user())? {
+                    Some(local) => self.catalog.viewing(local.uid, |catalog| durability::begin_push(catalog, request))??.map(|begun| (local.uid, begun)),
+                    None => None,
                 };
-                let _ = self.swarm.behaviour_mut().push.send_response(channel, kept);
+                let Some((uid, (answering, upload))) = begun else {
+                    let _ = self.swarm.behaviour_mut().push.send_response(channel, Kept::default());
+                    return Ok(());
+                };
+                if upload.is_empty() {
+                    return self.answer_push(Answer { peer, uid, channel, answering }, upload.run());
+                }
+                // Uploading holds no catalog, so the node goes on meanwhile
+                let (id, done) = (self.uploading.next, self.uploading.done.clone());
+                self.uploading.next = id.wrapping_add(1);
+                self.uploading.answers.insert(id, Answer { peer, uid, channel, answering });
+                tokio::task::spawn_blocking(move || {
+                    let _ = done.send((id, upload.run()));
+                });
                 return Ok(());
             },
             request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response }, .. } => {
@@ -3541,7 +3592,7 @@ impl Node {
             if let Some(event) = self.ready.pop_front() {
                 return Ok(event);
             }
-            let (swarm, heard, through, asked) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers, &mut self.asking.answers);
+            let (swarm, heard, through, asked, uploaded) = (&mut self.swarm, &mut self.services_heard, &mut self.forwarded.answers, &mut self.asking.answers, &mut self.uploading.uploaded);
             let noticing = self.to_notice.at;
             let waiting = !self.waiting.is_empty();
             // What's come in first, so wants for blocks go ahead of what's
@@ -3556,6 +3607,13 @@ impl Node {
                 // A member's fetch from Amino, done
                 Some((channel, answered)) = through.recv() => {
                     let _ = self.swarm.behaviour_mut().through.send_response(channel, answered);
+                    continue;
+                },
+                // What a member pushed, uploaded
+                Some((id, uploaded)) = uploaded.recv() => {
+                    if let Some(answer) = self.uploading.answers.remove(&id) {
+                        unless_busy(self.answer_push(answer, uploaded), "keeping what a member pushed")?;
+                    }
                     continue;
                 },
                 // A member's ask of a model, answered here

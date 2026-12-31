@@ -62,11 +62,11 @@ pub use ipld::IpldStore;
 pub use offset::{ExternalFile, OffsetStore};
 use offset::{Fingerprint, Location, Whole};
 pub use raw::RawStore;
-pub use shards::ShardStore;
+pub use shards::{ShardStore, Writer, Wrote};
 pub use unixfs::UnixfsStore;
 pub use compact::{Compact, Compaction, Outcome, Space};
 pub use rehome::Rehomed;
-pub use room::{Capacities, Filesystem, Loading};
+pub use room::{Capacities, Filesystem, Loading, Placed, Upload, Uploaded};
 pub use git::GitDeltas;
 pub use volume::{Volume, tolerance};
 
@@ -189,6 +189,26 @@ pub trait BlockStore {
     /// one at a time, unless it can do better.
     fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
         blocks.iter().map(|block| self.put(block)).collect()
+    }
+
+    /// Settle what can be of putting a block without writing it, as it's
+    /// declined or had: none if it's for its `writer` to write. A store
+    /// with no writer puts it now.
+    fn to_write(&self, block: &Block) -> Result<Option<Put>> {
+        self.put(block).map(Some)
+    }
+
+    /// What writes blocks into it from another thread, for a store where
+    /// most of writing one is waiting, as on a remote volume: none for one
+    /// that's quick.
+    fn writer(&self) -> Option<Writer> {
+        None
+    }
+
+    /// Record a block its writer wrote.
+    fn wrote(&self, block: &Block, wrote: Wrote) -> Result<Put> {
+        let _ = wrote;
+        Err(Error::Unplaced(block.cid().to_string()))
     }
 }
 
@@ -5210,14 +5230,21 @@ impl Catalog {
         self.put_placed(block, version, provenance, early)
     }
 
-    /// Put blocks as `put_block` does each, those leaves bound for one
-    /// volume written there together first: a push to a node whose
-    /// space costs least on Google Drive was written a block at a time,
-    /// where several at once go about eight times as fast. Returns the
-    /// store each went to.
+    /// Put blocks as `put_block` does each, those leaves bound for a store
+    /// where writing's slow written there together, several at once: a
+    /// push to a node whose space costs least on Google Drive was written
+    /// a block at a time, where several at once go about eight times as
+    /// fast. Returns the store each went to. A node writes them in another
+    /// thread, with `start_putting`, `Upload::run` and `finish_putting`.
     pub fn put_blocks(&self, blocks: &[(&Block, CidVersion)]) -> Result<Vec<String>> {
-        let early = self.place_leaves(&blocks.iter().map(|&(block, _)| block).collect::<Vec<_>>())?;
-        blocks.iter().zip(early).map(|(&(block, version), early)| {
+        let (placed, upload) = self.start_putting(&blocks.iter().map(|&(block, _)| block).collect::<Vec<_>>())?;
+        self.put_uploaded(blocks, placed, upload.run())
+    }
+
+    /// Put blocks as `put_blocks` does, with what's been uploaded of them.
+    pub fn put_uploaded(&self, blocks: &[(&Block, CidVersion)], mut placed: Placed, uploaded: Uploaded) -> Result<Vec<String>> {
+        self.finish_putting(&mut placed, uploaded);
+        blocks.iter().zip(placed.0).map(|(&(block, version), early)| {
             if early.is_some() { self.put_placed(block, version, Provenance::Unknown, early) } else { self.put_block_from(block, version, Provenance::Unknown) }
         }).collect()
     }
@@ -5688,6 +5715,9 @@ impl<T: BlockStore + ?Sized> BlockStore for Rc<T> {
         (**self).put_from(block, provenance)
     }
     fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> { (**self).put_many(blocks) }
+    fn to_write(&self, block: &Block) -> Result<Option<Put>> { (**self).to_write(block) }
+    fn writer(&self) -> Option<Writer> { (**self).writer() }
+    fn wrote(&self, block: &Block, wrote: Wrote) -> Result<Put> { (**self).wrote(block, wrote) }
 }
 
 /// What a UnixFS symlink's followed to, if it's one that is: the anchor a

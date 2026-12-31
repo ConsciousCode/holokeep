@@ -251,9 +251,16 @@ rule saying which kind of copy is preferred. The preference comes from the sum:
   costs least, as by a push, since 0.23.12: blocks pushed to such a node
   were uploaded one at a time with the write lock held, up to 28 s a push.
   Since 0.23.14 a push's leaves bound for one volume are written there
-  together (`Catalog::put_blocks`), through the store's `put_many`, which
-  on a flatfs volume has eight in flight: through rclone to Drive, about
-  eight times as fast as one at a time.
+  together, eight in flight on a flatfs volume: through rclone to Drive,
+  about eight times as fast as one at a time. Since 0.23.15 that writing
+  is done apart from the node's own thread: answering a push begins with
+  the blocks checked and placed (`begin_push`, `Catalog::start_putting`),
+  which leaves what's slow to write to an `Upload` holding only the
+  stores' directories, never the catalog; a blocking thread runs it, and
+  once it's back the node records what was written and answers
+  (`finish_push`). Meanwhile the node goes on with everything else. A
+  node that stops before then leaves the blobs written but unrecorded,
+  found by the next catch-up, as their shards' stamps changed.
 - **A node that mounts a shared volume that already holds the block** adds only to
   `k_node`, and takes no new space. It costs nothing, so it's simply counted.
 

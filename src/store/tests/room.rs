@@ -324,8 +324,6 @@ struct Watched {
     catalog: Db,
     puts: Rc<std::cell::Cell<usize>>,
     in_transaction: Rc<std::cell::Cell<usize>>,
-    /// How many were given to each `put_many`.
-    batches: Rc<std::cell::RefCell<Vec<usize>>>,
 }
 
 impl BlockIndex for Watched {
@@ -345,11 +343,6 @@ impl BlockStore for Watched {
         }
         self.inner.put(block)
     }
-
-    fn put_many(&self, blocks: &[&Block]) -> Vec<Result<Put>> {
-        self.batches.borrow_mut().push(blocks.len());
-        blocks.iter().map(|block| self.put(block)).collect()
-    }
 }
 
 impl Store for Watched {
@@ -366,7 +359,7 @@ fn whats_copied_to_a_volume_is_put_with_no_transaction_open() {
     let mut catalog = Catalog::standard(db.clone()).expect("router");
     let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
     let theirs = Db::memory().expect("db");
-    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: Rc::default() };
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
     let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
     catalog.add("remote", volume).expect("add");
     catalog.load_volumes(&capacities(Some(1000), &[("remote", 1000)]));
@@ -395,7 +388,7 @@ fn a_leaf_is_put_on_another_volume_with_no_transaction_open() {
     let mut catalog = Catalog::standard(db.clone()).expect("router");
     let (puts, in_transaction) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)));
     let theirs = Db::memory().expect("db");
-    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: Rc::default() };
+    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone() };
     let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
     catalog.add("remote", volume).expect("add");
     catalog.load_volumes(&capacities(Some(1000), &[("remote", 1_000_000)]));
@@ -409,32 +402,37 @@ fn a_leaf_is_put_on_another_volume_with_no_transaction_open() {
     assert_eq!(on(&catalog, &leaf), ["remote"]);
 }
 
-/// Leaves pushed together, bound for one volume, are written there
-/// together, with no transaction open: one at a time, a push to a node
-/// whose space costs least on Google Drive took up to 28 s.
+/// Leaves pushed together, bound for a volume where writing's slow, are
+/// written there by an upload any thread can run, holding nothing of the
+/// catalog, and recorded once it's done: written in the node's own thread,
+/// a push to a node whose space costs least on Google Drive held it up to
+/// 28 s.
 #[test]
-fn leaves_put_together_are_written_together() {
-    let db = Db::memory().expect("db");
-    let mut catalog = Catalog::standard(db.clone()).expect("router");
-    let (puts, in_transaction, batches) = (Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::Cell::new(0)), Rc::new(std::cell::RefCell::new(Vec::new())));
-    let theirs = Db::memory().expect("db");
-    let watched = Watched { inner: RawStore::open(theirs.clone()).expect("raw"), catalog: db, puts: puts.clone(), in_transaction: in_transaction.clone(), batches: batches.clone() };
-    let volume = Volume::sqlite("remote", theirs, vec![Box::new(watched)]).expect("volume");
-    catalog.add("remote", volume).expect("add");
+fn leaves_are_uploaded_apart_from_the_catalog() {
+    let scratch = crate::testutil::Scratch::new("room-upload");
+    let mut catalog = Catalog::standard(Db::memory().expect("db")).expect("router");
+    catalog.add_volume("remote", &scratch.path().join("remote")).expect("add");
     catalog.load_volumes(&capacities(Some(1000), &[("remote", 1_000_000)]));
     let leaves: Vec<Block> = (0..5u8).map(|i| raw(&[i; 100])).collect();
     let structure = Block::hash(Cidv1Spec::new(DAG_CBOR_CODEC, MultihashFunc::Sha2_256), crate::dagcbor::to_vec(&crate::model::Ipld::List(leaves.iter().map(|leaf| crate::model::Ipld::Link(leaf.cid().clone().into())).collect())).expect("encode").into());
     let mut putting: Vec<(&Block, CidVersion)> = leaves.iter().map(|leaf| (leaf, CidVersion::V1)).collect();
     putting.push((&structure, CidVersion::V1));
-    let stores = catalog.put_blocks(&putting).expect("put");
+    let (placed, upload) = catalog.start_putting(&putting.iter().map(|&(block, _)| block).collect::<Vec<_>>()).expect("start");
+    // Blobs in the volume's shards
+    let remote = scratch.path().join("remote");
+    let written = || std::fs::read_dir(&remote).into_iter().flatten().flatten().filter(|shard| !shard.file_name().to_string_lossy().starts_with('.')).flat_map(|shard| std::fs::read_dir(shard.path()).into_iter().flatten().flatten()).filter(|blob| blob.file_name().to_string_lossy().ends_with(".data")).count();
+    assert_eq!(written(), 0, "nothing's written till the upload's run");
+    // Run in a thread of its own, as only what holds nothing of the catalog can be
+    let uploaded = std::thread::spawn(move || upload.run()).join().expect("upload");
+    assert_eq!(written(), 5);
+    assert!(on(&catalog, leaves.first().expect("a leaf")).is_empty(), "nor recorded till it's back");
+    let stores = catalog.put_uploaded(&putting, placed, uploaded).expect("put");
     assert_eq!(stores.len(), 6);
-    assert_eq!(*batches.borrow(), [5], "the leaves together, the structure apart");
-    assert_eq!(in_transaction.get(), 0, "with no transaction open");
     for leaf in &leaves {
         assert_eq!(on(&catalog, leaf), ["remote"]);
     }
     assert_eq!(on(&catalog, &structure), ["db"], "structure stays with the catalog");
-    // Put again, nothing's written again
-    catalog.put_blocks(&putting).expect("put");
-    assert_eq!(puts.get(), 5);
+    // Put again, there's nothing to upload
+    let (_, upload) = catalog.start_putting(&putting.iter().map(|&(block, _)| block).collect::<Vec<_>>()).expect("start");
+    assert!(upload.is_empty());
 }

@@ -45,7 +45,7 @@ use crate::cid::{BaseCid, Cid, CidRef};
 use crate::model::Link;
 use crate::multihash::Multihash;
 use crate::store::uses::Walk;
-use crate::store::{BlockIndex, Catalog, Db, Key, Offer, Replica};
+use crate::store::{BlockIndex, Catalog, Db, Key, Offer, Placed, Replica, Upload, Uploaded};
 
 use super::mesh::Result;
 
@@ -798,15 +798,39 @@ pub fn offered(catalog: &Catalog) -> Result<Offer> {
 
 /// Keep what's pushed, if there's room and each block matches its CID,
 /// noting the sender's copies of what's kept.
+///
+/// A node does this with `begin_push` and `finish_push`, uploading in
+/// another thread between.
+#[cfg(test)]
 pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push: Push) -> Result<Kept> {
-    let mut steps = crate::doing::Steps::new("answering a push");
+    let Some((answering, upload)) = begin_push(catalog, push)? else {
+        return Ok(Kept::default());
+    };
+    finish_push(catalog, sightings, peer, answering, upload.run())
+}
+
+/// A push being answered: what of it matched its CIDs, with the sender's
+/// copies of each, and where what needed no uploading went.
+pub struct Answering {
+    verified: Vec<(Link, Block, Vec<Replica>)>,
+    placed: Placed,
+}
+
+/// Begin to answer a push, if there's room for it.
+///
+/// Each block's checked against its CID, and leaves bound for a store
+/// where writing's slow, as on a remote volume, are left to the upload
+/// returned, for another thread, so the node goes on meanwhile. Its
+/// answer's from `finish_push`.
+pub fn begin_push(catalog: &Catalog, push: Push) -> Result<Option<(Answering, Upload)>> {
+    let mut steps = crate::doing::Steps::new("beginning to answer a push");
     let size = push.room_needed();
     if catalog.room()?.is_some_and(|room| size > room) {
-        return Ok(Kept::default());
+        return Ok(None);
     }
     // Nor past what the account's allowed
     if catalog.quota_left()?.is_some_and(|(_, left)| size > left) {
-        return Ok(Kept::default());
+        return Ok(None);
     }
     steps.done("looking at the room left");
     let mut verified = Vec::new();
@@ -822,8 +846,18 @@ pub fn answer_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, push
         verified.push((link, block, theirs));
     }
     steps.done("verifying");
-    // All at once, as several go to a remote volume faster than one
-    catalog.put_blocks(&verified.iter().map(|(link, block, _)| (block, link.version())).collect::<Vec<_>>())?;
+    let (placed, upload) = catalog.start_putting(&verified.iter().map(|(_, block, _)| block).collect::<Vec<_>>())?;
+    steps.done("placing");
+    Ok(Some((Answering { verified, placed }, upload)))
+}
+
+/// Finish answering a push with what was uploaded of it: everything put
+/// and recorded, and the sender's copies of each noted. Returns what's
+/// kept, and the copies here of each.
+pub fn finish_push(catalog: &Catalog, sightings: &Sightings, peer: &PeerId, answering: Answering, uploaded: Uploaded) -> Result<Kept> {
+    let mut steps = crate::doing::Steps::new("answering a push");
+    let Answering { verified, placed } = answering;
+    catalog.put_uploaded(&verified.iter().map(|(link, block, _)| (block, link.version())).collect::<Vec<_>>(), placed, uploaded)?;
     steps.done("putting blocks");
     let mut kept = Vec::new();
     for (link, _, theirs) in verified {

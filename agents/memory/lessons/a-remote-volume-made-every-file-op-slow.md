@@ -83,5 +83,13 @@ says it does, and test the shape of that behaviour, not a local disk's.
 `answer_push` now verifies all, then `Catalog::put_blocks` has
 `place_leaves` write those bound for one filesystem with one `put_many`
 (eight writers on flatfs). Guard: `leaves_put_together_are_written_together`.
-Uploads still hold the node's loop while they run; moving them off it is
-what's left.
+Uploads still held the node's loop while they ran.
+
+**Then (0.23.15).** Off the loop: `Catalog::start_putting` settles what
+needs no writing and hands the rest to an `Upload` (store `Writer`s,
+owned blocks, volume labels), which the compiler checks is `Send`, so it
+can't hold the catalog's `Rc`s; `spawn_blocking` runs it, and the node's
+`select!` takes it back to `finish_push`. `ShardStore::put_many` is the
+same three parts (`to_write`, `write_all`, `wrote`) run in one go.
+Guard: `leaves_are_uploaded_apart_from_the_catalog` (nothing written till
+the upload runs, nothing recorded till it's back).

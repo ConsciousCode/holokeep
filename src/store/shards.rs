@@ -51,7 +51,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use multibase::Base;
@@ -170,8 +170,9 @@ pub struct ShardStore {
     pub threshold: Option<usize>,
     /// Whether files here can have holes made in them, once it's known.
     holes: OnceCell<bool>,
-    /// When each shard's stamp was last rewritten here.
-    stamped: Mutex<HashMap<String, Instant>>,
+    /// When each shard's stamp was last rewritten here, by it or its
+    /// writers.
+    stamped: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 /// A store's directory, apart from its index, which isn't to be shared
@@ -270,6 +271,51 @@ impl Files<'_> {
         io::Write::write_all(&mut file, block.data())?;
         self.persist(file, block.cid().multihash())
     }
+}
+
+/// What writes blobs into a store's directory, from any thread, with
+/// nothing of its index: what it writes is recorded by the store's
+/// `wrote`, back in the thread that has the index.
+#[derive(Clone)]
+pub struct Writer {
+    dir: PathBuf,
+    stamped: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+impl Writer {
+    fn files(&self) -> Files<'_> {
+        Files { dir: &self.dir, stamped: &self.stamped }
+    }
+}
+
+/// What a writer wrote of a block, for its store to record.
+pub struct Wrote(Result<Written>);
+
+/// Write each block with its writer, several at once, as through rclone
+/// most of a block's time is waiting on the remote. Returns what each
+/// wrote, in order.
+pub fn write_all(writing: &[(&Writer, &Block)]) -> Vec<Wrote> {
+    let next = AtomicUsize::new(0);
+    let written: Vec<(usize, Result<Written>)> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..WRITERS.min(writing.len())).map(|_| scope.spawn(|| {
+            let mut done = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&(writer, block)) = writing.get(i) else {
+                    break done;
+                };
+                done.push((i, writer.files().write(block)));
+            }
+        })).collect();
+        writers.into_iter().flat_map(|writer| writer.join().unwrap_or_default()).collect()
+    });
+    let mut wrote: Vec<Wrote> = writing.iter().map(|_| Wrote(Err(Error::Io(io::Error::other("a writer thread was lost"))))).collect();
+    for (i, written) in written {
+        if let Some(slot) = wrote.get_mut(i) {
+            *slot = Wrote(written);
+        }
+    }
+    wrote
 }
 
 /// A blob's name in the directory.
@@ -389,7 +435,7 @@ impl ShardStore {
                 .prepare_cached("INSERT INTO shard_dirs (label) VALUES (?1) ON CONFLICT (label) DO UPDATE SET label = label RETURNING id")?
                 .query_row([label.as_slice()], |row| row.get(0))?,
         };
-        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Mutex::new(HashMap::new()) })
+        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Arc::default() })
     }
 
     /// The directory's identity as a volume.
@@ -408,6 +454,11 @@ impl ShardStore {
     /// The directory's files, apart from its index, for threads to write.
     fn files(&self) -> Files<'_> {
         Files { dir: &self.dir, stamped: &self.stamped }
+    }
+
+    /// What writes into the directory from another thread.
+    fn writer(&self) -> Writer {
+        Writer { dir: self.dir.clone(), stamped: Arc::clone(&self.stamped) }
     }
 
     fn stamp_path(&self, shard: &str) -> PathBuf {
@@ -954,16 +1005,10 @@ impl BlockSource for ShardStore {
 
 impl BlockStore for ShardStore {
     fn put(&self, block: &Block) -> Result<Put> {
-        if self.threshold.is_some_and(|threshold| block.data().len() <= threshold) {
-            return Ok(Put::Declined);
+        if let Some(put) = self.to_write(block)? {
+            return Ok(put);
         }
-        let blob = block.cid().multihash();
-        if !self.has(blob)? {
-            let (size, stamped) = self.files().write(block)?;
-            self.cache(blob, size)?;
-            self.stamped(&home(blob), stamped)?;
-        }
-        Ok(Put::Stored)
+        self.wrote(block, Wrote(self.files().write(block)))
     }
 
     /// Several written at once, as where each waits on a remote, through
@@ -972,39 +1017,41 @@ impl BlockStore for ShardStore {
         let mut puts: Vec<Option<Result<Put>>> = Vec::with_capacity(blocks.len());
         let mut writing = Vec::new();
         for (i, &block) in blocks.iter().enumerate() {
-            if self.threshold.is_some_and(|threshold| block.data().len() <= threshold) {
-                puts.push(Some(Ok(Put::Declined)));
-                continue;
-            }
-            match self.has(block.cid().multihash()) {
-                Ok(false) => {
+            match self.to_write(block) {
+                Ok(None) => {
                     writing.push((i, block));
                     puts.push(None);
                 },
-                had => puts.push(Some(had.map(|_| Put::Stored))),
+                settled => puts.push(Some(settled.map(|put| put.unwrap_or(Put::Stored)))),
             }
         }
-        let (files, next) = (self.files(), AtomicUsize::new(0));
-        let written: Vec<(usize, Result<Written>)> = std::thread::scope(|scope| {
-            let writers: Vec<_> = (0..WRITERS.min(writing.len())).map(|_| scope.spawn(|| {
-                let mut done = Vec::new();
-                while let Some(&(i, block)) = writing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    done.push((i, files.write(block)));
-                }
-                done
-            })).collect();
-            writers.into_iter().flat_map(|writer| writer.join().unwrap_or_default()).collect()
-        });
-        for (i, size) in written {
-            if let (Some(block), Some(slot)) = (blocks.get(i), puts.get_mut(i)) {
-                let blob = block.cid().multihash();
-                *slot = Some(size.and_then(|(size, stamped)| {
-                    self.cache(blob, size)?;
-                    self.stamped(&home(blob), stamped)
-                }).map(|()| Put::Stored));
+        let writer = self.writer();
+        let wrote = write_all(&writing.iter().map(|&(_, block)| (&writer, block)).collect::<Vec<_>>());
+        for ((i, block), wrote) in writing.into_iter().zip(wrote) {
+            if let Some(slot) = puts.get_mut(i) {
+                *slot = Some(self.wrote(block, wrote));
             }
         }
-        puts.into_iter().map(|put| put.unwrap_or_else(|| Err(Error::Io(io::Error::other("a writer thread was lost"))))).collect()
+        puts.into_iter().map(|put| put.unwrap_or_else(|| Err(Error::Io(io::Error::other("a block was never written"))))).collect()
+    }
+
+    fn to_write(&self, block: &Block) -> Result<Option<Put>> {
+        if self.threshold.is_some_and(|threshold| block.data().len() <= threshold) {
+            return Ok(Some(Put::Declined));
+        }
+        Ok(self.has(block.cid().multihash())?.then_some(Put::Stored))
+    }
+
+    fn writer(&self) -> Option<Writer> {
+        Some(Self::writer(self))
+    }
+
+    fn wrote(&self, block: &Block, wrote: Wrote) -> Result<Put> {
+        let (size, stamped) = wrote.0?;
+        let blob = block.cid().multihash();
+        self.cache(blob, size)?;
+        self.stamped(&home(blob), stamped)?;
+        Ok(Put::Stored)
     }
 }
 

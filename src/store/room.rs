@@ -24,7 +24,8 @@ use crate::config::Capacity;
 use crate::block::Block;
 use crate::cid::{BaseCid as _, CidRef as _};
 use crate::dag::Provenance;
-use super::{Catalog, Id, Key, Offer, Placement, Put, Result, free_space};
+use super::volume::Label;
+use super::{Catalog, Id, Key, Offer, Placement, Put, Result, Writer, Wrote, free_space};
 
 /// How long what's stored on each filesystem is believed, as measured
 /// and placed since, before it's measured again: others write to the
@@ -428,57 +429,75 @@ impl Catalog {
         theirs.chain(others).collect()
     }
 
-    /// Place leaves where space costs least, as `place_leaf` does each, but
-    /// those bound for one filesystem written together, as on a remote one
-    /// most of a block's time is waiting. Each that isn't a leaf, is placed
-    /// already, or isn't taken so is none, to be placed as any other block
-    /// is. Nothing's recorded.
-    pub(super) fn place_leaves(&self, blocks: &[&Block]) -> Result<Vec<Option<Placement>>> {
-        let mut placed: Vec<Option<Placement>> = vec![None; blocks.len()];
+    /// Begin placing leaves where space costs least, as `place_leaf` does
+    /// each, settling here whatever needs no writing, as they're had, or
+    /// go to a store that's quick, and leaving what's slow to write, as on
+    /// a remote volume, to an `Upload`, for any thread. Each that isn't a
+    /// leaf, is placed already, or isn't taken is none, to be placed as any
+    /// other block is. Nothing's recorded.
+    pub fn start_putting(&self, blocks: &[&Block]) -> Result<(Placed, Upload)> {
+        let (mut placed, mut upload): (Vec<Option<Placement>>, Upload) = (vec![None; blocks.len()], Upload::default());
         if self.filesystems.is_empty() {
-            return Ok(placed);
+            return Ok((Placed(placed), upload));
         }
         self.measure_if_stale()?;
-        let mut bound: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (i, block) in blocks.iter().enumerate() {
+        for (at, block) in blocks.iter().enumerate() {
             let key = block.cid().multihash();
             if block.cid().codec() != crate::cid::RAW_CODEC || key.code() == crate::block::IDENTITY || !self.placements(key)?.is_empty() {
                 continue;
             }
-            if let Some(&f) = self.cheapest_for(crate::dag::len64(block.data())).first() {
-                bound.entry(f).or_default().push(i);
-            }
-        }
-        for (f, mut left) in bound {
-            let Some(filesystem) = self.filesystems.get(f) else {
+            let Some(&f) = self.cheapest_for(crate::dag::len64(block.data())).first() else {
                 continue;
             };
             for (v, s) in self.stores_on(f) {
-                let Some(store) = self.volumes.get(v).and_then(|volume| volume.stores().get(s)).filter(|store| store.name() != "offset") else {
+                let Some((volume, store)) = self.volumes.get(v).and_then(|volume| Some((volume, volume.stores().get(s)?))).filter(|(_, store)| store.name() != "offset") else {
                     continue;
                 };
-                if left.is_empty() {
-                    break;
-                }
-                let writing: Vec<&Block> = left.iter().filter_map(|&i| blocks.get(i).copied()).collect();
-                let mut declined = Vec::new();
                 // One that fails is placed as any other block is, and fails there
-                for (i, put) in left.iter().copied().zip(store.put_many(&writing)) {
-                    match put {
-                        Ok(Put::Stored) => {
-                            if let (Some(slot), Some(block)) = (placed.get_mut(i), blocks.get(i)) {
-                                filesystem.took(crate::dag::len64(block.data()));
-                                *slot = Some((v, store.name().to_owned()));
-                            }
-                        },
-                        Ok(Put::Declined) => declined.push(i),
-                        Err(_) => {},
-                    }
+                match store.to_write(block) {
+                    Ok(Some(Put::Declined)) => continue,
+                    Ok(Some(Put::Stored)) => {
+                        self.took_on(v, block);
+                        if let Some(slot) = placed.get_mut(at) {
+                            *slot = Some((v, store.name().to_owned()));
+                        }
+                    },
+                    Ok(None) => {
+                        if let Some(writer) = store.writer() {
+                            upload.writing.push(Writing { at, volume: volume.label(), store: store.name(), writer, block: (*block).clone() });
+                        }
+                    },
+                    Err(_) => {},
                 }
-                left = declined;
+                break;
             }
         }
-        Ok(placed)
+        Ok((Placed(placed), upload))
+    }
+
+    /// Record what an upload wrote, each with the store it was written
+    /// to, where it's to be placed: found again by its volume's label, as
+    /// volumes may have been loaded again meanwhile. One that wasn't
+    /// written stays none, to be placed as any other block is.
+    pub(super) fn finish_putting(&self, placed: &mut Placed, uploaded: Uploaded) {
+        for (writing, wrote) in uploaded.wrote {
+            let found = self.volumes.iter().enumerate().find(|(_, volume)| volume.label() == writing.volume).and_then(|(v, volume)| Some((v, volume.stores().iter().find(|store| store.name() == writing.store)?)));
+            let Some((v, store)) = found else {
+                continue;
+            };
+            if let (Ok(Put::Stored), Some(slot)) = (store.wrote(&writing.block, wrote), placed.0.get_mut(writing.at)) {
+                self.took_on(v, &writing.block);
+                *slot = Some((v, store.name().to_owned()));
+            }
+        }
+    }
+
+    /// Note a block's bytes taken on a volume, till what's stored is
+    /// measured again.
+    fn took_on(&self, v: usize, block: &Block) {
+        if let Some(filesystem) = self.filesystem_of(v) {
+            filesystem.took(crate::dag::len64(block.data()));
+        }
     }
 
     /// Whether two volumes are on one filesystem, or one disk, so that two
@@ -652,5 +671,49 @@ impl Catalog {
             }
             Ok(true)
         })
+    }
+}
+
+/// Blocks to be written to stores where writing's slow, as on a remote
+/// volume.
+///
+/// It holds nothing of the catalog, so any thread can write them while the
+/// one with the catalog goes on. What it wrote is recorded by
+/// `Catalog::finish_putting`.
+#[derive(Default)]
+pub struct Upload {
+    writing: Vec<Writing>,
+}
+
+/// A block to be written by a store's writer, and where it's to be placed.
+struct Writing {
+    /// Its place among the blocks being put.
+    at: usize,
+    volume: Label,
+    store: &'static str,
+    writer: Writer,
+    block: Block,
+}
+
+/// Where blocks being put went that needed no uploading, by their place
+/// among them; none for those that did, or are to be placed as any other
+/// block is.
+pub struct Placed(pub(super) Vec<Option<Placement>>);
+
+/// What an upload wrote.
+pub struct Uploaded {
+    wrote: Vec<(Writing, Wrote)>,
+}
+
+impl Upload {
+    /// Whether there's nothing to write.
+    pub const fn is_empty(&self) -> bool {
+        self.writing.is_empty()
+    }
+
+    /// Write it all, several at once.
+    pub fn run(self) -> Uploaded {
+        let wrote = super::shards::write_all(&self.writing.iter().map(|writing| (&writing.writer, &writing.block)).collect::<Vec<_>>());
+        Uploaded { wrote: self.writing.into_iter().zip(wrote).collect() }
     }
 }
