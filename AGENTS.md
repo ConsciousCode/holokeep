@@ -104,7 +104,7 @@ snapshot of the one in the soup) says how each piece works.
   a loose `pkill -f` matches the shell running it.
 - The user's machines: **ender**, their desktop, behind a home NAT,
   where development happens; **miny**, a VPS (`relay = true`,
-  `gateway = true`, `amino = true`) behind ufw; **theseus**; **bubby**,
+  `gateway = true`, `amino = false` since 2027-01-01, as it cost a third of its one CPU) behind ufw, with 2 GB of RAM since the same day; **theseus**; **bubby**,
   added 2026-12-08 and run by the user's AI assistant, Ezra (expected
   among the peers, not a stranger), which takes each new build too.
   The user's `~/bin/hk-update` (since 2026-12-10) restarts ender's
