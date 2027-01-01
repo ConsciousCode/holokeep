@@ -50,6 +50,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 as() { local side=$1; shift; HOLOKEEP_REPO="$work/$side" "$hk" "$@"; }
 # How many blocks a repo knows of on the volume
 held() { as "$1" repo stat | awk '$1 == "drive" && $2 == "flatfs" { print $3 }'; }
+quiet() { "$@" >/dev/null 2>&1; }
 wait_for() {
     local what=$1; shift
     local until=$((SECONDS + timeout))
@@ -129,4 +130,34 @@ find "$work/mnt-a/vol/.identity" -name '*.data' | grep -q . || fail "no dissolve
 if grep -h 'ERROR' "$work"/rclone-*.log; then
     fail "rclone logged errors"
 fi
+
+# A mount whose rclone dies, as miny's did when its service was restarted
+# with the node's folders open in it, is dead ("Transport endpoint is not
+# connected") till it's let go. The node goes on without the volume, and
+# starts without it, as it does one whose folder is gone
+node_b() {
+    HOLOKEEP_REPO="$work/b" nohup setsid "$hk" node run --listen /ip4/127.0.0.1/tcp/4121 --no-collect --no-lost-scan \
+        >>"$work/node-b.log" 2>&1 < /dev/null &
+    node=$!
+    wait_for "b's node didn't start" quiet as b node status
+}
+# Taking copies, as miny's does, so the node writes to it
+printf '\n[volume.drive]\ncapacity = "1G"\n' >> "$work/b/config.toml"
+node_b
+pkill -9 -f "rclone mount .* $work/mnt-b " || fail "no rclone of b's to kill"
+sleep 1
+ls "$work/mnt-b" 2>/dev/null && fail "b's mount isn't dead"
+head -c 1000000 /dev/urandom > "$work/five"
+as b add -q "$work/five" >/dev/null || fail "b couldn't add with its mount dead"
+as b volume copy drive >/dev/null 2>&1 || true
+as b cat "$first" >/dev/null 2>&1 || true
+sleep 5
+as b node status >/dev/null || fail "b's node stopped with its mount dead: $(tail -3 "$work/node-b.log")"
+as b repo stat >/dev/null || fail "b's repo won't open with its mount dead"
+kill "$node"
+wait "$node" 2>/dev/null || true
+node_b
+say "b's node went on, and started again, with its mount dead"
+kill "$node"
+wait "$node" 2>/dev/null || true
 say "all passed"

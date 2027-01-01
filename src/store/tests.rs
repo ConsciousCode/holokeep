@@ -2785,6 +2785,25 @@ fn a_shared_volume_is_caught_up_with_by_the_nodes_thread_alone() {
     assert_eq!(super::catching_up::wait_after(std::time::Duration::ZERO), std::time::Duration::from_secs(2));
 }
 
+/// A volume whose label can't be read, as through a mount whose rclone
+/// has died ("Transport endpoint is not connected"), is left unattached
+/// as one that's gone is: it once kept the repo from opening at all, so
+/// miny's node stopped and couldn't start again till the mount was let go.
+#[test]
+fn a_volume_that_cant_be_read_leaves_the_repo_opening_without_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("volumes-unreadable");
+    let (repo, drive) = (scratch.path().join("repo"), scratch.path().join("drive"));
+    Catalog::open_repo(&repo).expect("open").add_volume("drive", &drive).expect("add");
+    let label = drive.join("VOLUME");
+    std::fs::set_permissions(&label, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let opened = Catalog::open_repo(&repo);
+    std::fs::set_permissions(&label, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    let attached: Vec<(String, bool)> = opened.expect("opens").volume_list().expect("list").into_iter().map(|v| (v.name, v.attached)).collect();
+    assert!(attached.contains(&("drive".to_owned(), false)), "{attached:?}");
+    assert!(Catalog::open_repo(&repo).expect("open").volume_list().expect("list").iter().any(|v| v.name == "drive" && v.attached), "attached once it reads");
+}
+
 #[test]
 fn claims_found_on_a_shared_volume_are_read_as_claims() {
     let scratch = Scratch::new("volumes-shared-claims");

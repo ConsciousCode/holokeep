@@ -557,7 +557,14 @@ impl ShardStore {
     /// otherwise: a drive that isn't mounted, or something else mounted
     /// in its place.
     pub fn attach(db: Db, dir: &Path, label: Label) -> Result<Option<Self>> {
-        if read_dir_label(dir)? != Some(label) {
+        // One that can't be read, as through a mount whose rclone has died
+        // ("Transport endpoint is not connected"), isn't there to attach,
+        // as one that's gone isn't; a label that isn't one still says so
+        let found = match read_dir_label(dir) {
+            Err(Error::Io(e)) if e.kind() != io::ErrorKind::InvalidData => None,
+            found => found?,
+        };
+        if found != Some(label) {
             return Ok(None);
         }
         fs::create_dir_all(dir.join(".temp"))?;

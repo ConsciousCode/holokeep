@@ -490,7 +490,11 @@ remote's encryption, which is hundreds of MB/s a core.
 A mount's service restarted while the node has folders open in it can't
 unmount: rclone's stopped, the mount's left dead ("Transport endpoint is
 not connected"), and the next rclone won't mount over it. `fusermount3
--uz ~/drive` lets it go.
+-uz ~/drive` lets it go. A volume whose label can't be read, as through
+a dead mount, is left unattached as one that's gone is (since 0.24.6):
+before, the repo wouldn't open at all, so miny's node stopped and
+couldn't start again till the mount was let go. `scripts/rclone-volume.sh`
+kills one of its mounts' rclone to check it.
 
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,
