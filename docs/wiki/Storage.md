@@ -475,9 +475,22 @@ over a folder that wasn't empty. Since, nothing makes a volume's own
 folder but `hk volume add`: a write finding it gone fails, the node
 warns once that the volume's missing and once that it's back, and a node
 starting without it says where it was looked for. On miny the mount's
-service gives rclone 10 minutes to start (`TimeoutStartSec=10min`), as a
-start replaying uploads left in its cache took longer than systemd's
-90 s, and `GOMEMLIMIT=250MiB` has it give memory back sooner.
+service gives rclone as long as it takes to start
+(`TimeoutStartSec=infinity`), as a start replaying uploads left in its
+cache took longer than systemd's 90 s and once longer than 10 minutes,
+and `--buffer-size 0` keeps it from reading ahead into memory.
+
+Go's `GOMEMLIMIT` must stay above what rclone needs: under it, Go
+collects garbage all but without stop. At `250MiB` on miny, with rclone
+needing 370 MB, it took 67% of the one processor at 2–4 MB/s moved; at
+`700MiB` (since 2027-01-01, with 2 GB of memory) it takes 2–4% at the
+same, and settles at 400–520 MB. It was the collector, not the crypt
+remote's encryption, which is hundreds of MB/s a core.
+
+A mount's service restarted while the node has folders open in it can't
+unmount: rclone's stopped, the mount's left dead ("Transport endpoint is
+not connected"), and the next rclone won't mount over it. `fusermount3
+-uz ~/drive` lets it go.
 
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,
