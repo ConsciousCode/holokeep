@@ -55,7 +55,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -227,10 +227,20 @@ pub struct ShardStore {
     pub threshold: Option<usize>,
     /// Whether files here can have holes made in them, once it's known.
     holes: OnceCell<bool>,
-    /// When each shard's stamp was last rewritten here, by it or its
-    /// writers.
-    stamped: Arc<Mutex<HashMap<String, Instant>>>,
+    /// What it shares with its writers.
+    shared: Arc<Shared>,
     layout: Layout,
+}
+
+/// What a store shares with the threads writing into its directory.
+#[derive(Debug, Default)]
+struct Shared {
+    /// When each shard's stamp was last rewritten here, by the store or
+    /// its writers.
+    stamped: Mutex<HashMap<String, Instant>>,
+    /// Whether the directory was found missing the last time anything was
+    /// written, so that's said once, and its coming back once.
+    gone: AtomicBool,
 }
 
 /// A store's directory, apart from its index, which isn't to be shared
@@ -240,7 +250,7 @@ pub struct ShardStore {
 struct Files<'a> {
     dir: &'a Path,
     layout: Layout,
-    stamped: &'a Mutex<HashMap<String, Instant>>,
+    shared: &'a Shared,
 }
 
 impl Files<'_> {
@@ -259,6 +269,24 @@ impl Files<'_> {
         self.dir.join(self.layout.stamp(shard))
     }
 
+    /// Make a directory within this one, and those it's in, but never this
+    /// one: that it's gone is its drive or mount gone, and what's written
+    /// in its place would be on whatever's under it, where the mount won't
+    /// come back over it. That's said once as it's found, and again once
+    /// it's back.
+    fn make_dir(self, within: &Path) -> Result<()> {
+        let made = make_dir_within(self.dir, within);
+        let gone = matches!(&made, Err(super::Error::VolumeGone(_)));
+        if self.shared.gone.swap(gone, Ordering::Relaxed) != gone {
+            if gone {
+                eprintln!("warning: the volume at {} is missing, as if its drive or mount is gone: nothing's written to it or read from it till it's back", self.dir.display());
+            } else {
+                eprintln!("the volume at {} is back", self.dir.display());
+            }
+        }
+        made
+    }
+
     /// A shard's stamp's mtime now, however recent, to be given to `stamp`
     /// as what it was before the shard's changed.
     fn stamp_raw(self, shard: &str) -> i64 {
@@ -273,14 +301,14 @@ impl Files<'_> {
     fn stamp(self, shard: &str, was: i64) -> Result<Option<Stamped>> {
         let now = Instant::now();
         {
-            let mut stamped = self.stamped.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut stamped = self.shared.stamped.lock().unwrap_or_else(PoisonError::into_inner);
             if stamped.get(shard).is_some_and(|&when| now.duration_since(when) < RESTAMP) {
                 return Ok(None);
             }
             stamped.insert(shard.to_owned(), now);
         }
         let path = self.stamp_path(shard);
-        fs::create_dir_all(path.parent().unwrap_or(self.dir))?;
+        self.make_dir(path.parent().unwrap_or(self.dir))?;
         let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         fs::write(&path, nanos.to_string())?;
         Ok(Some(Stamped { was, is: self.stamp_raw(shard), dir: raw_mtime(&self.shard_dir(shard)).unwrap_or(0) }))
@@ -299,7 +327,7 @@ impl Files<'_> {
         file.as_file().sync_all()?;
         let dest = self.path(blob);
         let shard = dest.parent().unwrap_or(self.dir);
-        fs::create_dir_all(shard)?;
+        self.make_dir(shard)?;
         let was = self.stamp_raw(&home(blob));
         let stamped = match file.persist_noclobber(&dest) {
             Ok(_) => self.persisted(shard, blob, was)?,
@@ -331,7 +359,7 @@ impl Files<'_> {
     fn write(self, block: &Block) -> Result<Written> {
         let dest = self.path(block.cid().multihash());
         let shard = dest.parent().unwrap_or(self.dir);
-        fs::create_dir_all(shard)?;
+        self.make_dir(shard)?;
         let mut file = tempfile::Builder::new().prefix(".put-").tempfile_in(shard)?;
         io::Write::write_all(&mut file, block.data())?;
         self.persist(file, block.cid().multihash())
@@ -345,12 +373,12 @@ impl Files<'_> {
 pub struct Writer {
     dir: PathBuf,
     layout: Layout,
-    stamped: Arc<Mutex<HashMap<String, Instant>>>,
+    shared: Arc<Shared>,
 }
 
 impl Writer {
     fn files(&self) -> Files<'_> {
-        Files { dir: &self.dir, layout: self.layout, stamped: &self.stamped }
+        Files { dir: &self.dir, layout: self.layout, shared: &self.shared }
     }
 }
 
@@ -382,6 +410,25 @@ pub fn write_all(writing: &[(&Writer, &Block)]) -> Vec<Wrote> {
         }
     }
     wrote
+}
+
+/// Make a directory and those it's in, up to `top`, which has to be there
+/// already: if it isn't, the volume it is is gone.
+fn make_dir_within(top: &Path, dir: &Path) -> Result<()> {
+    if dir == top || !dir.starts_with(top) {
+        return if top.is_dir() { Ok(()) } else { Err(super::Error::VolumeGone(top.to_owned())) };
+    }
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            make_dir_within(top, dir.parent().unwrap_or(top))?;
+            match fs::create_dir(dir) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.into()),
+                _ => Ok(()),
+            }
+        },
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The directories in a directory, by name, but those holokeep keeps
@@ -530,7 +577,7 @@ impl ShardStore {
                 .prepare_cached("INSERT INTO shard_dirs (label) VALUES (?1) ON CONFLICT (label) DO UPDATE SET label = label RETURNING id")?
                 .query_row([label.as_slice()], |row| row.get(0))?,
         };
-        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), stamped: Arc::default(), layout: Layout::of(dir)? })
+        Ok(Self { dir: fs::canonicalize(dir)?, label, id, db, threshold: Some(THRESHOLD), holes: OnceCell::new(), shared: Arc::default(), layout: Layout::of(dir)? })
     }
 
     /// The directory's identity as a volume.
@@ -548,12 +595,12 @@ impl ShardStore {
 
     /// The directory's files, apart from its index, for threads to write.
     fn files(&self) -> Files<'_> {
-        Files { dir: &self.dir, layout: self.layout, stamped: &self.stamped }
+        Files { dir: &self.dir, layout: self.layout, shared: &self.shared }
     }
 
     /// What writes into the directory from another thread.
     fn writer(&self) -> Writer {
-        Writer { dir: self.dir.clone(), layout: self.layout, stamped: Arc::clone(&self.stamped) }
+        Writer { dir: self.dir.clone(), layout: self.layout, shared: Arc::clone(&self.shared) }
     }
 
     fn stamp_path(&self, shard: &str) -> PathBuf {
@@ -645,7 +692,7 @@ impl ShardStore {
         let meta = fs::symlink_metadata(path)?;
         let dest = self.path(blob);
         let shard = dest.parent().unwrap_or(&self.dir);
-        fs::create_dir_all(shard)?;
+        self.files().make_dir(shard)?;
         let mode = meta.permissions();
         // Only its ctime changes, so as imported in place it's unchanged
         fs::set_permissions(path, fs::Permissions::from_mode(MODE))?;
@@ -732,7 +779,7 @@ impl ShardStore {
     pub fn set_apart(&self, blob: Key<'_>, part: Key<'_>, left: u64) -> Result<()> {
         if blob != part {
             let dest = self.path(part);
-            fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
+            self.files().make_dir(dest.parent().unwrap_or(&self.dir))?;
             let beside = self.dir.join(".temp").join(format!("{}.part", key(part)));
             let _ = fs::remove_file(&beside);
             fs::hard_link(self.path(blob), &beside)?;
@@ -825,7 +872,7 @@ impl ShardStore {
     /// now: renamed over one there already, which has the same bytes.
     fn refile(&self, blob: Key<'_>, from: &Path) -> Result<()> {
         let dest = self.path(blob);
-        fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
+        self.files().make_dir(dest.parent().unwrap_or(&self.dir))?;
         let was = self.stamp_raw(&home(blob));
         fs::rename(from, &dest)?;
         self.stamp(&home(blob), was)
@@ -1159,6 +1206,30 @@ mod tests {
     use super::*;
     use crate::cid::Cidv1Spec;
     use crate::testutil::Scratch;
+
+    /// A volume whose directory's gone, as when the mount it's on went
+    /// away, isn't made again where it was: on miny, rclone was killed and
+    /// the node went on writing blocks under the empty mount point, onto
+    /// the machine's own disk, where rclone then wouldn't mount over them.
+    /// Writes fail as the volume's gone, and go on once it's back.
+    #[test]
+    fn a_volume_whose_directory_is_gone_isnt_made_again() {
+        let scratch = Scratch::new("shards-gone");
+        let dir = scratch.path().join("mount/volume");
+        let mut store = ShardStore::open(Db::memory().expect("db"), &dir).expect("shards");
+        store.threshold = None;
+        let made = |n: u32| Block::hash(Cidv1Spec::default(), format!("block {n}").into_bytes().into());
+        assert!(matches!(store.put(&made(0)).expect("put"), Put::Stored));
+        let away = scratch.path().join("away");
+        fs::rename(&dir, &away).expect("unmounted");
+        assert!(matches!(store.put(&made(1)), Err(crate::store::Error::VolumeGone(_))));
+        let puts = store.put_many(&[&made(2), &made(3)]);
+        assert!(puts.iter().all(|put| matches!(put, Err(crate::store::Error::VolumeGone(_)))), "{puts:?}");
+        assert!(!dir.exists(), "nothing made where it was");
+        fs::rename(&away, &dir).expect("mounted again");
+        assert!(matches!(store.put(&made(1)).expect("put"), Put::Stored));
+        assert!(store.has(made(0).cid().multihash()).expect("has") && store.has(made(1).cid().multihash()).expect("has"));
+    }
 
     /// A directory made now nests its shards, `AB` in `A/B`, each stamp
     /// beside its shard; one made before stays flat, as its `SHARDING`

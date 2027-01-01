@@ -440,6 +440,18 @@ changes doesn't work for a remote in the app data folder; so a long one
 suits a volume one machine writes. A block another machine wrote is then
 found late, not lost.
 
+A mount can go away under a running node: on miny the kernel killed
+rclone for want of memory (375 MB, of 956 on the machine). Before 0.24.1
+the node went on writing blocks where the volume had been, making its
+folder again on the machine's own disk, and rclone then wouldn't mount
+over a folder that wasn't empty. Since, nothing makes a volume's own
+folder but `hk volume add`: a write finding it gone fails, the node
+warns once that the volume's missing and once that it's back, and a node
+starting without it says where it was looked for. On miny the mount's
+service gives rclone 10 minutes to start (`TimeoutStartSec=10min`), as a
+start replaying uploads left in its cache took longer than systemd's
+90 s, and `GOMEMLIMIT=250MiB` has it give memory back sooner.
+
 `scripts/rclone-volume.sh [remote:path]` tries all of this with two repos
 sharing a volume through two mounts: over a crypt remote of its own by default,
 or a remote named.

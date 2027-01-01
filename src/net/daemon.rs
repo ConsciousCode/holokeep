@@ -850,8 +850,14 @@ impl Balance {
         for name in &loading.unstated {
             eprintln!("warning: volume {name} has no capacity set, so it takes no copies: set one as `capacity` under [volume.{name}] in config.toml");
         }
-        for name in &loading.missing {
-            eprintln!("warning: config.toml sets a capacity for volume {name}, but no volume {name} is attached");
+        let known = node.catalog().volume_list()?;
+        for volume in known.iter().filter(|volume| !volume.attached) {
+            if let Some(path) = &volume.path {
+                eprintln!("warning: volume {} isn't found at {}, as if its drive or mount is gone, so it isn't attached: nothing's read from it or written to it till it's there and the node's started again", volume.name, path.display());
+            }
+        }
+        for name in loading.missing.iter().filter(|name| !known.iter().any(|volume| volume.name == **name)) {
+            eprintln!("warning: config.toml sets a capacity for volume {name}, but no volume {name} is known");
         }
         if loading.loaded == 0 {
             return Err(Error::Invalid("no volume has a capacity set, so there's nowhere to keep copies: set one as `capacity` under [volume.<name>] in config.toml, as \"50%\" of the room on its filesystem or \"200G\": [volume.default] for the repo's own".into()));

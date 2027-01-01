@@ -102,6 +102,10 @@ pub enum Error {
     #[error("{0}")]
     Volume(String),
 
+    /// A volume's directory is gone, as its drive or mount is.
+    #[error("the volume at {} is missing, as if its drive or mount is gone", .0.display())]
+    VolumeGone(PathBuf),
+
     /// A block is only on volumes which aren't attached.
     #[error("block {0} is only on volumes which aren't attached")]
     Unattached(String),

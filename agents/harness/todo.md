@@ -14,6 +14,7 @@ Tick an item (`- [x]`) or delete it once it's done. Unticked items under
 on holokeep itself goes in `docs/roadmap.md` and `state.md`, not here.
 
 ## For the user
+- Decide whether miny needs more memory (or a swap file): `~/.cache/mem-watch.log` on miny logs used and available memory and what rclone and hk hold, every 5 minutes, since 2027-01-01; rclone was OOM-killed there on 2026-12-31
 
 - [x] Copy the new `target/release/hk` to miny and theseus and restart their daemons
 - [ ] Decide whether machines should take new `hk` builds from the soup (a signed anchor each opts into), instead of copying over ssh
