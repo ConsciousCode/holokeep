@@ -45,6 +45,7 @@ mod ipld;
 pub mod merge;
 pub mod names;
 mod offset;
+pub mod catching_up;
 pub mod rehome;
 mod room;
 pub mod overlay;
@@ -940,6 +941,19 @@ impl Catalog {
     /// other volumes are where they were last seen, and catch up with
     /// them.
     pub fn open_repo(dir: &Path) -> Result<Self> {
+        Self::opening(dir, true)
+    }
+
+    /// Open a repo as `open_repo` does, but without catching up with its
+    /// volumes: for what opens it again and again beside a node, which
+    /// catches up for everyone (see `catching_up`). On a remote volume,
+    /// catching up is a look at every shard: on miny, 8,800 through rclone
+    /// and 2.6 s, which the standing jobs' thread did every 2 s.
+    pub fn open_repo_as_is(dir: &Path) -> Result<Self> {
+        Self::opening(dir, false)
+    }
+
+    fn opening(dir: &Path, catching_up: bool) -> Result<Self> {
         crate::private::make_dir(dir)?;
         let path = dir.join("blocks.db");
         let db = Db::open(&path)?;
@@ -960,7 +974,9 @@ impl Catalog {
         // node weighs it; a node of another mesh, or told otherwise, loads
         // its own
         catalog.load_volumes(&Capacities::of(&config, &config.node, None));
-        catalog.catch_up_if_free()?;
+        if catching_up {
+            catalog.catch_up_if_free()?;
+        }
         catalog.sign_as(dir)?;
         // Once there's a key to say it with, in one sign; another time if
         // something else is writing, as opening's not to wait on it
@@ -2418,7 +2434,7 @@ impl Catalog {
     /// a writer: what's missed is caught up with next time, and a writer
     /// that's long at it, keeping shards busy as it adds to them, mustn't
     /// keep anything from being read.
-    fn catch_up_if_free(&self) -> Result<()> {
+    pub fn catch_up_if_free(&self) -> Result<()> {
         self.db.set_wait(CATCH_UP_WAIT);
         let caught_up = self.catch_up();
         self.db.set_wait(WRITER_WAIT);

@@ -434,7 +434,8 @@ pub fn watch(repo: PathBuf, stop: Arc<AtomicBool>, online: Online, through: Opti
                 // Opened afresh each look, as a command is: one kept open
                 // knows the account as it was, before a first invite gave it
                 // a key and a user of its own, say
-                match Catalog::open_repo(&repo) {
+                // Not caught up with its volumes: the node does that
+                match Catalog::open_repo_as_is(&repo) {
                     Ok(mut catalog) => {
                         unopened = None;
                         if let Some(through) = &through {

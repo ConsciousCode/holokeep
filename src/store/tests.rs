@@ -2740,6 +2740,36 @@ fn shared_volumes_are_caught_up_with() {
     assert_eq!(b.catch_up().expect("catch up"), (0, 0));
 }
 
+/// What another node writes to a shared volume is caught up with by the
+/// node's own thread, not by every catalog opened: the standing jobs'
+/// thread opened one every 2 s, each a look at every shard, which through
+/// rclone on miny was 2.6 s and a quarter of the processor.
+#[test]
+fn a_shared_volume_is_caught_up_with_by_the_nodes_thread_alone() {
+    let scratch = Scratch::new("volumes-catching-up");
+    let (repo, shared) = (scratch.path().join("repo"), scratch.path().join("shared"));
+    Catalog::open_repo(&repo).expect("open").add_volume("shared", &shared).expect("add");
+    let mut other = router();
+    other.add_volume("shared", &shared).expect("add");
+    let theirs = raw(b"written by another node");
+    other.put_block(&theirs, CidVersion::V1).expect("put");
+    other.copy_to("shared", &[]).expect("copy");
+    let has = || Catalog::open_repo_as_is(&repo).expect("open").has(theirs.cid().multihash()).expect("has");
+    assert!(!has(), "not by opening");
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    super::catching_up::run(repo.clone(), std::sync::Arc::clone(&stop));
+    let started = std::time::Instant::now();
+    while !has() && started.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(has(), "by the node's thread");
+    // However slow catching up is, it's a tenth of the time at most
+    assert_eq!(super::catching_up::wait_after(std::time::Duration::from_secs(3)), std::time::Duration::from_secs(27));
+    assert_eq!(super::catching_up::wait_after(std::time::Duration::ZERO), std::time::Duration::from_secs(2));
+}
+
 #[test]
 fn claims_found_on_a_shared_volume_are_read_as_claims() {
     let scratch = Scratch::new("volumes-shared-claims");

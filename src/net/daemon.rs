@@ -905,6 +905,7 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     if place.is_main() {
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
+        crate::store::catching_up::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
         crate::tags::reading::run(place.repo.clone(), std::sync::Arc::clone(&persisting));
         crate::job::standing::watch(place.repo.clone(), std::sync::Arc::clone(&persisting), node.online(), Some(through(place)), crate::keys::from_peer_id(&node.peer_id().to_string()));
     }

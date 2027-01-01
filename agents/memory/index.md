@@ -117,6 +117,7 @@ become. Add a line to the right index for each new note.
 
 - [a-keep-that-never-arrived](lessons/a-keep-that-never-arrived.md): a confident wrong diagnosis; two real causes
 - [thinning-raced-sightings](lessons/thinning-raced-sightings.md): make the test hit the race every time before trusting the fix
+- [a-thread-caught-up-for-everyone](lessons/a-thread-caught-up-for-everyone.md): standing jobs reopened the repo every 2 s, each a look at every Drive shard; it was the node's only catch-up
 - [a-mount-that-died-was-written-under](lessons/a-mount-that-died-was-written-under.md): rclone OOM-killed, the node wrote under the empty mount point; a write never makes a volume's own folder
 - [a-dial-that-came-too-soon-kept-quic](lessons/a-dial-that-came-too-soon-kept-quic.md): members stayed on QUIC alone, never dialled again; abandoned dials look like disconnects
 - [judged-once-at-connect](lessons/judged-once-at-connect.md): a revoked device kept acting for its user; judge again when certificates change, not only grants

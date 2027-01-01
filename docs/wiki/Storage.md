@@ -295,8 +295,19 @@ combines all of these. The command is `hk refs --back <cid>`.
 
 Two nodes may share a volume, such as a USB drive or a network database.
 Writers tell other nodes what they wrote over the [[Mesh]]. So a catalog
-that opens a shared volume only has to detect what it wasn't told. It does
-this differently for each kind of volume:
+that opens a shared volume only has to detect what it wasn't told.
+
+A command's catalog catches up as it opens. A running node catches up on a
+thread of its own (since 0.24.2), waiting nine times as long as each pass
+took, and at least 2 s, so catching up never takes more than a tenth of
+its time however slow the volumes are. Its other threads open the repo
+without catching up. Before, the node had no catch-up of its own: it was
+caught up with by whatever opened the repo next, which was the standing
+jobs' thread, every 2 s. On miny each open looked at every shard of the
+Drive volume, 8,800 looks through rclone taking 2.6 s, so that thread
+never stopped and took a quarter of the processor.
+
+Each kind of volume is caught up with differently:
 
 - **flatfs**: it compares each shard directory's modification time (mtime)
   with the time recorded when it last listed that directory, allowing a 2 s
