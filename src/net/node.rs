@@ -2753,7 +2753,7 @@ impl Node {
             let peers = self.machines_for(&local);
             let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, q_node: self.node_loss()?, cost: self.cheapest(&peers) };
             steps.done("weighing");
-            let (mut audit, adverts) = self.catalog.viewing(local.uid, |catalog| Audit::start(catalog, &self.sightings, (me, self.client_of.is_none()), &peers, scales, theirs))??;
+            let (mut audit, adverts) = self.catalog.viewing(local.uid, |catalog| Audit::start(catalog, &self.sightings, (me, self.client_of.is_none()), &peers, scales, theirs, steps))??;
             steps.done("the audit's adverts");
             for advert in adverts {
                 let advert = advert.for_user(local.user_bytes().as_deref());

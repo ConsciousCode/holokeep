@@ -1012,6 +1012,8 @@ impl Audit {
     /// a client's copies, a cache, count for nothing to the mesh: what it
     /// holds is short till a member holds it, whatever risks they share,
     /// and no longer, as the member's audits see to the rest.
+    /// Its parts are timed as `steps`, as a start held miny's loop for
+    /// seconds when each part alone was quick.
     pub fn start(
         catalog: &Catalog,
         sightings: &Sightings,
@@ -1019,9 +1021,11 @@ impl Audit {
         peers: &[PeerId],
         scales: Scales,
         keys: impl IntoIterator<Item = Multihash>,
+        steps: &mut crate::doing::Steps,
     ) -> Result<(Self, Vec<Advert>)> {
         let began = Instant::now();
         sightings.expire_in_turn()?;
+        steps.done("forgetting old sightings");
         let mut audit = Self {
             me,
             blocks: BTreeMap::new(),
@@ -1042,12 +1046,15 @@ impl Audit {
             // copies: `hk add --no-keep` is to be left so, and `hk add
             // --copies` says how many it wants as it's added
             if own && !catalog.kept_under(key.as_ref())? {
+                steps.done("whether each is kept");
                 continue;
             }
+            steps.done("whether each is kept");
             let ours = if own { catalog.replicas(key.as_ref())? } else { Vec::new() };
             // A client's done once a member holds it, whose audits see to
             // the rest
             let worth = if own { Some(scales.worth(catalog.copies_target(key.as_ref(), scales.copies)?)) } else { None };
+            steps.done("each one's copies and worth");
             let mut holding = Holding { holders: BTreeMap::new(), passed: BTreeSet::new(), pushing: false, worth };
             for (peer, replica) in sightings.of(key.as_ref())? {
                 if peers.contains(&peer) {
@@ -1055,12 +1062,15 @@ impl Audit {
                 }
             }
             let have = counts(std::iter::once(ours.as_slice()).chain(holding.holders.values().map(Vec::as_slice)));
-            if !holding.wants(have, scales.cost) && !sightings.stale(key.as_ref())? {
+            let settled = !holding.wants(have, scales.cost) && !sightings.stale(key.as_ref())?;
+            steps.done("each one's sightings");
+            if settled {
                 // No member would take one, so it settles for another disk
                 // here, if that's worth its space
                 if own && !ours.is_empty() && settle_here(catalog, key.as_ref(), holding.worth, have, began)? {
                     audit.report.here = audit.report.here.saturating_add(1);
                 }
+                steps.done("copying onto another disk here");
                 continue;
             }
             let bytes = key.to_bytes();
@@ -1581,7 +1591,7 @@ mod tests {
         let key = decode(&block.cid().multihash().to_bytes()).expect("key");
         let sightings = Sightings::open(db).expect("open");
         let (me, peer) = (PeerId::random(), PeerId::random());
-        let advertised = || Audit::start(&catalog, &sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()]).expect("start").0.report.advertised;
+        let advertised = || Audit::start(&catalog, &sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()], &mut crate::doing::Steps::new("auditing")).expect("start").0.report.advertised;
         // A cache, to be collected: worth no copies
         assert_eq!(advertised(), 0);
         // Kept, it's short one
@@ -1605,7 +1615,7 @@ mod tests {
         sightings.see(key.as_ref(), &peer, &replica(1, &["volume:01", "disk:elsewhere"])).expect("see");
         // Enough copies, freshly sighted: nothing to say
         let advertised = |sightings: &Sightings| {
-            Audit::start(&catalog, sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()]).expect("start").0.report.advertised
+            Audit::start(&catalog, sightings, (me, true), &[peer], Scales { copies: 2, q: 0.1, q_node: 0.1, cost: 1.0 }, [key.clone()], &mut crate::doing::Steps::new("auditing")).expect("start").0.report.advertised
         };
         assert_eq!(advertised(&sightings), 0);
         // Four days on, it's due
