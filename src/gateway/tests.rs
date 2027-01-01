@@ -132,3 +132,20 @@ fn a_connection_serves_requests_one_after_another_and_head_says_no_body() {
     let second = parse(rest);
     assert_eq!((second.0, second.2.as_slice()), (200, b"a small public file".as_slice()));
 }
+
+/// Opening the gateway, as a node starts, leaves catching up with the
+/// volumes to the node's thread: through rclone it's a look at every shard,
+/// and on miny it held the node's start five minutes.
+#[test]
+fn opening_the_gateway_leaves_catching_up_to_the_node() {
+    let scratch = Scratch::new("gateway-catching-up");
+    let (repo, shared) = (scratch.path().join("repo"), scratch.path().join("shared"));
+    Catalog::open_repo(&repo).expect("repo").add_volume("shared", &shared).expect("add");
+    let mut other = Catalog::standard(crate::store::Db::memory().expect("db")).expect("other");
+    other.add_volume("shared", &shared).expect("add");
+    let theirs = crate::block::Block::hash(crate::cid::Cidv1Spec::default(), b"written by another node".to_vec().into());
+    other.put_block(&theirs, crate::cid::CidVersion::V1).expect("put");
+    other.copy_to("shared", &[]).expect("copy");
+    open(&repo, "127.0.0.1:0", None).expect("open");
+    assert!(!Catalog::open_repo_as_is(&repo).expect("open").has(theirs.cid().multihash()).expect("has"), "not caught up with");
+}

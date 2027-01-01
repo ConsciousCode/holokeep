@@ -1486,7 +1486,8 @@ pub fn answers(catalog: &Catalog, message: &Message) -> (Vec<Message>, Message, 
 ///
 /// If the repo won't open, or the key can't be had.
 pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multiaddr>>, routers: Option<Vec<String>>, gateway_requests: usize, server: bool) -> Result<()> {
-    drop(Catalog::open_repo(repo)?);
+    // Not caught up with its volumes, which is the node's to do
+    drop(Catalog::open_repo_as_is(repo)?);
     let key = key(repo)?;
     let repo = repo.to_path_buf();
     std::thread::Builder::new().name("amino".to_owned()).spawn(move || {
@@ -1499,7 +1500,7 @@ pub fn open(repo: &std::path::Path, addr: Multiaddr, bootstrap: Option<Vec<Multi
                 let bootstrap = bootstrap.unwrap_or_else(|| BOOTSTRAP.iter().filter_map(|addr| addr.parse().ok()).collect());
                 let (joining_by, let_go) = peers::joining_by(&repo, bootstrap);
                 let (transport, relayed) = transport(&key)?;
-                let mut amino = Amino::new(transport, Some(relayed), &key, Catalog::open_repo(&repo)?, &joining_by);
+                let mut amino = Amino::new(transport, Some(relayed), &key, Catalog::open_repo_as_is(&repo)?, &joining_by);
                 amino.keep_peers(repo.clone(), let_go);
                 // A config that won't read is said so by the node
                 amino.cooperate(crate::config::Config::load(&repo).ok().and_then(|config| config.node.cooperative).unwrap_or(crate::config::COOPERATIVE));

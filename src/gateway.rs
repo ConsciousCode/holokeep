@@ -60,8 +60,9 @@ pub type Fetcher = Arc<dyn Fn(&[Link], bool) -> bool + Send + Sync>;
 ///
 /// If the repo won't open, or `addr` can't be listened on.
 pub fn open(repo: &Path, addr: &str, fetch: Option<Fetcher>) -> io::Result<SocketAddr> {
-    // Opened here first, so a repo that won't open says so at once
-    drop(Catalog::open_repo(repo).map_err(io::Error::other)?);
+    // Opened here first, so a repo that won't open says so at once; not
+    // caught up with its volumes, which is the node's to do (`catching_up`)
+    drop(Catalog::open_repo_as_is(repo).map_err(io::Error::other)?);
     let listener = TcpListener::bind(addr)?;
     let at = listener.local_addr()?;
     let repo = repo.to_path_buf();

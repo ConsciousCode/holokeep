@@ -312,7 +312,10 @@ and a command's catalog, or any other, opens without catching up (since
 0.24.4): what another node wrote is seen a pass later, some seconds at
 most. With no node running, a command catches up as it opens. The node
 itself starts without catching up, leaving it to the thread, as on miny
-the first pass after 10 hours once took 11 minutes of its start.
+the first pass after 10 hours once took 11 minutes of its start. Nor do
+the gateway, the door or Amino catch up as they open at the start (since
+0.24.5), before the thread holds its lock: the gateway's doing so held
+miny's start five minutes.
 
 A shard whose recording finds the database busy is left for the next
 pass, and the pass goes on. Each shard is listed with no transaction

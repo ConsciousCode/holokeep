@@ -290,15 +290,16 @@ impl Door {
 /// own, over TCP, as the node's key: it answers there till the process
 /// ends.
 pub fn open(repo: &std::path::Path, key: &Keypair, addr: Multiaddr) -> Result<()> {
-    // Opened here first, so a repo that won't open says so at once
-    drop(Catalog::open_repo(repo)?);
+    // Opened here first, so a repo that won't open says so at once; not
+    // caught up with its volumes, which is the node's to do (`catching_up`)
+    drop(Catalog::open_repo_as_is(repo)?);
     let (repo, key) = (repo.to_path_buf(), key.clone());
     std::thread::Builder::new().name("door".to_owned()).spawn(move || {
         let run = || -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             runtime.block_on(async {
                 let base = libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true));
-                let mut door = Door::new(super::clients::client_transport(base, &key)?, &key, Catalog::open_repo(&repo)?).keeping_in(&repo);
+                let mut door = Door::new(super::clients::client_transport(base, &key)?, &key, Catalog::open_repo_as_is(&repo)?).keeping_in(&repo);
                 door.listen(addr)?;
                 eprintln!("the door's open on {}", door.listening().await);
                 door.run().await;
