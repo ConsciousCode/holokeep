@@ -5547,6 +5547,27 @@ fn what_connecting_and_trimming_ask_reads_no_whole_table() {
     }
 }
 
+/// What each look at the standing jobs asks, and `hk job ls`: which
+/// devices a job's pinned on, which serves there are, and what devices are
+/// called. Each once read every multihash or claim target, in order or in
+/// search of a few, 115 MB a second of reads on ender and miny alike.
+#[test]
+fn what_a_look_at_the_standing_jobs_asks_reads_no_whole_table() {
+    let scratch = Scratch::new("plans");
+    let router = Catalog::open_repo(scratch.path()).expect("catalog");
+    for sql in [super::pinned_sql(), claims::SERVED.to_owned(), claims::names_sql()] {
+        let mut explain = router.db.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("prepare");
+        let nulls = vec![rusqlite::types::Null; explain.parameter_count()];
+        let plan: Vec<String> = explain.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).expect("plan")
+            .collect::<rusqlite::Result<_>>().expect("rows");
+        let few = |step: &str| step.ends_with("claims_serve");
+        let scans: Vec<&String> = plan.iter()
+            .filter(|step| ["SCAN c", "SCAN d", "SCAN m", "SCAN t"].iter().any(|scan| *step == scan || step.starts_with(&format!("{scan} "))) && !few(step))
+            .collect();
+        assert!(scans.is_empty(), "{scans:?} in {plan:#?}");
+    }
+}
+
 /// A dissolved claim retracted and collected leaves its tomb, which goes
 /// with the block it was about, though nothing here but the tomb says so:
 /// and so for a tomb put before there was a table of that.

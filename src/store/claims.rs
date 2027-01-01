@@ -161,6 +161,22 @@ pub(super) fn lost_since_sql() -> String {
         .to_owned()
 }
 
+/// What `ClaimStore::served_by` asks: every anchor a serve claim is of.
+pub(super) const SERVED: &str = "SELECT DISTINCT t.prefix, m.multihash FROM claims c JOIN claim_targets t ON t.claim = c.id
+     JOIN multihashes m ON m.id = t.target WHERE c.kind = 'serve' ORDER BY m.multihash";
+
+/// What `ClaimStore::names` asks: each device's names, of a key prefix
+/// (`?1`). From the few names, crossed in that order, as otherwise every
+/// claim target's looked at for the names among them.
+pub(super) fn names_sql() -> String {
+    format!(
+        "SELECT m.multihash, n.name, n.n, cm.multihash, c.id FROM name_claims n CROSS JOIN claims c ON c.id = n.id
+         CROSS JOIN claim_targets t ON t.claim = c.id JOIN multihashes m ON m.id = t.target
+         LEFT JOIN multihashes cm ON cm.id = c.claim
+         WHERE c.kind = 'name' AND t.prefix = ?1 AND {LIVE}"
+    )
+}
+
 /// What `ClaimStore::keeps` asks.
 pub(super) fn keeps_sql() -> String {
     format!(
@@ -520,6 +536,8 @@ const SCHEMA: &str =
          -- As few, and asked for with every member's connection
          CREATE INDEX IF NOT EXISTS claims_grant ON claims (id) WHERE kind = 'grant';
          CREATE INDEX IF NOT EXISTS claims_device ON claims (id) WHERE kind = 'device';
+         -- As few, and asked for at every look at the standing jobs
+         CREATE INDEX IF NOT EXISTS claims_serve ON claims (id) WHERE kind = 'serve';
          -- Every claim's targets, which every type has.
          CREATE TABLE IF NOT EXISTS claim_targets (
              claim INTEGER NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
@@ -2453,10 +2471,7 @@ impl ClaimStore {
     /// view looked at say, and how.
     pub fn served_by(&self, node: &[u8]) -> Result<Vec<(Link, crate::claim::Serve)>> {
         let anchors: Vec<(Vec<u8>, Vec<u8>)> = self.db.conn()
-            .prepare_cached(
-                "SELECT DISTINCT t.prefix, m.multihash FROM claims c JOIN claim_targets t ON t.claim = c.id
-                 JOIN multihashes m ON m.id = t.target WHERE c.kind = 'serve' ORDER BY m.multihash",
-            )?
+            .prepare_cached(SERVED)?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut served = Vec::new();
@@ -2798,12 +2813,7 @@ impl ClaimStore {
         // Each name's device key, name, `n`, claim multihash and row
         type Named = (Vec<u8>, String, i64, Option<Vec<u8>>, Id);
         let rows: Vec<Named> = self.db.conn()
-            .prepare_cached(&format!(
-                "SELECT m.multihash, n.name, n.n, cm.multihash, c.id FROM claims c JOIN name_claims n ON n.id = c.id
-                 JOIN claim_targets t ON t.claim = c.id JOIN multihashes m ON m.id = t.target
-                 LEFT JOIN multihashes cm ON cm.id = c.claim
-                 WHERE c.kind = 'name' AND t.prefix = ?1 AND {LIVE}"
-            ))?
+            .prepare_cached(&names_sql())?
             .query_map([KEY_PREFIX.as_slice()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut best: std::collections::BTreeMap<Vec<u8>, (i64, Vec<u8>, String)> = std::collections::BTreeMap::new();

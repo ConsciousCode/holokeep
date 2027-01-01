@@ -928,6 +928,23 @@ const KEPT_REACH: &str = "what's kept is kept by holder";
 const SHARD_MODES: &str = "every blob in the shards is its owner's to read alone";
 const KEPT_REACH_AGAIN: &str = "what's kept is walked again, for anchors missed";
 
+/// What `Catalog::pinned_devices` asks, of a block's multihash (`?1`):
+/// the devices the keeps of what holds it are pinned on. Sorted with `+`,
+/// so the sort's not done by reading every multihash in order, in search
+/// of the few pinned on.
+fn pinned_sql() -> String {
+    format!(
+        "WITH RECURSIVE up (h) AS (
+             SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
+             UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h
+         )
+         SELECT DISTINCT o.prefix, d.multihash FROM up JOIN claim_targets t ON t.target = up.h JOIN claims c ON c.id = t.claim JOIN keep_on o ON o.claim = c.id
+             JOIN multihashes d ON d.id = o.device
+         WHERE c.kind = 'keep' AND {} ORDER BY +d.multihash",
+        claims::LIVE
+    )
+}
+
 /// Uses noted are written as the catalog's let go of, waiting for what's
 /// writing as any write does: there's no later to keep them for.
 impl Drop for Catalog {
@@ -3942,18 +3959,8 @@ impl Catalog {
         if self.claims.is_none() || !self.db.conn().prepare_cached("SELECT 1 FROM keep_on LIMIT 1")?.exists([])? {
             return Ok(Vec::new());
         }
-        let live = claims::LIVE;
         let conn = self.db.conn();
-        let mut stmt = conn
-            .prepare_cached(&format!(
-                "WITH RECURSIVE up (h) AS (
-                     SELECT r.holder FROM multihashes m JOIN kept_reach r ON r.block = m.id WHERE m.multihash = ?1
-                     UNION SELECT e.holder FROM kept_edges e JOIN up ON e.child = up.h
-                 )
-                 SELECT DISTINCT o.prefix, d.multihash FROM up JOIN claim_targets t ON t.target = up.h JOIN claims c ON c.id = t.claim JOIN keep_on o ON o.claim = c.id
-                     JOIN multihashes d ON d.id = o.device
-                 WHERE c.kind = 'keep' AND {live} ORDER BY d.multihash"
-            ))?;
+        let mut stmt = conn.prepare_cached(&pinned_sql())?;
         claims::links(stmt.query_map([key.to_bytes()], claims::pair)?)
     }
 

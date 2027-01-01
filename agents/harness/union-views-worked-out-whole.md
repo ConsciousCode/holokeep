@@ -4,9 +4,9 @@ description: "holokeep SQLite: a UNION ALL view joined to a recursive walk is co
 kind: lesson
 date: 2026-11-29
 status: current
-guard: AGENTS.md, check a new walk with EXPLAIN QUERY PLAN (by hand)
+guard: AGENTS.md, check a new walk with EXPLAIN QUERY PLAN (by hand); plan tests in src/store/tests.rs for the queries found
 links: []
-modified: 2026-12-01
+modified: 2027-01-01
 metadata:
   type: feedback
 ---
@@ -37,3 +37,16 @@ To find such things on the live daemon, which can't be profiled
 `shards/VOLUME` label at the copy, run a build with symbols on it as a
 throwaway node under gdb, and `kill -INT` it during `hk node trim`. The
 release build keeps its symbols now for this.
+
+**Again, 2027-01-01.** The standing-jobs thread on ender and miny read
+115 MB a second from the page cache, 28,000 reads, every 2 s look,
+and a quarter of miny's one CPU. With no `sqlite_stat1`, the planner
+guessed: `pinned_devices` sorted by `d.multihash` by walking the whole
+multihash index to find 5 `keep_on` rows (63 ms a call, now 0.14 ms
+with `ORDER BY +d.multihash`); `served_by` read every claim for 4 serves
+(now the partial index `claims_serve`); `names` read every claim target
+for 9 names (now crossed from `name_claims`). `hk job ls` went from
+177,607 reads to 16,350. Quicker than the copy above: a command that
+asks the same (`hk job ls`) runs as gdb's child, so a breakpoint on
+`unixRead` with `if ++$cnt % 3000 == 0` and `bt` samples where the reads
+come from. Guard: `what_a_look_at_the_standing_jobs_asks_reads_no_whole_table`.
