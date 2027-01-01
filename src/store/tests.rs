@@ -2756,6 +2756,11 @@ fn a_shared_volume_is_caught_up_with_by_the_nodes_thread_alone() {
     other.copy_to("shared", &[]).expect("copy");
     let has = || Catalog::open_repo_as_is(&repo).expect("open").has(theirs.cid().multihash()).expect("has");
     assert!(!has(), "not by opening");
+    // Nor by a command's opening, while a node's thread holds the lock
+    let held = std::fs::File::create(repo.join("catching-up")).expect("lock file");
+    held.lock().expect("lock");
+    assert!(!Catalog::open_repo(&repo).expect("open").has(theirs.cid().multihash()).expect("has"), "left to the node's thread");
+    drop(held);
 
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     super::catching_up::run(repo.clone(), std::sync::Arc::clone(&stop));
@@ -2763,8 +2768,18 @@ fn a_shared_volume_is_caught_up_with_by_the_nodes_thread_alone() {
     while !has() && started.elapsed() < std::time::Duration::from_secs(10) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(has(), "by the node's thread");
+    assert!(super::catching_up::held(&repo), "which holds the lock");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let stopped = std::time::Instant::now();
+    while super::catching_up::held(&repo) && stopped.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // With no node's thread, a command's opening catches up for itself
+    let later = raw(b"written later by another node");
+    other.put_block(&later, CidVersion::V1).expect("put");
+    other.copy_to("shared", &[]).expect("copy");
+    assert!(Catalog::open_repo(&repo).expect("open").has(later.cid().multihash()).expect("has"), "by a command, with no node");
     // However slow catching up is, it's a tenth of the time at most
     assert_eq!(super::catching_up::wait_after(std::time::Duration::from_secs(3)), std::time::Duration::from_secs(27));
     assert_eq!(super::catching_up::wait_after(std::time::Duration::ZERO), std::time::Duration::from_secs(2));

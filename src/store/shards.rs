@@ -1008,6 +1008,15 @@ impl ShardStore {
     }
 }
 
+/// What went wrong, unless it was the database being busy: what was
+/// being done is left for the next time.
+fn unless_busy(done: Result<()>) -> Result<()> {
+    match done {
+        Err(e) if e.is_busy() => Ok(()),
+        done => done,
+    }
+}
+
 /// A shard as listed, before it's recorded.
 struct Listing {
     shard: String,
@@ -1054,6 +1063,11 @@ impl Store for ShardStore {
     /// List again only the shards whose mtime or stamp has changed since
     /// they were last listed, and forget those which are gone: each shard
     /// listed with no transaction open, then recorded in one of its own.
+    ///
+    /// A shard whose recording finds the database busy is left for the
+    /// next time, and the rest go on: given up on whole, each time's
+    /// listings went with it, and on miny the next listed them all again,
+    /// each time longer, up to three minutes.
     fn catch_up(&self, take: &mut dyn FnMut(Changes) -> Result<()>) -> Result<()> {
         let mut listed = Vec::new();
         for (shard, path) in self.shards()? {
@@ -1067,11 +1081,12 @@ impl Store for ShardStore {
                 // As when its cache last said all that's in it, as no one
                 // but this node has changed it since: no listing, which on
                 // a remote volume is a round trip each
-                if now != 0 && self.still_known(&shard, &path)? {
-                    self.db.conn().prepare_cached("INSERT OR REPLACE INTO shard_mtimes (dir, shard, mtime) VALUES (?1, ?2, ?3)")?.execute(params![self.id, shard, now])?;
+                let caught_up = if now != 0 && self.still_known(&shard, &path)? {
+                    self.db.conn().prepare_cached("INSERT OR REPLACE INTO shard_mtimes (dir, shard, mtime) VALUES (?1, ?2, ?3)")?.execute(params![self.id, shard, now]).map(drop).map_err(Error::from)
                 } else {
-                    self.catch_up_shard(&shard, &path, take)?;
-                }
+                    self.catch_up_shard(&shard, &path, take)
+                };
+                unless_busy(caught_up)?;
             }
             listed.push(shard);
         }
@@ -1080,7 +1095,7 @@ impl Store for ShardStore {
             .query_map([self.id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for shard in known.iter().filter(|shard| !listed.contains(shard)) {
-            self.catch_up_shard(shard, &self.files().shard_dir(shard), take)?;
+            unless_busy(self.catch_up_shard(shard, &self.files().shard_dir(shard), take))?;
         }
         Ok(())
     }

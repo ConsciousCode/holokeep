@@ -297,7 +297,7 @@ Two nodes may share a volume, such as a USB drive or a network database.
 Writers tell other nodes what they wrote over the [[Mesh]]. So a catalog
 that opens a shared volume only has to detect what it wasn't told.
 
-A command's catalog catches up as it opens. A running node catches up on a
+A running node catches up on a
 thread of its own (since 0.24.2), waiting nine times as long as each pass
 took, and at least 2 s, so catching up never takes more than a tenth of
 its time however slow the volumes are. Its other threads open the repo
@@ -306,6 +306,19 @@ caught up with by whatever opened the repo next, which was the standing
 jobs' thread, every 2 s. On miny each open looked at every shard of the
 Drive volume, 8,800 looks through rclone taking 2.6 s, so that thread
 never stopped and took a quarter of the processor.
+
+While that thread runs it holds a lock on the repo's `catching-up` file,
+and a command's catalog, or any other, opens without catching up (since
+0.24.4): what another node wrote is seen a pass later, some seconds at
+most. With no node running, a command catches up as it opens. The node
+itself starts without catching up, leaving it to the thread, as on miny
+the first pass after 10 hours once took 11 minutes of its start.
+
+A shard whose recording finds the database busy is left for the next
+pass, and the pass goes on. Each shard is listed with no transaction
+open and recorded after, so a pass given up on whole lost all it had
+listed: on miny 43 passes of 78 gave up, and the next listed the same
+shards again, each time longer, up to three minutes.
 
 Each kind of volume is caught up with differently:
 

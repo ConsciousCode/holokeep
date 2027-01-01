@@ -24,3 +24,14 @@ catch-up with what other nodes write to shared volumes.
 (0.24.2): `open_repo_as_is` doesn't catch up, the node's "catching up"
 thread does, waiting nine times as long as each pass took (at least 2 s).
 Commands still catch up as they open, 2.6 s each on miny.
+
+**After, 2027-01-01 (0.24.3, 0.24.4).** With its own thread, miny's
+catch-up passes grew from 3 s to 194 s: 43 of 78 gave up on the
+database, busy with the standing jobs' whole-table reads (fixed in
+0.24.3), and a pass given up on lost every shard it had listed through
+rclone, so the next listed them again. Now a busy shard is left for the
+next pass and the rest go on; the node starts without catching up; and
+commands leave it to the node's thread while it holds the repo's
+`catching-up` lock. Guard for the lock: the same test. The per-shard
+skip has no test of its own: making the database busy for one shard
+and not the next needs a hook nothing else wants.

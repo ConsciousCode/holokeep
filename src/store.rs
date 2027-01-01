@@ -991,7 +991,8 @@ impl Catalog {
         // node weighs it; a node of another mesh, or told otherwise, loads
         // its own
         catalog.load_volumes(&Capacities::of(&config, &config.node, None));
-        if catching_up {
+        // Left to the node's thread, if one's running (`catching_up`)
+        if catching_up && !catching_up::held(dir) {
             catalog.catch_up_if_free()?;
         }
         catalog.sign_as(dir)?;

@@ -656,7 +656,9 @@ fn open_node(place: &Place) -> Result<(Node, bool)> {
         None if place.is_main() => (mesh::fresh_swarm_key()?, true),
         None => return Err(Error::Invalid("this node isn't in that mesh: invite another, or join one".into())),
     };
-    let mut catalog = crate::store::Catalog::open_repo(dir)?;
+    // Caught up with its volumes by its thread (`catching_up`), once it's
+    // started, not before: through rclone that's minutes, some days
+    let mut catalog = crate::store::Catalog::open_repo_as_is(dir)?;
     catalog.wait_for_writers(WRITER_WAIT)?;
     if let Some(machine) = crate::keys::from_peer_id(&key.public().to_peer_id().to_string()) {
         catalog.set_machine(machine);
