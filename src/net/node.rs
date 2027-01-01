@@ -1904,7 +1904,7 @@ impl Node {
     /// it. It's done when `next` returns `Audited` with the id.
     pub fn audit(&mut self, copies: usize) -> Result<AuditId> {
         let keys = self.catalog.keys()?;
-        self.audit_of_keys(copies, keys)
+        self.audit_of_keys(copies, keys, &mut crate::doing::Steps::new("auditing"))
     }
 
     /// One tick of the trickle: audit what's arrived since the last, what's
@@ -1974,9 +1974,8 @@ impl Node {
         // Before it starts, since one with nothing to ask finishes at once
         self.trickling = Some((self.next_audit, more));
         let (began, auditing) = (Instant::now(), keys.len());
-        let id = self.audit_of_keys(copies, keys)?;
+        let id = self.audit_of_keys(copies, keys, &mut steps)?;
         self.paces.audit.took(auditing, began.elapsed());
-        steps.done("starting the audit");
         self.sightings.cleared(&suspects)?;
         steps.done("clearing suspects");
         Ok(Some(id))
@@ -2727,9 +2726,12 @@ impl Node {
 
     /// Audit these blocks: each account's, among the members hosting its
     /// user, as one.
-    fn audit_of_keys(&mut self, copies: usize, mut keys: Vec<Multihash>) -> Result<AuditId> {
+    /// The steps of starting it are timed as `steps`, each its own, as
+    /// starting one took seconds on ender and miny alike.
+    fn audit_of_keys(&mut self, copies: usize, mut keys: Vec<Multihash>, steps: &mut crate::doing::Steps) -> Result<AuditId> {
         // What's to be collected isn't worth more copies
         keys.retain(|key| !self.condemned.is_condemned(key.as_ref()).unwrap_or(false));
+        steps.done("the audit's condemned");
         // A friend's vault held here is opaque blobs, kept till the vault
         // lets them go: how many copies it wants is the owner's machines'
         // to see to, which send what's short and fetch what's written here
@@ -2737,6 +2739,7 @@ impl Node {
             keys.clear();
         }
         self.tell_hosts()?;
+        steps.done("telling hosts");
         let group = self.next_audit;
         self.next_audit = group.wrapping_add(1);
         let me = self.peer_id();
@@ -2744,11 +2747,14 @@ impl Node {
         for local in self.locals()? {
             // Nor is another account's this one's to copy
             let theirs: Vec<Multihash> = self.catalog.viewing(local.uid, |catalog| keys.iter().filter(|key| catalog.visible(key.as_ref()).unwrap_or(false)).cloned().collect())?;
+            steps.done("what each account sees");
             let id = self.next_audit;
             self.next_audit = id.wrapping_add(1);
             let peers = self.machines_for(&local);
             let scales = crate::balance::Scales { copies, q: self.weighing.copy_loss, q_node: self.node_loss()?, cost: self.cheapest(&peers) };
+            steps.done("weighing");
             let (mut audit, adverts) = self.catalog.viewing(local.uid, |catalog| Audit::start(catalog, &self.sightings, (me, self.client_of.is_none()), &peers, scales, theirs))??;
+            steps.done("the audit's adverts");
             for advert in adverts {
                 let advert = advert.for_user(local.user_bytes().as_deref());
                 for &peer in &peers {
@@ -2756,6 +2762,7 @@ impl Node {
                     audit.sent_advert(request, peer, &advert);
                 }
             }
+            steps.done("sending adverts");
             audits.push((id, local.uid, audit));
         }
         self.audit_groups.insert(group, Group { parts: audits.iter().map(|(id, ..)| *id).collect(), report: Report::default() });
@@ -2763,6 +2770,7 @@ impl Node {
             self.audits.insert(id, (uid, audit));
             self.drive_audit(id)?;
         }
+        steps.done("driving the audit");
         self.audit_part_done(group, None);
         Ok(group)
     }
