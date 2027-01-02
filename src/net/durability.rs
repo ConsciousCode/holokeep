@@ -341,6 +341,9 @@ impl Sightings {
              CREATE INDEX IF NOT EXISTS sightings_peer ON sightings (peer);
              -- Whether another holds copies on a volume, asked by each trim
              CREATE INDEX IF NOT EXISTS sightings_label ON sightings (label);
+             -- Which are past their time, asked by each `expire`, which read
+             -- every sighting to find them
+             CREATE INDEX IF NOT EXISTS sightings_seen ON sightings (seen);
              -- Blocks held here that a copy elsewhere has stopped counting
              -- for, as a member let go of it, left, or has been away past
              -- its sightings' time: for the trickle to audit
@@ -353,6 +356,18 @@ impl Sightings {
                  value INTEGER NOT NULL
              );",
         )?;
+        // A block's sightings go with its last copy here, as it goes, not
+        // found by an `expire` reading every sighting for those whose block
+        // isn't held, as it did: half a second each time on miny, holding
+        // the database. Made once there are blocks to go
+        if db.conn().prepare_cached("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'blocks'")?.exists([])? {
+            db.conn().execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS sightings_unheld AFTER DELETE ON blocks
+                 WHEN NOT EXISTS (SELECT 1 FROM blocks WHERE block = OLD.block) BEGIN
+                     DELETE FROM sightings WHERE block = OLD.block;
+                 END;",
+            )?;
+        }
         Ok(Self { db, ttl: TTL, live: std::cell::RefCell::default(), uncounted: std::cell::RefCell::default(), spare: std::cell::RefCell::default(), expired: std::cell::Cell::default() })
     }
 
@@ -397,7 +412,8 @@ impl Sightings {
         Ok(())
     }
 
-    /// Note that a peer holds a copy of a block, if its copies count.
+    /// Note that a peer holds a copy of a block, if its copies count and
+    /// the block's held here, as sightings are only of what's held.
     pub fn see(&self, key: Key<'_>, peer: &PeerId, replica: &Replica) -> Result<()> {
         if self.uncounted.borrow().contains(peer) {
             return Ok(());
@@ -413,10 +429,12 @@ impl Sightings {
         {
             return Ok(());
         }
-        // A copy newly seen of a block held here may leave this one spare
-        let new_here = conn
-            .prepare_cached("SELECT NOT EXISTS (SELECT 1 FROM sightings WHERE block = ?1 AND label = ?2) AND EXISTS (SELECT 1 FROM blocks WHERE block = ?1)")?
-            .query_row(params![block, replica.label], |row| row.get::<_, bool>(0))?;
+        let (held, new_here) = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM blocks WHERE block = ?1), NOT EXISTS (SELECT 1 FROM sightings WHERE block = ?1 AND label = ?2)")?
+            .query_row(params![block, replica.label], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)))?;
+        if !held {
+            return Ok(());
+        }
         conn.prepare_cached("INSERT OR REPLACE INTO sightings (block, label, peer, risks, seen) VALUES (?1, ?2, ?3, ?4, ?5)")?
             .execute(params![block, replica.label, peer, risks, now()])?;
         let mut spare = self.spare.borrow_mut();
@@ -655,14 +673,14 @@ impl Sightings {
         self.expire().map(Some)
     }
 
-    /// Forget sightings no longer believed in, and those of blocks this
-    /// node no longer holds. Returns how many. A block held here whose
+    /// Forget sightings no longer believed in: those of blocks this node
+    /// no longer holds went as the blocks did. Returns how many. A block held here whose
     /// copy elsewhere is forgotten so is suspect: its holder's been away
     /// past the sighting's time.
     pub fn expire(&self) -> Result<usize> {
         let started = Instant::now();
         let conn = self.db.conn();
-        let mut forgotten = conn.prepare_cached("DELETE FROM sightings WHERE block NOT IN (SELECT block FROM blocks)")?.execute([])?;
+        let mut forgotten: usize = 0;
         let cutoff = self.cutoff();
         let old: Vec<(i64, Vec<u8>, String, i64)> = conn
             .prepare_cached("SELECT block, label, peer, seen FROM sightings WHERE seen < ?1")?
@@ -1714,6 +1732,29 @@ mod tests {
         assert_eq!(sightings.expire_in_turn().expect("expire"), None, "a second's work, 50 s ago");
         sightings.expired.set(Some((ago(50), Duration::from_millis(1))));
         assert_eq!(sightings.expire_in_turn().expect("expire"), Some(0), "a moment's");
+    }
+
+    /// A block let go takes its sightings with it, and `expire` finds
+    /// those past their time by when they were seen: it read every
+    /// sighting for both, twice each time, half a second on miny.
+    #[test]
+    fn a_block_let_go_takes_its_sightings_and_expiring_reads_no_whole_table() {
+        let (db, catalog, blocks) = catalog_of(2);
+        let (gone, kept) = (blocks.first().expect("block"), blocks.get(1).expect("block"));
+        let sightings = Sightings::open(db.clone()).expect("open");
+        let peer = PeerId::random();
+        for block in [gone, kept] {
+            sightings.see(block.cid().multihash(), &peer, &replica(1, &[])).expect("see");
+        }
+        let elsewhere: Block = Block::hash(crate::cid::Cidv1Spec::default(), b"not here".as_slice().into());
+        sightings.see(elsewhere.cid().multihash(), &peer, &replica(1, &[])).expect("see");
+        assert!(sightings.of(elsewhere.cid().multihash()).expect("of").is_empty(), "nothing's sighted of what isn't here");
+        catalog.collect_all(&[crate::store::owned(gone.cid().multihash()).expect("key")]).expect("collect");
+        let count = |block: &Block| -> i64 { db.conn().query_row("SELECT count(*) FROM sightings s JOIN multihashes m ON m.id = s.block WHERE m.multihash = ?1", [block.cid().multihash().to_bytes()], |row| row.get(0)).expect("count") };
+        assert_eq!((count(gone), count(kept)), (0, 1), "gone with its block");
+        let plan: Vec<String> = db.conn().prepare("EXPLAIN QUERY PLAN SELECT block, label, peer, seen FROM sightings WHERE seen < ?1").expect("plan")
+            .query_map([0], |row| row.get(3)).expect("plan").collect::<rusqlite::Result<_>>().expect("plan");
+        assert!(plan.iter().all(|step| !step.starts_with("SCAN")), "{plan:?}");
     }
 
     #[test]

@@ -159,6 +159,13 @@ A **sighting** is a node's belief that another member has a copy of a block.
   next comes up in an audit.
 - A sighting that runs out, or a member's being forgotten, makes each block it
   was a copy of **suspect**, to be audited at the next tick.
+- Sightings are only of blocks the node holds. One of a block that isn't held
+  isn't noted, and a block's sightings go when its last copy here does (a
+  trigger on the node's record of its copies, since 0.24.10). Before, each
+  run of expiry read every sighting to find those of blocks gone, and again
+  to find those past their time, about half a second on miny each time,
+  holding the database; now it reads only those past their time, by an
+  index of when each was seen.
 
 So `ttl` is how long a member may be away before the blocks it holds are copied
 again somewhere else. For a laptop that will be away for two weeks, you'd want
