@@ -25,6 +25,7 @@ pub mod quic;
 pub mod serve;
 pub mod structure;
 pub mod thin;
+pub mod traffic;
 pub mod trim;
 pub mod daemon;
 pub mod door;

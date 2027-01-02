@@ -54,6 +54,7 @@ What isn't done, under what it's part of.
 
 Each with how it's checked, where that's a test.
 
+- [x] `hk node status` says how many bytes the node has sent and received since it started, by peer and by QUIC, TCP or a relay, and what a day of it comes to (`what_s_fetched_is_counted_as_sent_and_received`, `what_carries_a_connection_is_told_by_its_address`; mesh `write_read`, `client`, `relayed`, `quic`)
 - [x] A flatfs directory made since 0.24 nests its shards a level for each character, `AB` in `A/B`, with each stamp beside its shard, so no folder holds more than 32 shards and a remote volume's listings stay small; one made before stays flat (unit test `shards_are_nested_in_a_new_directory_and_flat_in_an_old_one`; `scripts/kubo-compare.sh`, `scripts/rclone-volume.sh`)
 - [x] A flatfs volume works through an rclone mount, shared by machines that each mount the remote: blocks renamed into place where hard links are refused, dissolved claims filed in `.identity` by their hash so names fit under rclone's encryption (unit test `a_dissolved_claim_on_a_flatfs_volume_is_filed_by_its_hash`; `scripts/rclone-volume.sh`, two repos through two crypt mounts)
 - [x] Waits for the database's or the mount's write lock of 100 ms or more are logged, with who held it and what it was doing; holds of the mount's of a second (unit tests `a_busy_database_is_waited_for_as_long_as_said`, `a_gate_says_who_held_it_up`; a throwaway mount written to while Python holds the database)

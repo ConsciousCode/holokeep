@@ -621,6 +621,16 @@ it.
 - Every connection is pinged every 10 s, and closed if a ping fails. So a peer
   that went to sleep or changed networks isn't treated as connected over a dead
   link; it's dialled again instead.
+- Every connection counts the bytes sent and received over its streams
+  (since 0.24.11), by peer and by what carried them: QUIC, TCP or a relay.
+  `hk node status` gives a `traffic` line for the total since the daemon
+  started, with what a day of it would come to once it has run an hour, and
+  one for each peer and carrier, the most sent first. It's what the node's
+  protocols said and heard, so encryption, packet headers and whatever is
+  sent again aren't in it, and what a relay passes between two others counts
+  once for each. Writes to a volume reached over the network, such as
+  through rclone, aren't in it either: those are the mount's traffic.
+  miny, on 2 TB of transfer a month, is why.
 
 A daemon never stalls because another program, such as a large `hk add`, is
 writing to its database. It waits a second, so that its network connections

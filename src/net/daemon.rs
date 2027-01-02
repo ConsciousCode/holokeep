@@ -1492,6 +1492,7 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
     let _ = writeln!(out, "blocks\t{}", node.catalog().block_count()?);
     let _ = writeln!(out, "copies\t{copies}");
     let _ = writeln!(out, "trickle\t{:.1}s", node.trickle_interval().as_secs_f64());
+    out.push_str(&traffic(node)?);
     let free = node.catalog().offer()?.free;
     let _ = writeln!(out, "free\t{}", free.map_or_else(|| "unknown".to_owned(), crate::health::bytes));
     for filesystem in node.catalog().filesystems()? {
@@ -1531,6 +1532,38 @@ fn status(node: &Node, copies: usize, collecting: bool, alone: bool) -> Result<S
         },
     }
     Ok(out)
+}
+
+/// What `status` says of what's been sent and received since the node
+/// started: in all, with what a day of it would come to, then for each
+/// peer and what carried it, the most sent first.
+fn traffic(node: &Node) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut tallies = node.traffic().tallies();
+    tallies.sort_by_key(|(_, _, tally)| std::cmp::Reverse((tally.sent, tally.received)));
+    let sent = tallies.iter().fold(0u64, |sum, (_, _, tally)| sum.saturating_add(tally.sent));
+    let received = tallies.iter().fold(0u64, |sum, (_, _, tally)| sum.saturating_add(tally.received));
+    let secs = node.traffic().since().elapsed().as_secs();
+    let now = crate::health::now();
+    let mut out = String::new();
+    let _ = write!(out, "traffic\tsince started {}: sent {}, received {}", crate::health::ago(now.saturating_sub(i64::try_from(secs).unwrap_or(i64::MAX)), now), crate::health::bytes(sent), crate::health::bytes(received));
+    // A day's worth only once there's an hour to go by
+    if secs >= 3600 {
+        let day = u64::try_from(u128::from(sent).saturating_mul(86_400).checked_div(u128::from(secs)).unwrap_or_default()).unwrap_or(u64::MAX);
+        let _ = write!(out, ", {} sent a day at that rate", crate::health::bytes(day));
+    }
+    out.push('\n');
+    let names = node.catalog().device_names()?;
+    for (peer, over, tally) in tallies {
+        let _ = writeln!(out, "traffic\t{} over {}: sent {}, received {}", shown_peer(&names, &peer), over.name(), crate::health::bytes(tally.sent), crate::health::bytes(tally.received));
+    }
+    Ok(out)
+}
+
+/// A peer as `status` shows it: by what it's called, else its peer ID.
+fn shown_peer(names: &[(crate::model::Link, String)], peer: &libp2p::PeerId) -> String {
+    let name = called(names, peer);
+    if name == "-" { peer.to_string() } else { name }
 }
 
 /// What a peer's called, as names that count say, or `-`.

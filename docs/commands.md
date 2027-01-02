@@ -84,7 +84,7 @@ hk device recovery [--check]       # name a user made before 0.5.0 by a first ev
 hk node run [--listen <addr>] [--copies n]  # run in the mesh (default /ip4/0.0.0.0/tcp/4011),
                                     # trickling copies to members until it takes n failures to lose each
 hk node peers                      # members, and which are connected
-hk node status                     # connected members, blocks, the trickle's pace, free space
+hk node status                     # connected members, blocks, the trickle's pace, free space, bytes sent and received by peer
 hk node version                    # whether the daemon and mounts run this build, or want restarting
 hk node trim                       # let go now of every copy here the mesh can spare
 hk node collect                    # condemn what nothing keeps, and let go of what's due

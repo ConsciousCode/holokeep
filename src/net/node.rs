@@ -513,6 +513,8 @@ pub struct Node {
     /// took in.
     trickling: Option<(AuditId, bool)>,
     cursors: Cursors,
+    /// What's been sent and received since the node started, by peer.
+    traffic: super::traffic::Traffic,
     /// Notices sent: to whom, for which account, and what they settle.
     notices: HashMap<request_response::OutboundRequestId, (PeerId, u32, Settles)>,
     /// What's been served to or kept by each member, for each account,
@@ -850,12 +852,14 @@ impl Node {
         };
         let (heard_from, heard) = tokio::sync::mpsc::unbounded_channel();
         let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(tunables.idle).with_dial_concurrency_factor(AT_ONCE);
-        let swarm = Swarm::new(transport, behaviour, peer, config);
+        let traffic = super::traffic::Traffic::default();
+        let swarm = Swarm::new(traffic.counting(transport), behaviour, peer, config);
         let sightings = Sightings::open(catalog.db().clone())?.with_ttl(tunables.ttl);
         let cursors = Cursors::open(catalog.db().clone(), members.mesh())?;
         let (condemned, presence) = (Condemned::open(catalog.db().clone())?.with_grace(tunables.ttl), super::presence::Presence::open(catalog.db().clone(), members.mesh())?.with_ttl(tunables.ttl));
         let mut node = Self {
             swarm,
+            traffic,
             members,
             catalog,
             fetches: BTreeMap::new(),
@@ -2717,6 +2721,11 @@ impl Node {
     pub fn trickle_delay(&self) -> Duration {
         let delay = self.trickle.delay();
         if self.trimming() { delay } else { delay.min(self.trickle_trim.due.saturating_duration_since(Instant::now())) }
+    }
+
+    /// What's been sent and received since the node started, by peer.
+    pub const fn traffic(&self) -> &super::traffic::Traffic {
+        &self.traffic
     }
 
     /// The trickle's interval, as it stands.

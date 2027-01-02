@@ -478,6 +478,23 @@ async fn members_fetch_dags_from_each_other() {
     assert_eq!(fetch(&mut a, &mut b, root).await, (0, vec![]));
 }
 
+/// What's fetched is counted, by each end, as sent to or received from
+/// the other: at least the block's bytes, and no more than twice them.
+#[tokio::test]
+async fn what_s_fetched_is_counted_as_sent_and_received() {
+    let (mut a, mut b, _) = Box::pin(holding()).await;
+    let big = raw(&vec![7; 200_000]);
+    a.catalog().put_block(&big, CidVersion::V1).expect("put");
+    let before = |node: &Node, peer: PeerId| node.traffic().tallies().into_iter().filter(|(of, _, _)| *of == peer).fold((0u64, 0u64), |(sent, received), (_, _, tally)| (sent + tally.sent, received + tally.received));
+    let (a_before, b_before) = (before(&a, b.peer_id()), before(&b, a.peer_id()));
+    assert_eq!(fetch(&mut a, &mut b, link(&big)).await, (1, vec![]));
+    let (a_after, b_after) = (before(&a, b.peer_id()), before(&b, a.peer_id()));
+    let (sent, received) = (a_after.0 - a_before.0, b_after.1 - b_before.1);
+    assert!((200_000..400_000).contains(&sent), "a sent {sent}");
+    assert!((200_000..400_000).contains(&received), "b received {received}");
+    assert!(a.traffic().tallies().iter().all(|(_, over, _)| *over == crate::net::traffic::Over::Other));
+}
+
 /// A fetch begun as a member's still being dialled, as just after a node
 /// starts, waits for it rather than finding no one to ask.
 #[tokio::test]
