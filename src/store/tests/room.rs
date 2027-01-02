@@ -194,6 +194,56 @@ fn a_second_copy_goes_on_another_disk_and_can_go_again() {
     assert!(!router.drop_on(key, &label(&router, &first[0])).expect("drop"));
 }
 
+/// A node's catalog hands a copy onto another disk here to the thread
+/// that makes them, not making it itself: made as audits decided them,
+/// through rclone, they held miny's loop for seconds.
+#[test]
+fn a_second_copy_is_made_by_the_thread_it_is_handed_to() {
+    let scratch = crate::testutil::Scratch::new("room-copying-here");
+    // The other disk a filesystem apart, as it's for: memory's
+    let apart = tempfile::Builder::new().prefix("hk-test-usb-").tempdir_in("/dev/shm").expect("apart");
+    let (repo, usb) = (scratch.path().join("repo"), apart.path().join("usb"));
+    let roomy = capacities(Some(1 << 30), &[("usb", 1 << 30)]);
+    let mut catalog = Catalog::open_repo(&repo).expect("open");
+    catalog.add_volume("usb", &usb).expect("add");
+    catalog.load_volumes(&roomy);
+    let leaf = raw(b"a leaf for another disk");
+    put(&catalog, &leaf);
+    let key = leaf.cid().multihash();
+    let f = catalog.second_for(key, 100, 1.0).expect("second").expect("somewhere");
+    // Handed, not made
+    let (held, handed) = super::super::copying_here::held();
+    catalog.set_copying_here(held);
+    assert!(catalog.second_copy(key, f).expect("handed"));
+    assert_eq!(on(&catalog, &leaf), ["db"], "not copied by the catalog itself");
+    assert_eq!(handed.try_recv().ok(), Some((key.to_bytes(), label_of(&catalog, "usb"))));
+    // And the thread makes it
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    catalog.set_copying_here(super::super::copying_here::run(repo.clone(), roomy, std::sync::Arc::clone(&stop)));
+    assert!(catalog.second_copy(key, f).expect("handed"));
+    // Made by the thread, in time, and recorded where any catalog sees it
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut seen = Vec::new();
+    while std::time::Instant::now() < deadline {
+        let fresh = Catalog::open_repo_as_is(&repo).expect("open");
+        seen = on(&fresh, &leaf);
+        if seen.iter().any(|name| name == "usb") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(seen.iter().any(|name| name == "usb"), "copied onto usb by the thread: {seen:?}");
+    // Handed again once it's there, it's left be
+    let mut again = Catalog::open_repo_as_is(&repo).expect("open");
+    again.load_volumes(&capacities(Some(1 << 30), &[("usb", 1 << 30)]));
+    assert!(!again.copy_by_label(&key.to_bytes(), label_of(&again, "usb")).expect("copy"), "already there");
+}
+
+fn label_of(catalog: &Catalog, name: &str) -> super::volume::Label {
+    catalog.volumes.iter().find(|volume| volume.name == name).map(super::volume::Volume::label).expect("volume")
+}
+
 #[test]
 fn structure_copied_to_another_disk_takes_its_claims_and_a_catalog_can_be_rebuilt_from_it() {
     let scratch = Scratch::new("room-structure");

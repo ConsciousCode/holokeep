@@ -467,6 +467,18 @@ changes doesn't work for a remote in the app data folder; so a long one
 suits a volume one machine writes. A block another machine wrote is then
 found late, not lost.
 
+Even an hour wasn't long enough on miny. A node's audits put second
+copies of blocks on the Drive volume (see [[Replication as a Balance]]),
+each into its own shard's folder and its claims' folders, picked as good
+as at random among some 1,000; so most landed in a folder whose listing
+had expired, and the first look into one took 0.5 to 0.6 s against 7 ms
+for the next. Made on the node's loop, those copies held it for 1 to 25 s
+at a time. Since 2027-01-02 miny's mount keeps listings for `1000h`, as
+only miny writes to that volume: a second machine sharing it would want a
+shorter one again, or to be restarted to see what the other wrote. And
+since 0.24.9 those copies are made on a thread of their own, not on the
+loop.
+
 A mount can go away under a running node: on miny the kernel killed
 rclone for want of memory (375 MB, of 956 on the machine). Before 0.24.1
 the node went on writing blocks where the volume had been, making its

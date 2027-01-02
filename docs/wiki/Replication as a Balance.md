@@ -242,9 +242,13 @@ rule saying which kind of copy is preferred. The preference comes from the sum:
   on the cheapest of the node's other filesystems where it's worth its space, and
   never on a disk that already holds a copy. Trim weighs such a copy on its own,
   by what it adds to `k_volume`, and lets it go without asking anyone once it's
-  worth less than its space, since the node keeps its other. An audit makes
-  such copies for about 100 ms at a step, as trim moves them, and the rest as
-  their blocks come up again. The block and the claims that go along with it
+  worth less than its space, since the node keeps its other. An audit decides
+  on such copies for about 100 ms at a step, and the rest as their blocks come
+  up again; the copies themselves are made by the node's "copying here"
+  thread, which the audit hands them to (since 0.24.9: made on the node's
+  loop, through rclone to a Drive volume, they held it for seconds while
+  members' wants waited). One handed and not yet made when the node stops is
+  handed again by the block's next audit. The block and the claims that go along with it
   are written before the transaction that records them (since 0.23.9; before,
   the claims were written inside it, and an audit on a node with a Google
   Drive volume held the database for minutes). So is a leaf put where space

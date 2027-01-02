@@ -836,6 +836,9 @@ pub struct Balance {
     pub capacities: crate::store::Capacities,
     pub cooperative: f64,
     pub copy_loss: f64,
+    /// Makes the copies onto another disk here that audits settle for, off
+    /// the node's loop: the main mesh's node's thread (`copying_here`).
+    pub copier: Option<crate::store::copying_here::Copier>,
 }
 
 impl Balance {
@@ -846,6 +849,9 @@ impl Balance {
         node.set_cooperative(self.cooperative);
         node.set_copy_loss(self.copy_loss);
         let loading = node.load_volumes(&self.capacities)?;
+        if let Some(copier) = &self.copier {
+            node.catalog_mut().set_copying_here(copier.clone());
+        }
         if !loading.own {
             eprintln!("warning: the repo's own volume has no capacity set, so it takes no copies: set one as `capacity` under [volume.default] in config.toml, or with --capacity");
         }
@@ -886,8 +892,14 @@ async fn stopped((interrupt, terminate): &mut (tokio::signal::unix::Signal, toki
 }
 
 #[allow(clippy::too_many_lines, reason = "the daemon's one loop, an arm for each thing it waits on")]
-pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance, collecting: bool, scanning: bool, shared: bool) -> Result<()> {
+pub async fn run(place: &Place, listen: Listen, copies: usize, mut balance: Balance, collecting: bool, scanning: bool, shared: bool) -> Result<()> {
     let (mut node, mut alone) = open_node_patiently(place).await?;
+    // What's served with persistence on is kept by the main mesh's node,
+    // and its threads stop with it
+    let persisting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if place.is_main() {
+        balance.copier = Some(crate::store::copying_here::run(place.repo.clone(), balance.capacities.clone(), std::sync::Arc::clone(&persisting)));
+    }
     balance.set(&mut node)?;
     node.set_repo(place.repo.clone());
     // Mounts reach anchors other nodes serve through the main mesh's node
@@ -902,8 +914,6 @@ pub async fn run(place: &Place, listen: Listen, copies: usize, balance: Balance,
     }
     let mut relays = Relays::default();
     start(&mut node, place, &listen, alone)?;
-    // What's served with persistence on is kept by the main mesh's node
-    let persisting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if place.is_main() {
         crate::served::persist::run(place.repo.clone(), node.peer_id().to_bytes(), std::sync::Arc::clone(&persisting));
         crate::store::rehome::run(place.repo.clone(), std::sync::Arc::clone(&persisting));

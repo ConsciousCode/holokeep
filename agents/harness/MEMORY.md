@@ -43,4 +43,5 @@ Note format and kinds: see `agents/memory/index.md`.
 ## Now
 - [State](state.md) — what's done and what isn't
 - [miny is fair game](miny-is-fair-game.md) — ssh in to diagnose; changes still said first
+- [perf on request](perf-on-request.md) — the user sets perf_event_paranoid=1 when asked; just ask
 - [To do](todo.md) — the user's to-dos and what sessions owe

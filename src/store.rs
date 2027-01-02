@@ -46,6 +46,7 @@ pub mod merge;
 pub mod names;
 mod offset;
 pub mod catching_up;
+pub mod copying_here;
 pub mod rehome;
 mod room;
 pub mod overlay;
@@ -703,6 +704,10 @@ pub struct Catalog {
     filesystems: Vec<room::Filesystem>,
     /// When what's stored on each was last measured.
     measured: std::cell::Cell<Option<std::time::Instant>>,
+    /// Makes the copies onto another disk here that audits settle for, on
+    /// the node's thread for them, if this is the node's: see
+    /// `copying_here`.
+    copying_here: Option<copying_here::Copier>,
 }
 
 /// Asks a running node to fetch blocks, just them, saying whether it
@@ -2148,7 +2153,7 @@ impl Catalog {
         if let Some(&(v, s)) = placement.iter().find(|&&(v, s)| volumes.get(v).is_none_or(|volume| volume.stores().get(s).is_none())) {
             return Err(Error::UnknownStore(format!("volume {v}, store {s}")));
         }
-        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, machine: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)), filesystems: Vec::new(), measured: std::cell::Cell::new(None) };
+        let mut catalog = Self { db, volumes: Vec::new(), ids: Vec::new(), placement, offsets: None, shards: None, claims: None, signer: None, uid: rustix::process::getuid().as_raw(), quota: None, unsigned: std::cell::RefCell::default(), batching: 0, breathing: std::cell::Cell::new(None), lost_asked: std::cell::RefCell::default(), states: std::cell::RefCell::default(), views: std::cell::RefCell::default(), anchor_states: std::cell::RefCell::default(), fetcher: None, machine: None, missed: std::cell::RefCell::default(), commits: std::cell::RefCell::default(), guest: None, uses: std::cell::RefCell::new(uses::Uses::new(crate::config::TTL)), filesystems: Vec::new(), measured: std::cell::Cell::new(None), copying_here: None };
         for volume in volumes {
             catalog.attach(volume)?;
         }

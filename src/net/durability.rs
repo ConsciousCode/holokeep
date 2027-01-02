@@ -980,7 +980,7 @@ fn settle_here(catalog: &Catalog, key: Key<'_>, worth: Option<Worth>, now: Count
     let Some(f) = catalog.second_for(key, size, worth.adds(now, now.and_volume()))? else {
         return Ok(false);
     };
-    Ok(catalog.copy_onto(key, f)?)
+    Ok(catalog.second_copy(key, f)?)
 }
 
 /// Pushes to send: to whom, what, and the blocks' multihashes.
@@ -1012,8 +1012,9 @@ impl Audit {
     /// a client's copies, a cache, count for nothing to the mesh: what it
     /// holds is short till a member holds it, whatever risks they share,
     /// and no longer, as the member's audits see to the rest.
-    /// Its parts are timed as `steps`, as a start held miny's loop for
-    /// seconds when each part alone was quick.
+    /// Its parts are timed as `steps`: so it was seen that copies onto
+    /// another disk here, made as they were decided, held miny's loop for
+    /// seconds, where now they're handed to a thread (`copying_here`).
     pub fn start(
         catalog: &Catalog,
         sightings: &Sightings,

@@ -3471,7 +3471,7 @@ fn node_run(place: &holokeep::net::mesh::Place, args: RunArgs) -> anyhow::Result
     let copy_loss = copy_loss.or(tuned.copy_loss).unwrap_or(holokeep::balance::PRIOR);
     anyhow::ensure!(copy_loss > 0.0 && copy_loss < 1.0, "copy-loss is a chance, between 0 and 1");
     let share = tuned.cooperative.unwrap_or(holokeep::config::COOPERATIVE);
-    let balance = daemon::Balance { capacities, cooperative: share, copy_loss };
+    let balance = daemon::Balance { capacities, cooperative: share, copy_loss, copier: None };
     let collect = !no_collect && tuned.collect.unwrap_or(true);
     let lost_scan = !no_lost_scan && tuned.lost_scan.unwrap_or(true);
     let shared = shared || tuned.shared.unwrap_or(false);

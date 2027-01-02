@@ -592,6 +592,45 @@ impl Catalog {
         Ok(None)
     }
 
+    /// Have copies onto another disk here, as audits settle for, made by
+    /// this thread's, not as they're decided.
+    pub fn set_copying_here(&mut self, copier: super::copying_here::Copier) {
+        self.copying_here = Some(copier);
+    }
+
+    /// Put another copy of a block on a filesystem of this node's, as
+    /// `second_for` found: handed to the thread making them, if there's
+    /// one, or else made now. Returns whether it's there, or on its way.
+    pub fn second_copy(&self, key: Key<'_>, f: usize) -> Result<bool> {
+        let Some(copier) = &self.copying_here else {
+            return self.copy_onto(key, f);
+        };
+        let Some(label) = self.filesystems.get(f).and_then(|filesystem| filesystem.volumes.first()).and_then(|&v| self.volumes.get(v)).map(super::volume::Volume::label) else {
+            return Ok(false);
+        };
+        Ok(copier.hand(key.to_bytes(), label))
+    }
+
+    /// Put another copy of a block on the filesystem of the volume with
+    /// this label, as another catalog's `second_copy` handed it, unless
+    /// that filesystem has it already or isn't one copies go on. Returns
+    /// whether it was copied.
+    pub fn copy_by_label(&self, multihash: &[u8], label: super::volume::Label) -> Result<bool> {
+        let Ok(key) = crate::multihash::Multihash::<crate::multihash::DefaultDigest>::decode(multihash) else {
+            return Ok(false);
+        };
+        let Some(v) = self.volumes.iter().position(|volume| volume.label() == label) else {
+            return Ok(false);
+        };
+        let Some((f, filesystem)) = self.filesystems.iter().enumerate().find(|(_, filesystem)| filesystem.volumes.contains(&v)) else {
+            return Ok(false);
+        };
+        if self.placements(key.as_ref())?.iter().any(|(placed, _)| filesystem.volumes.contains(placed)) {
+            return Ok(false);
+        }
+        self.copy_onto(key.as_ref(), f)
+    }
+
     /// Put another copy of a block on a filesystem of this node's, as
     /// `second_for` found. Returns whether it's there.
     pub fn copy_onto(&self, key: Key<'_>, f: usize) -> Result<bool> {
